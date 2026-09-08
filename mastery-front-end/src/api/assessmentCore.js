@@ -1,0 +1,248 @@
+import { apiRequest } from './http'
+import api from './axios'
+import { collectionFrom, unwrapData, unwrapItems, unwrapRecord } from './unwrap'
+
+const queryString = (filters = {}) => {
+  const entries = Object.entries(filters).filter(([, value]) => value !== undefined && value !== null && value !== '')
+  return entries.length ? `?${new URLSearchParams(entries)}` : ''
+}
+
+const asCollection = async (path) => collectionFrom(await apiRequest(path))
+
+const asRecord = async (path, options) => unwrapRecord(await apiRequest(path, options))
+
+export const listQuestions = async (filters = {}) =>
+  asCollection(`/api/questions${queryString(filters)}`)
+
+export const createQuestion = async (question) =>
+  asRecord('/api/questions', { method: 'POST', body: question })
+
+export const updateQuestion = async (questionId, question) =>
+  asRecord(`/api/questions/${questionId}`, { method: 'PUT', body: question })
+
+export const listTopics = async () =>
+  unwrapItems(await apiRequest('/api/topics'))
+
+export const listAcademicModules = async (filters = {}) =>
+  unwrapItems(await apiRequest(`/api/academic/modules${queryString(filters)}`))
+
+export const submitQuestionForReview = async (questionId) =>
+  asRecord(`/api/questions/${questionId}/submit-review`, { method: 'POST' })
+
+async function requestWithFallback(paths, options) {
+  let lastError
+  for (const path of paths) {
+    try {
+      return await apiRequest(path, options)
+    } catch (error) {
+      lastError = error
+      if (![404, 405].includes(error.status)) throw error
+    }
+  }
+  throw lastError
+}
+
+export const decideQuestionReview = async (questionId, decision, reason = '') => {
+  const action = String(decision || '').toLowerCase() === 'reject' ? 'reject' : 'approve'
+  const body = { decision: action, reason, feedback: reason }
+  return asRecord(`/api/questions/${questionId}/review`, { method: 'POST', body })
+}
+
+export const listReviewQuestions = async (status = 'in_review') => {
+  return collectionFrom(await apiRequest(`/api/question-reviews${queryString({ status })}`))
+}
+
+export const reopenQuestion = async (questionId) =>
+  asRecord(`/api/questions/${questionId}/reopen`, { method: 'POST' })
+
+export const archiveQuestion = async (questionId) =>
+  asRecord(`/api/questions/${questionId}`, { method: 'DELETE' })
+
+export const listManagedAssessments = async () =>
+  asCollection('/api/assessments')
+
+export const createManagedAssessment = async (assessment) =>
+  asRecord('/api/assessments', { method: 'POST', body: assessment })
+
+export const updateManagedAssessment = async (assessmentId, assessment) =>
+  asRecord(`/api/assessments/${assessmentId}`, { method: 'PUT', body: assessment })
+
+export const publishManagedAssessment = async (assessmentId) =>
+  asRecord(`/api/assessments/${assessmentId}/publish`, { method: 'POST' })
+
+export const submitAssessmentForReview = async (assessmentId) =>
+  asRecord(`/api/assessments/${assessmentId}/submit-review`, { method: 'POST' })
+
+export const decideAssessmentReview = async (assessmentId, decision, reason = '') =>
+  asRecord(`/api/assessments/${assessmentId}/review`, { method: 'POST', body: { decision, reason } })
+
+export const getBankReadiness = async () =>
+  asCollection('/api/bank/readiness')
+
+export const getBlueprint = async (assessmentId) =>
+  unwrapData(await apiRequest(`/api/assessments/${assessmentId}/blueprint`))
+
+export const saveBlueprint = async (assessmentId, blueprint) =>
+  unwrapData(await apiRequest(`/api/assessments/${assessmentId}/blueprint`, {
+    method: 'PUT',
+    body: blueprint,
+  }))
+
+export const assembleForms = async (assessmentId, options = {}) => {
+  try {
+    return unwrapData(await apiRequest(`/api/assessments/${assessmentId}/assemble`, {
+      method: 'POST',
+      body: options,
+    }))
+  } catch (error) {
+    if (error.status !== 404) throw error
+    return unwrapData(await apiRequest(`/api/assessments/${assessmentId}/forms/assemble`, {
+      method: 'POST',
+      body: options,
+    }))
+  }
+}
+
+export const listForms = async (assessmentId) =>
+  asCollection(`/api/assessments/${assessmentId}/forms`)
+
+export const startAttempt = async (assessmentId) =>
+  asRecord(`/api/student/assessments/${assessmentId}/attempts`, { method: 'POST' })
+
+export const listStudentAssessments = async () =>
+  unwrapItems(await apiRequest('/api/student/assessments'))
+
+export const getStudentAssessment = async (assessmentId) =>
+  asRecord(`/api/student/assessments/${assessmentId}`)
+
+export const listStudentAttempts = async () =>
+  unwrapItems(await apiRequest('/api/student/attempts'))
+
+export const listStudentResults = async () =>
+  unwrapItems(await apiRequest('/api/student/results'))
+
+export const getAttempt = async (attemptId) =>
+  asRecord(`/api/student/attempts/${attemptId}`)
+
+function asIdentifier(value) {
+  if (value == null || value === '') return undefined
+  const numeric = Number(value)
+  return Number.isInteger(numeric) && String(numeric) === String(value).trim() ? numeric : value
+}
+
+function serializeAttemptAnswer(answer) {
+  if (Array.isArray(answer)) {
+    const values = answer.map(String).filter((item) => item !== '')
+    if (values.length <= 1) return values[0] ?? ''
+    return values
+  }
+  if (answer == null) return ''
+  return typeof answer === 'string' || typeof answer === 'number' ? answer : String(answer)
+}
+
+export function buildAttemptAnswerBody(questionOrId, answer, extras = {}) {
+  const object = questionOrId && typeof questionOrId === 'object' ? questionOrId : null
+  const assessmentFormQuestionId = asIdentifier(
+    extras.assessment_form_question_id
+    ?? object?.assessment_form_question_id,
+  )
+  const formItemId = asIdentifier(
+    extras.form_item_id
+    ?? object?.form_item_id
+    ?? (!assessmentFormQuestionId ? (object?.id ?? (!object ? questionOrId : undefined)) : undefined),
+  )
+
+  const body = {
+    answer: serializeAttemptAnswer(answer),
+  }
+
+  if (formItemId != null) body.form_item_id = formItemId
+  if (assessmentFormQuestionId != null) body.assessment_form_question_id = assessmentFormQuestionId
+
+  return body
+}
+
+export const saveAttemptAnswer = async (attemptId, questionOrId, answer, extras = {}) =>
+  unwrapData(await apiRequest(`/api/student/attempts/${attemptId}/answers`, {
+    method: 'POST',
+    body: buildAttemptAnswerBody(questionOrId, answer, extras),
+  }))
+
+export const submitAttempt = async (attemptId) =>
+  asRecord(`/api/student/attempts/${attemptId}/submit`, { method: 'POST' })
+
+export const getStudentProfile = async () =>
+  asRecord('/api/student/profile')
+
+export const listStudentMastery = async () =>
+  unwrapItems(await apiRequest('/api/student/mastery'))
+
+export const getMasteryExplanation = async (topicId) =>
+  unwrapData(await apiRequest(`/api/student/mastery/${topicId}/explanation`))
+
+function asPlacementTree(payload) {
+  const data = unwrapData(payload)
+  if (Array.isArray(data)) return { items: data }
+  if (Array.isArray(data?.items)) return data
+  if (Array.isArray(data?.nodes)) return { ...data, items: data.nodes }
+  return { items: [] }
+}
+
+export const getPlacements = async () =>
+  asPlacementTree(await requestWithFallback([
+    '/api/work-placements',
+    '/api/work-placements/tree',
+    '/api/work-placements/nodes',
+  ]))
+
+export const attachWorkItem = async (placementId, kind, name) =>
+  unwrapData(await requestWithFallback([
+    `/api/work-placements/nodes/${placementId}/${kind}`,
+    `/api/work-placements/${placementId}/${kind}`,
+    `/api/work-placements/${placementId}/items`,
+  ], { method: 'POST', body: { name, kind } }))
+
+export const createAcademicNode = async (node) =>
+  unwrapData(await requestWithFallback([
+    '/api/work-placements/nodes',
+    '/api/work-placements',
+  ], { method: 'POST', body: node }))
+
+export const updatePlacementStatus = async (placementId, status) =>
+  unwrapData(await requestWithFallback([
+    `/api/work-placements/${placementId}/status`,
+    `/api/work-placements/${placementId}`,
+  ], { method: 'PATCH', body: { status } }))
+
+export const submitWorkPlacementForReview = async (placementId) =>
+  unwrapData(await apiRequest(`/api/work-placements/${placementId}/submit-review`, { method: 'POST' }))
+
+export const decideWorkPlacementReview = async (placementId, decision, reason = '') =>
+  unwrapData(await apiRequest(`/api/work-placements/${placementId}/review`, { method: 'POST', body: { decision, reason } }))
+
+export const updateWorkPlacement = async (placementId, name) =>
+  unwrapData(await apiRequest(`/api/work-placements/${placementId}`, { method: 'PATCH', body: { name } }))
+
+export const deleteWorkPlacement = async (placementId) =>
+  unwrapData(await apiRequest(`/api/work-placements/${placementId}`, { method: 'DELETE' }))
+
+export const getSecurityOverview = async () =>
+  unwrapData(await apiRequest('/api/security/overview'))
+
+export const listAuditEvents = async (filters = {}) =>
+  unwrapData(await apiRequest(`/api/security/audit${queryString(filters)}`))
+
+export const exportAuditEvents = async (filters = {}, format = 'pdf') =>
+  api.get(`/security/audit/export${queryString({ ...filters, format })}`, { responseType: 'blob' })
+
+export const verifyMfaCode = async (challengeId, code) =>
+  unwrapData(await apiRequest('/api/auth/mfa/verify', {
+    method: 'POST',
+    body: { challenge_id: challengeId, code },
+  }))
+
+export const extractAttemptId = (attempt) =>
+  attempt?.id || attempt?.attempt_id || attempt?.active_attempt_id || ''
+
+export const attemptState = (attempt) =>
+  String(attempt?.state || attempt?.status || '').toLowerCase()

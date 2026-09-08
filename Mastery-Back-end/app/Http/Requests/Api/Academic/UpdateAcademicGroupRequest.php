@@ -1,0 +1,51 @@
+<?php
+
+namespace App\Http\Requests\Api\Academic;
+
+use App\Models\Group;
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
+
+class UpdateAcademicGroupRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return $this->user()?->can('update', $this->route('group')) === true;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        $name = $this->input('name') ?? $this->input('title');
+        $this->merge([
+            'name' => is_string($name) ? trim($name) : $name,
+        ]);
+    }
+
+    public function rules(): array
+    {
+        return [
+            'name' => ['required', 'string', 'max:25'],
+        ];
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            $group = $this->route('group');
+            $name = $this->input('name');
+            if (! $group instanceof Group || ! is_string($name) || $name === '') {
+                return;
+            }
+
+            $taken = Group::query()
+                ->where('academic_node_id', $group->academic_node_id)
+                ->where('id', '!=', $group->id)
+                ->get()
+                ->contains(fn (Group $item) => mb_strtolower((string) $item->name) === mb_strtolower($name));
+
+            if ($taken) {
+                $validator->errors()->add('name', "A group named “{$name}” already exists for this diploma.");
+            }
+        });
+    }
+}

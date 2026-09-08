@@ -1,0 +1,71 @@
+import { BookOpen, FolderOpen, Layers3, Upload } from 'lucide-react'
+import { useState } from 'react'
+import { portalPaths } from '../api/portal'
+import { UploadMaterialForm } from '../components/forms/UploadMaterialForm'
+import { MaterialLibrary } from '../components/materials'
+import { PageIntro, StatCard, StatGridSkeleton } from '../components/ui'
+import { CAPABILITY } from '../context/permissions'
+import { useUser } from '../context/UserContext'
+import { useCollection } from '../hooks/useCollection'
+import { sessionOptions } from '../utils/academicOptions'
+
+const copyForRole = {
+  instructor: {
+    eyebrow: 'Instructor',
+    title: 'Learning materials',
+    description: 'Upload safely and edit material details. Academic Administrators and Content Reviewers approve or delete files.',
+  },
+  academic_administrator: {
+    eyebrow: 'Academic administrator',
+    title: 'Learning materials',
+    description: 'Approve or delete learning materials. Only Academic Administrators and Content Reviewers can do this.',
+  },
+  system_administrator: {
+    eyebrow: 'System administrator',
+    title: 'Learning materials',
+    description: 'View platform materials. Approve and delete actions are limited to Academic Administrators and Content Reviewers.',
+  },
+}
+
+export default function MaterialManagement() {
+  const { activeRole, can } = useUser()
+  const path = activeRole === 'instructor' ? portalPaths.instructorMaterials : portalPaths.materials
+  const remote = useCollection(path)
+  const structureRemote = useCollection(activeRole === 'instructor' ? portalPaths.instructorScope : portalPaths.academicStructure)
+  const structures = structureRemote.items
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const content = copyForRole[activeRole] || copyForRole.instructor
+  const indexed = remote.items.filter((item) => String(item.status).toLowerCase() === 'indexed').length
+  const awaitingApproval = remote.items.filter((item) => ['processing', 'pending', 'in_review', ''].includes(String(item.status || '').toLowerCase())).length
+  const pendingDeletion = remote.items.filter((item) => item.deletion_status === 'requested').length
+
+  // رفع الملف الواحد ورفع المجلد الاتنين بيرجّعوا مصفوفة من الـ API،
+  // فلازم نفردها وإلا الصف يتحط كمصفوفة ويظهر من غير اسم.
+  const addMaterial = (material) => remote.setItems((items) => [
+    ...(Array.isArray(material) ? material : [material]),
+    ...items,
+  ])
+  const updateMaterial = (material) => remote.setItems((items) => items.map((item) => item.id === material.id ? material : item))
+  const removeMaterial = (id) => remote.setItems((items) => items.filter((item) => item.id !== id))
+
+  return (
+    <div className="animate-in">
+      <PageIntro
+        eyebrow={content.eyebrow}
+        title={content.title}
+        description={content.description}
+        action={(activeRole === 'academic_administrator' || activeRole === 'instructor' || can(CAPABILITY.MATERIAL_UPLOAD)) && (
+          <button type="button" onClick={() => setUploadOpen(true)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"><Upload size={14} /> Upload material</button>
+        )}
+      />
+      {remote.loading ? <StatGridSkeleton className="mb-6" /> : <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard icon={FolderOpen} label="Total materials" value={remote.loading ? '…' : String(remote.items.length)} hint="Stored on the server" />
+        <StatCard icon={BookOpen} label="Indexed" value={String(indexed)} hint="Ready for retrieval" tone="violet" />
+        <StatCard icon={Upload} label="Awaiting approval" value={String(awaitingApproval)} hint="Needs academic review" tone="amber" />
+        <StatCard icon={Layers3} label="Deletion requests" value={String(pendingDeletion)} hint="Awaiting admin decision" tone="blue" />
+      </div>}
+      <MaterialLibrary items={remote.items} loading={remote.loading} diplomas={structures} sessions={sessionOptions(structures)} onUpdated={updateMaterial} onRemoved={removeMaterial} />
+      <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={addMaterial} diplomas={structures} sessions={sessionOptions(structures)} />
+    </div>
+  )
+}

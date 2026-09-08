@@ -1,0 +1,499 @@
+{
+  "info": {
+    "name": "Mastery API",
+    "description": "Postman collection for the Laravel Mastery API. Auth requests use form-data bodies where applicable.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "version": "2.0.0",
+    "_postman_id": "mastery-api-v2"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8000", "type": "string" },
+    { "key": "token", "value": "", "type": "string" },
+    { "key": "student_email", "value": "student@amit.learning", "type": "string" },
+    { "key": "student_password", "value": "12345678", "type": "string" },
+    { "key": "reset_token", "value": "", "type": "string" },
+    { "key": "group_id", "value": "", "type": "string" },
+    { "key": "topic_id", "value": "", "type": "string" },
+    { "key": "plan_id", "value": "", "type": "string" },
+    { "key": "assignment_id", "value": "", "type": "string" },
+    { "key": "submission_id", "value": "", "type": "string" },
+    { "key": "assessment_id", "value": "", "type": "string" },
+    { "key": "attempt_id", "value": "", "type": "string" },
+    { "key": "question_id", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "name", "value": "John Doe", "type": "text" },
+                { "key": "email", "value": "john@example.com", "type": "text" },
+                { "key": "password", "value": "Password123!", "type": "text" },
+                { "key": "password_confirmation", "value": "Password123!", "type": "text" },
+                { "key": "role", "value": "students", "type": "text", "disabled": true }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/register",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "register"]
+            }
+          }
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "email", "value": "{{student_email}}", "type": "text" },
+                { "key": "password", "value": "{{student_password}}", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "login"]
+            },
+            "event": [
+              {
+                "listen": "test",
+                "script": {
+                  "type": "text/javascript",
+                  "exec": [
+                    "const json = pm.response.json();",
+                    "const token = json?.data?.token;",
+                    "if (token) pm.collectionVariables.set('token', token);"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/logout",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "logout"]
+            }
+          }
+        },
+        {
+          "name": "Permissions",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/permissions",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "permissions"]
+            }
+          }
+        },
+        {
+          "name": "Forgot Password",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "email", "value": "{{student_email}}", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/forgot-password",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "forgot-password"]
+            }
+          }
+        },
+        {
+          "name": "Reset Password",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "token", "value": "{{reset_token}}", "type": "text" },
+                { "key": "email", "value": "{{student_email}}", "type": "text" },
+                { "key": "password", "value": "NewPassword123!", "type": "text" },
+                { "key": "password_confirmation", "value": "NewPassword123!", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/reset-password",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "reset-password"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Student",
+      "item": [
+        {
+          "name": "Profile",
+          "item": [
+            {
+              "name": "Show Profile",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/profile",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "profile"]
+                }
+              }
+            },
+            {
+              "name": "Update Profile",
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    { "key": "full_name", "value": "Updated Student Name", "type": "text" }
+                  ]
+                },
+                "url": {
+                  "raw": "{{base_url}}/api/student/profile",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "profile"]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Groups",
+          "item": [
+            {
+              "name": "List Groups",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/groups",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "groups"]
+                }
+              }
+            },
+            {
+              "name": "Show Group",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/groups/{{group_id}}",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "groups", "{{group_id}}"]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Mastery",
+          "item": [
+            {
+              "name": "List Mastery",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/mastery",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "mastery"]
+                }
+              }
+            },
+            {
+              "name": "Show Mastery Topic",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/mastery/{{topic_id}}",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "mastery", "{{topic_id}}"]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Revision Plan",
+          "item": [
+            {
+              "name": "List Revision Plan",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/revision-plan",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "revision-plan"]
+                }
+              }
+            },
+            {
+              "name": "Show Revision Plan",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/revision-plan/{{plan_id}}",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "revision-plan", "{{plan_id}}"]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Assignments",
+          "item": [
+            {
+              "name": "List Assignments",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/assignments",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "assignments"]
+                }
+              }
+            },
+            {
+              "name": "Show Assignment",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/assignments/{{assignment_id}}",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "assignments", "{{assignment_id}}"]
+                }
+              }
+            },
+            {
+              "name": "Submit Assignment",
+              "request": {
+                "method": "POST",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    { "key": "content", "value": "My submission content", "type": "text" }
+                  ]
+                },
+                "url": {
+                  "raw": "{{base_url}}/api/student/assignments/{{assignment_id}}/submit",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "assignments", "{{assignment_id}}", "submit"]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Assessments",
+          "item": [
+            {
+              "name": "List Assessments",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/assessments",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "assessments"]
+                }
+              }
+            },
+            {
+              "name": "Show Assessment",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/assessments/{{assessment_id}}",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "assessments", "{{assessment_id}}"]
+                }
+              }
+            },
+            {
+              "name": "Create Attempt",
+              "request": {
+                "method": "POST",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/assessments/{{assessment_id}}/attempts",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "assessments", "{{assessment_id}}", "attempts"]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Attempts",
+          "item": [
+            {
+              "name": "Show Attempt",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/attempts/{{attempt_id}}",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "attempts", "{{attempt_id}}"]
+                }
+              }
+            },
+            {
+              "name": "Answer Question",
+              "request": {
+                "method": "POST",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    { "key": "question_id", "value": "{{question_id}}", "type": "text" },
+                    { "key": "answer", "value": "[\"A\"]", "type": "text" }
+                  ]
+                },
+                "url": {
+                  "raw": "{{base_url}}/api/student/attempts/{{attempt_id}}/answers",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "attempts", "{{attempt_id}}", "answers"]
+                }
+              }
+            },
+            {
+              "name": "Submit Attempt",
+              "request": {
+                "method": "POST",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/attempts/{{attempt_id}}/submit",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "attempts", "{{attempt_id}}", "submit"]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Submissions",
+          "item": [
+            {
+              "name": "Show Submission",
+              "request": {
+                "method": "GET",
+                "header": [
+                  { "key": "Accept", "value": "application/json" },
+                  { "key": "Authorization", "value": "Bearer {{token}}" }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/api/student/submissions/{{submission_id}}",
+                  "host": ["{{base_url}}"],
+                  "path": ["api", "student", "submissions", "{{submission_id}}"]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.request.headers.upsert({ key: 'Accept', value: 'application/json' });"
+        ]
+      }
+    }
+  ]
+}

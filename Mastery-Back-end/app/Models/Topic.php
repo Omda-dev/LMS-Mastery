@@ -1,0 +1,118 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class Topic extends Model
+{
+    use HasUuids;
+
+    public const KIND_GROUP = 'group';
+
+    public const KIND_TOPIC = 'topic';
+
+    public const STATUS_ACTIVE = 'active';
+
+    public const STATUS_RETIRED = 'retired';
+
+    protected $fillable = [
+        'crm_external_id',
+        'parent_topic_id',
+        'diploma_node_id',
+        'name',
+        'code',
+        'description',
+        'kind',
+        'status',
+        'display_order',
+        'is_active',
+        'retired_at',
+        'retired_by',
+        'last_synced_at',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'is_active' => 'boolean',
+            'last_synced_at' => 'datetime',
+            'retired_at' => 'datetime',
+            'display_order' => 'integer',
+        ];
+    }
+
+    public function masteryEvidences(): HasMany
+    {
+        return $this->hasMany(MasteryEvidence::class);
+    }
+
+    public function masteryScores(): HasMany
+    {
+        return $this->hasMany(MasteryScore::class);
+    }
+
+    public function questions(): HasMany
+    {
+        return $this->hasMany(Question::class);
+    }
+
+    public function planItems(): HasMany
+    {
+        return $this->hasMany(PlanItem::class);
+    }
+
+    public function parentTopic(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'parent_topic_id');
+    }
+
+    public function parent(): BelongsTo
+    {
+        return $this->parentTopic();
+    }
+
+    public function children(): HasMany
+    {
+        return $this->hasMany(self::class, 'parent_topic_id');
+    }
+
+    public function diploma(): BelongsTo
+    {
+        return $this->belongsTo(AcademicNode::class, 'diploma_node_id');
+    }
+
+    public function sessionTopics(): HasMany
+    {
+        return $this->hasMany(SessionTopic::class);
+    }
+
+    public function scopeActive(Builder $query): Builder
+    {
+        return $query->where(function (Builder $inner) {
+            $inner->where('status', self::STATUS_ACTIVE)
+                ->orWhere(function (Builder $legacy) {
+                    $legacy->whereNull('status')->where('is_active', true);
+                });
+        });
+    }
+
+    public function scopeLeafTopics(Builder $query): Builder
+    {
+        return $query->where('kind', self::KIND_TOPIC);
+    }
+
+    public function scopeGroups(Builder $query): Builder
+    {
+        return $query->where('kind', self::KIND_GROUP);
+    }
+
+    public function scopeOrdered(Builder $query): Builder
+    {
+        return $query->orderBy('display_order')->orderBy('name');
+    }
+}

@@ -1,0 +1,60 @@
+<?php
+
+namespace App\Http\Requests\Api\Material;
+
+use App\Policies\LearningMaterialPolicy;
+use Illuminate\Foundation\Http\FormRequest;
+
+class StoreLearningMaterialRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        $user = $this->user();
+        if (! $user) {
+            return false;
+        }
+
+        return app(LearningMaterialPolicy::class)->create($user);
+    }
+
+    protected function prepareForValidation(): void
+    {
+        $groupId = $this->input('group_id') ?: $this->input('groupId');
+        if (is_string($groupId) && trim($groupId) !== '') {
+            $this->merge(['group_id' => trim($groupId)]);
+        }
+    }
+
+    public function rules(): array
+    {
+        $allowedExtensions = 'pdf,doc,docx,ppt,pptx,xls,xlsx,csv,tsv,json,yaml,yml,xml,ipynb,md,markdown,txt,rst,py,java,cpp,c,cs,js,ts,jsx,tsx,go,rs,sh,kt,swift,php,rb,sql,html,css';
+
+        return [
+            'file' => [
+                'required_without:files', 'nullable', 'file', 'max:51200',
+                "extensions:$allowedExtensions",
+            ],
+            'files' => ['required_without:file', 'nullable', 'array'],
+            'files.*' => [
+                'file', 'max:51200',
+                "extensions:$allowedExtensions",
+            ],
+            'relative_paths' => ['nullable', 'array'],
+            'relative_paths.*' => ['nullable', 'string'],
+            'diploma_node_id' => ['required', 'uuid', 'exists:academic_nodes,id'],
+            'session_node_id' => ['nullable', 'uuid', 'exists:academic_nodes,id'],
+            'group_id' => ['required', 'uuid', 'exists:groups,id'],
+            'diploma' => ['nullable', 'string', 'max:100'],
+            'session' => ['nullable', 'string', 'max:100'],
+            'group' => ['nullable', 'string', 'max:100'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'file.uploaded' => 'The selected file exceeds PHP\'s upload limit. Please increase upload_max_filesize.',
+            'files.*.uploaded' => 'One or more files exceed PHP\'s upload limit. Please increase upload_max_filesize.',
+        ];
+    }
+}

@@ -1,0 +1,121 @@
+<?php
+
+namespace App\Http\Controllers\Api\Instructor;
+
+use App\Actions\Grading\CorrectGrade;
+use App\Actions\Grading\GradeWithRubric;
+use App\Enums\GradingSource;
+use App\Enums\GradingStatus;
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\Instructor\CorrectGradeRequest;
+use App\Http\Requests\Api\Instructor\GradeAttemptAnswerRequest;
+use App\Http\Resources\AttemptAnswerResource;
+use App\Models\AttemptAnswer;
+use App\Support\InstructorScopeGuard;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+class GradingController extends Controller
+{
+    public function __construct(
+        private readonly InstructorScopeGuard $scopeGuard,
+    ) {
+    }
+
+    public function queue(Request $request): JsonResponse
+    {
+        $this->authorize('viewAny', \App\Models\GradeProposal::class);
+
+        $query = AttemptAnswer::query()
+            ->with(['attempt.student.user', 'attempt.assessment', 'formItem.questionVersion'])
+            ->whereIn('grading_status', [
+                GradingStatus::PENDING->value,
+                GradingStatus::REVIEW_REQUIRED->value,
+            ])
+            ->latest();
+
+        if (! $this->scopeGuard->isPrivilegedAdmin($request->user())) {
+            $studentIds = $this->scopeGuard->studentIdsInScope($request->user());
+            if ($studentIds === []) {
+                return $this->success([
+                    'items' => [],
+                    'meta' => [
+                        'current_page' => 1,
+                        'last_page' => 1,
+                        'per_page' => (int) $request->input('per_page', 15),
+                        'total' => 0,
+                    ],
+                ], 'Grading queue retrieved successfully');
+            }
+
+            $query->whereHas(
+                'attempt',
+                fn ($attempt) => $attempt->whereIn('student_id', $studentIds)
+            );
+        }
+
+        $answers = $query->paginate((int) $request->input('per_page', 15));
+
+        return $this->success([
+            'items' => AttemptAnswerResource::collection($answers)->resolve(),
+            'meta' => [
+                'current_page' => $answers->currentPage(),
+                'last_page' => $answers->lastPage(),
+                'per_page' => $answers->perPage(),
+                'total' => $answers->total(),
+            ],
+        ], 'Grading queue retrieved successfully');
+    }
+
+    public function grade(
+        GradeAttemptAnswerRequest $request,
+        AttemptAnswer $answer,
+        GradeWithRubric $rubricAction,
+    ): AttemptAnswerResource {
+        $this->authorize('grade', $answer);
+        $criteria = $request->validated('criteria');
+
+        if (! empty($criteria)) {
+            $gradedAnswer = $rubricAction->handle(
+                $answer,
+                $criteria,
+                (string) auth()->id(),
+                $request->validated('feedback')
+            );
+
+            return new AttemptAnswerResource($gradedAnswer);
+        }
+
+        $marks = (float) $request->validated('marks_awarded');
+
+        DB::transaction(function () use ($answer, $marks, $request) {
+            $answer->update([
+                'marks_awarded' => $marks,
+                'grading_status' => GradingStatus::MANUALLY_GRADED,
+                'grading_source' => GradingSource::MANUAL,
+                'graded_by' => auth()->id(),
+                'graded_at' => now(),
+                'feedback' => $request->validated('feedback') ?? $answer->feedback,
+            ]);
+        });
+
+        return new AttemptAnswerResource($answer->refresh());
+    }
+
+    public function correct(
+        CorrectGradeRequest $request,
+        AttemptAnswer $answer,
+        CorrectGrade $action,
+    ): AttemptAnswerResource {
+        $this->authorize('correct', $answer);
+        $updated = $action->handle(
+            $answer,
+            (float) $request->validated('marks_awarded'),
+            (string) auth()->id(),
+            $request->validated('reason')
+        );
+
+        return new AttemptAnswerResource($updated);
+    }
+}

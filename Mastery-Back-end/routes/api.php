@@ -1,0 +1,328 @@
+<?php
+
+use App\Http\Controllers\Auth\AuthController;
+use App\Http\Controllers\Api\Student\AssignmentController;
+use App\Http\Controllers\Api\Student\AssessmentController;
+use App\Http\Controllers\Api\Student\AttemptController;
+use App\Http\Controllers\Api\Student\GroupController;
+use App\Http\Controllers\Api\Student\MasteryController as StudentMasteryController;
+use App\Http\Controllers\Api\Student\ProfileController;
+use App\Http\Controllers\Api\Student\RevisionPlanController;
+use App\Http\Controllers\Api\Student\SubmissionController;
+use App\Http\Controllers\Api\Instructor\SessionController;
+use App\Http\Controllers\Api\Instructor\MasteryController as InstructorMasteryController;
+use App\Http\Controllers\Api\Instructor\GradeProposalController;
+use App\Http\Controllers\Api\Instructor\GradingController;
+use App\Http\Controllers\Api\Instructor\AssessmentReleaseController;
+use App\Http\Controllers\Api\Instructor\SmartGroupController;
+use App\Http\Controllers\Api\AcademicSmartGroupController;
+use App\Http\Controllers\Api\Chatbot\AiSmartGroupController;
+use App\Http\Controllers\Api\Student\SmartGroupController as StudentSmartGroupController;
+use App\Http\Controllers\Api\AcademicStructureController;
+use App\Http\Controllers\Api\AcademicGroupController;
+use App\Http\Controllers\Api\AcademicModuleController;
+use App\Http\Controllers\Api\AssessmentAssemblyController;
+use App\Http\Controllers\Api\AssessmentBlueprintController;
+use App\Http\Controllers\Api\AssessmentManagementController;
+use App\Http\Controllers\Api\LearningMaterialController;
+use App\Http\Controllers\Api\QuestionController;
+use App\Http\Controllers\Api\QuestionReviewController;
+use App\Http\Controllers\Api\SecurityController;
+use App\Http\Controllers\Api\SystemHealthController;
+use App\Http\Controllers\Api\TopicController;
+use App\Http\Controllers\Api\WorkPlacementController;
+use App\Http\Controllers\Api\NotificationController;
+use App\Http\Controllers\Api\PlatformSettingController;
+use App\Http\Controllers\Api\ProfileController as AccountProfileController;
+use App\Http\Controllers\Api\Student\PracticeQuestionController;
+use App\Http\Controllers\Api\Admin\UserController as AdminUserController;
+use App\Http\Controllers\Api\Instructor\AssignmentManagementController;
+use App\Http\Controllers\ChatController;
+use App\Enums\RoleEnum;
+
+use Illuminate\Support\Facades\Route;
+
+$staffRoles = implode('|', [
+    RoleEnum::INSTRUCTOR->value,
+    RoleEnum::CONTENT_REVIEWER->value,
+    RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+    RoleEnum::SYSTEM_ADMINISTRATOR->value,
+]);
+
+$academicStaffRoles = implode('|', [
+    RoleEnum::INSTRUCTOR->value,
+    RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+    RoleEnum::SYSTEM_ADMINISTRATOR->value,
+]);
+
+Route::post('/chat', [ChatController::class, 'store'])
+    ->middleware('auth:sanctum')
+    ->name('chat.store');
+Route::get('/chat/history', [ChatController::class, 'history'])
+    ->middleware('auth:sanctum')
+    ->name('chat.history');
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('notifications', [NotificationController::class, 'index']);
+    Route::patch('notifications/read-all', [NotificationController::class, 'readAll']);
+    Route::patch('notifications/{notification}/read', [NotificationController::class, 'read']);
+    Route::delete('notifications', [NotificationController::class, 'clear']);
+    Route::get('notification-preferences', [NotificationController::class, 'preferences']);
+    Route::put('notification-preferences', [NotificationController::class, 'updatePreferences']);
+    Route::get('materials/{material}/download', [LearningMaterialController::class, 'download']);
+});
+
+Route::get('/sanctum/csrf-cookie', [\Laravel\Sanctum\Http\Controllers\CsrfCookieController::class, 'show'])->name('sanctum.csrf-cookie.api');
+
+Route::prefix('auth')->name('auth.')->group(function () {
+    Route::post('/register', [AuthController::class, 'register'])->name('register');
+    Route::post('/login', [AuthController::class, 'login'])->name('login');
+    Route::post('/mfa/verify', [AuthController::class, 'verifyMfa'])->name('mfa.verify');
+    Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->name('forgot-password');
+    Route::post('/reset-password', [AuthController::class, 'resetPassword'])->name('reset-password');
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('/me', [AuthController::class, 'me'])->name('me');
+        Route::get('/permissions', [AuthController::class, 'permissions'])->name('permissions');
+        Route::get('/profile', [AccountProfileController::class, 'show'])->name('profile.show');
+        Route::patch('/profile', [AccountProfileController::class, 'update'])->name('profile.update');
+        Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+    });
+});
+
+Route::middleware([
+    'auth:sanctum',
+    'role:'.RoleEnum::STUDENT->value,
+])->prefix('student')->name('student.')->group(function () {
+    Route::get('/profile', [ProfileController::class, 'show'])->name('profile.show');
+    Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
+
+    Route::get('/groups', [GroupController::class, 'index'])->name('groups.index');
+    Route::get('/groups/{group}', [GroupController::class, 'show'])->name('groups.show');
+    Route::get('/smart-groups', [StudentSmartGroupController::class, 'index'])->name('smart-groups.index');
+
+    Route::get('/mastery', [StudentMasteryController::class, 'index'])->name('mastery.index');
+    Route::get('/mastery/{topic}', [StudentMasteryController::class, 'show'])->name('mastery.show');
+    Route::get('/mastery/{topicId}/explanation', [StudentMasteryController::class, 'explanation'])->name('mastery.explanation');
+
+    Route::get('/revision-plan', [RevisionPlanController::class, 'index'])->name('revision-plan.index');
+    Route::post('/revision-plan/items', [RevisionPlanController::class, 'storeItem'])->name('revision-plan.items.store');
+    Route::get('/revision-plan/{plan}', [RevisionPlanController::class, 'show'])->name('revision-plan.show');
+    Route::get('/practice/questions', [PracticeQuestionController::class, 'index'])->name('practice.questions');
+
+    Route::get('/assignments', [AssignmentController::class, 'index'])->name('assignments.index');
+    Route::get('/assignments/{assignment}', [AssignmentController::class, 'show'])->name('assignments.show');
+    Route::post('/assignments/{assignment}/submit', [SubmissionController::class, 'store'])->name('assignments.submit');
+
+    Route::get('/submissions/{submission}', [SubmissionController::class, 'show'])->name('submissions.show');
+
+    Route::get('/assessments', [AssessmentController::class, 'index'])->name('assessments.index');
+    Route::get('/assessments/{assessment}', [AssessmentController::class, 'show'])->name('assessments.show');
+    Route::post('/assessments/{assessment}/attempts', [AttemptController::class, 'store'])->name('attempts.store');
+
+    Route::get('/attempts', [AttemptController::class, 'index'])->name('attempts.index');
+    Route::get('/results', [AttemptController::class, 'results'])->name('results.index');
+    Route::get('/attempts/{attempt}', [AttemptController::class, 'show'])->name('attempts.show');
+    Route::post('/attempts/{attempt}/answers', [AttemptController::class, 'answer'])->name('attempts.answer');
+    Route::post('/attempts/{attempt}/submit', [AttemptController::class, 'submit'])->name('attempts.submit');
+});
+
+Route::middleware('auth:sanctum')
+    ->prefix('instructor')
+    ->middleware('role:'.$academicStaffRoles)
+    ->group(function () {
+        Route::get(
+            'sessions/{session}',
+            [SessionController::class, 'show']
+        );
+
+        Route::patch(
+            'sessions/{session}',
+            [SessionController::class, 'update']
+        );
+
+        Route::put(
+            'sessions/{session}/topics',
+            [SessionController::class, 'topics']
+        );
+
+        Route::post(
+            'sessions/{session}/publish',
+            [SessionController::class, 'publish']
+        );
+
+        Route::get(
+            'mastery/weakness-map',
+            [InstructorMasteryController::class, 'weaknessMap']
+        );
+
+        Route::get('grading-queue', [GradingController::class, 'queue']);
+
+        Route::get('grade-proposals', [GradeProposalController::class, 'index']);
+        Route::get('grade-proposals/{proposal}', [GradeProposalController::class, 'show']);
+        Route::post('grade-proposals/{proposal}/accept', [GradeProposalController::class, 'accept']);
+        Route::post('grade-proposals/{proposal}/adjust', [GradeProposalController::class, 'adjust']);
+        Route::post('grade-proposals/{proposal}/reject', [GradeProposalController::class, 'reject']);
+
+        Route::post('attempt-answers/{answer}/grade', [GradingController::class, 'grade']);
+        Route::post('attempt-answers/{answer}/correct', [GradingController::class, 'correct']);
+
+        Route::post('assessments/{assessment}/release-results', [AssessmentReleaseController::class, 'release']);
+        Route::post('assessments/{assessment}/schedule-release', [AssessmentReleaseController::class, 'schedule']);
+
+        Route::post('assignments', [AssignmentManagementController::class, 'store']);
+        Route::get('assignments/{assignment}/submissions', [AssignmentManagementController::class, 'submissions']);
+        Route::post('submissions/{submission}/grade', [AssignmentManagementController::class, 'grade']);
+
+        Route::get('smart-groups', [SmartGroupController::class, 'index']);
+        Route::post('smart-groups', [SmartGroupController::class, 'store']);
+        Route::get('smart-groups/students', [SmartGroupController::class, 'scopeStudents']);
+        Route::post('smart-groups/preview', [SmartGroupController::class, 'preview']);
+        Route::get('smart-groups/{group}', [SmartGroupController::class, 'show']);
+        Route::patch('smart-groups/{group}', [SmartGroupController::class, 'update']);
+        Route::delete('smart-groups/{group}', [SmartGroupController::class, 'destroy']);
+        Route::post('smart-groups/{group}/members', [SmartGroupController::class, 'members']);
+        Route::post('smart-groups/{group}/evaluate', [SmartGroupController::class, 'evaluate']);
+    });
+
+Route::middleware(['auth:sanctum', 'role:'.$academicStaffRoles])->group(function () {
+    Route::get('academic/structure', [AcademicStructureController::class, 'index']);
+    Route::get('instructor/scope', [AcademicStructureController::class, 'index']);
+    Route::post('academic/structure', [AcademicStructureController::class, 'store']);
+    Route::patch('academic/structure/{node}', [AcademicStructureController::class, 'update']);
+    Route::delete('academic/structure/{node}', [AcademicStructureController::class, 'destroy']);
+    Route::post('academic/structure/{node}/deletion-review', [AcademicStructureController::class, 'reviewDeletion']);
+
+    Route::get('academic/diplomas', [AcademicGroupController::class, 'diplomas']);
+    Route::get('academic/groups', [AcademicGroupController::class, 'index']);
+    Route::post('academic/groups', [AcademicGroupController::class, 'store']);
+    Route::patch('academic/groups/{group}', [AcademicGroupController::class, 'update']);
+    Route::get('academic/modules', [AcademicModuleController::class, 'index']);
+
+    Route::get('assessments', [AssessmentManagementController::class, 'index']);
+    Route::get('assessments/manage', [AssessmentManagementController::class, 'index']);
+    Route::post('assessments', [AssessmentManagementController::class, 'store']);
+    Route::put('assessments/{assessment}', [AssessmentManagementController::class, 'update']);
+    Route::post('assessments/{assessment}/submit-review', [AssessmentManagementController::class, 'submitForReview']);
+    Route::post('assessments/{assessment}/review', [AssessmentManagementController::class, 'review']);
+    Route::post('assessments/{assessment}/publish', [AssessmentManagementController::class, 'publish']);
+    Route::get('assessments/{assessment}/blueprint', [AssessmentBlueprintController::class, 'show']);
+    Route::put('assessments/{assessment}/blueprint', [AssessmentBlueprintController::class, 'update']);
+    Route::get('assessments/{assessment}/forms', [AssessmentAssemblyController::class, 'index']);
+    Route::post('assessments/{assessment}/assemble', [AssessmentAssemblyController::class, 'assemble']);
+    Route::post('assessments/{assessment}/forms/assemble', [AssessmentAssemblyController::class, 'assemble']);
+    Route::get('bank/readiness', [AssessmentAssemblyController::class, 'readiness']);
+
+    Route::get('work-placements', [WorkPlacementController::class, 'index']);
+    Route::post('work-placements/nodes', [WorkPlacementController::class, 'createNode']);
+    Route::post('work-placements/nodes/{node}/{kind}', [WorkPlacementController::class, 'attach']);
+    Route::patch('work-placements/{placement}/status', [WorkPlacementController::class, 'updateStatus']);
+    Route::post('work-placements/{placement}/submit-review', [WorkPlacementController::class, 'submitForReview']);
+    Route::post('work-placements/{placement}/review', [WorkPlacementController::class, 'review']);
+    Route::patch('work-placements/{placement}', [WorkPlacementController::class, 'update']);
+    Route::delete('work-placements/{placement}', [WorkPlacementController::class, 'destroy']);
+});
+
+Route::middleware(['auth:sanctum', 'role:'.RoleEnum::ACADEMIC_ADMINISTRATOR->value])
+    ->prefix('academic/smart-groups')
+    ->group(function () {
+        Route::get('/', [AcademicSmartGroupController::class, 'index']);
+        Route::patch('/{group}', [AcademicSmartGroupController::class, 'update']);
+        Route::delete('/{group}', [AcademicSmartGroupController::class, 'destroy']);
+        Route::post('/{group}/review', [AcademicSmartGroupController::class, 'review']);
+    });
+
+Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::ABILITY_PROPOSE_SMART_GROUP])
+    ->post('ai/smart-groups', [AiSmartGroupController::class, 'store'])
+    ->name('ai.smart-groups.store');
+
+Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
+    Route::post('/threads', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'store']);
+    Route::get('/threads', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'index']);
+    Route::get('/threads/{thread}', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'show']);
+    Route::post('/threads/{thread}/messages', [\App\Http\Controllers\Api\Chatbot\ChatbotController::class, 'store']);
+    Route::get('/threads/{thread}/messages', [\App\Http\Controllers\Api\Chatbot\ChatbotController::class, 'index']);
+});
+
+Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
+    Route::get('questions', [QuestionController::class, 'index']);
+    Route::post('questions', [QuestionController::class, 'store']);
+    Route::put('questions/{question}', [QuestionController::class, 'update']);
+    Route::delete('questions/{question}', [QuestionController::class, 'destroy']);
+    Route::post('questions/{question}/submit-review', [QuestionController::class, 'submitForReview']);
+    Route::post('questions/{question}/review', [QuestionReviewController::class, 'decide']);
+    Route::post('questions/{question}/reopen', [QuestionReviewController::class, 'reopen']);
+    Route::get('question-reviews', [QuestionReviewController::class, 'index']);
+
+    Route::get('topics', [TopicController::class, 'index']);
+    Route::get('topics/taxonomy/{diploma}', [TopicController::class, 'taxonomy']);
+    Route::post('topics', [TopicController::class, 'store']);
+    Route::put('topics/reorder', [TopicController::class, 'reorder']);
+    Route::patch('topics/reorder', [TopicController::class, 'reorder']);
+    Route::patch('topics/{topic}', [TopicController::class, 'update']);
+    Route::delete('topics/{topic}', [TopicController::class, 'destroy']);
+    Route::post('topics/{topic}/retire', [TopicController::class, 'retire']);
+    Route::post('topics/{topic}/reactivate', [TopicController::class, 'reactivate']);
+
+    Route::get('materials', [LearningMaterialController::class, 'index']);
+    Route::get('instructor/materials', [LearningMaterialController::class, 'index']);
+    Route::post('materials', [LearningMaterialController::class, 'store']);
+    Route::patch('materials/{material}', [LearningMaterialController::class, 'update']);
+    Route::delete('materials/{material}', [LearningMaterialController::class, 'destroy']);
+    Route::patch('materials/{material}/processing-status', [LearningMaterialController::class, 'updateProcessingStatus']);
+    Route::post('materials/{material}/deletion-request', [LearningMaterialController::class, 'requestDeletion']);
+    Route::post('materials/{material}/deletion-review', [LearningMaterialController::class, 'reviewDeletion']);
+});
+
+Route::middleware(['auth:sanctum', 'role:'.RoleEnum::SYSTEM_ADMINISTRATOR->value])->group(function () {
+    Route::get('security/overview', [SecurityController::class, 'overview']);
+    Route::get('security/audit', [SecurityController::class, 'audit']);
+    Route::get('security/audit/export', [SecurityController::class, 'export']);
+    Route::get('platform/settings', [PlatformSettingController::class, 'index']);
+    Route::put('platform/settings', [PlatformSettingController::class, 'update']);
+});
+
+Route::middleware([
+    'auth:sanctum',
+    'role:'.RoleEnum::SYSTEM_ADMINISTRATOR->value,
+])->group(function () {
+    Route::get('system/health', [SystemHealthController::class, 'index']);
+});
+
+Route::middleware([
+    'auth:sanctum',
+    'role:'.implode('|', [
+        RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+        RoleEnum::SYSTEM_ADMINISTRATOR->value,
+    ]),
+])->group(function () {
+    Route::get('academic/users', [AdminUserController::class, 'index'])->middleware('permission:users.view');
+});
+
+Route::middleware([
+    'auth:sanctum',
+    'role:'.implode('|', [
+        RoleEnum::STUDENT->value,
+        RoleEnum::INSTRUCTOR->value,
+        RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+        RoleEnum::SYSTEM_ADMINISTRATOR->value,
+    ]),
+])->get('student/practice-questions', [PracticeQuestionController::class, 'index']);
+
+Route::middleware([
+    'auth:sanctum',
+    'role:'.implode('|', [
+        RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+        RoleEnum::SYSTEM_ADMINISTRATOR->value,
+    ]),
+])->prefix('admin')->group(function () {
+    Route::get('users', [AdminUserController::class, 'index'])->middleware('permission:users.view');
+    Route::post('users', [AdminUserController::class, 'store'])->middleware('permission:users.create');
+    Route::post('users/import', [AdminUserController::class, 'import']);
+    Route::put('users/{user}/role', [AdminUserController::class, 'updateRole'])->middleware('permission:users.update');
+    Route::patch('users/{user}/status', [AdminUserController::class, 'updateStatus'])->middleware('permission:users.update');
+    Route::patch('users/{user}/profile', [AdminUserController::class, 'updateProfile'])->middleware('permission:users.update');
+    Route::delete('users/{user}', [AdminUserController::class, 'destroy'])->middleware('permission:users.delete');
+    Route::get('scope-options', [AdminUserController::class, 'scopeOptions'])->middleware('permission:users.view');
+    Route::put('users/{user}/academic-scope', [AdminUserController::class, 'updateAcademicScope'])->middleware('permission:users.update');
+});
