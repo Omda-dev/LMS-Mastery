@@ -1,0 +1,25 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::dropIfExists('mastery_group_members');
+    }
+
+    public function down(): void
+    {
+        Schema::create('mastery_group_members', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->foreignUuid('group_id')->constrained('mastery_groups')->cascadeOnDelete();
+            $table->foreignUuid('student_id')->constrained('students')->cascadeOnDelete();
+            $table->foreignId('added_by')->constrained('users')->restrictOnDelete();
+            $table->timestamps();
+            $table->unique(['group_id', 'student_id']);
+        });
+    }
+};

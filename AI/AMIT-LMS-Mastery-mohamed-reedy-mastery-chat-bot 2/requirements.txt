@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+pydantic
+pydantic-settings
+psycopg[binary]
+psycopg-pool
+langchain
+langchain-core
+langchain-groq
+langgraph
+sentence-transformers
+pypdf
+python-pptx
+nbformat
+pytest
+pytest-asyncio
+langchain-huggingface

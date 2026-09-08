@@ -1,0 +1,265 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Enums\RoleEnum;
+use App\Http\Controllers\Controller;
+use App\Models\AcademicNode;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+
+class AcademicStructureController extends Controller
+{
+    public function index(Request $request): JsonResponse
+    {
+        $this->authorizeViewer($request);
+
+        $diplomas = AcademicNode::query()
+            ->where('level', 'diploma')
+            ->with(['children.children', 'groups'])
+            ->orderBy('created_at')
+            ->get()
+            ->map(fn (AcademicNode $diploma) => $this->diplomaData($request, $diploma));
+
+        return $this->success($diplomas, 'Academic structure retrieved successfully');
+    }
+
+    public function store(Request $request): JsonResponse
+    {
+        $this->authorizeAcademic($request);
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:25'],
+            'sessions' => ['sometimes', 'array'],
+            'sessions.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+        ]);
+
+        $diploma = DB::transaction(function () use ($validated) {
+            $diploma = AcademicNode::create([
+                'level' => 'diploma',
+                'title' => trim($validated['name']),
+                'status' => 'active',
+            ]);
+
+            foreach ($validated['sessions'] ?? [] as $session) {
+                $diploma->children()->create([
+                    'level' => 'session',
+                    'title' => trim($session['title']),
+                    'status' => 'active',
+                ]);
+            }
+
+            return $diploma;
+        });
+
+        return $this->success(
+            $this->diplomaData($request, $diploma->load('children.children')),
+            'Diploma and sessions created successfully',
+            201,
+        );
+    }
+
+    public function update(Request $request, AcademicNode $node): JsonResponse
+    {
+        $this->authorizeAcademic($request);
+        abort_unless(in_array($node->level, ['diploma', 'session'], true), 404);
+
+        $validated = $request->validate([
+            'title' => ['required_without_all:name,sessions', 'nullable', 'string', 'max:25'],
+            'name' => ['required_without_all:title,sessions', 'nullable', 'string', 'max:25'],
+            'sessions' => ['sometimes', 'array', 'min:1'],
+            'sessions.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+        ]);
+
+        if (! empty($validated['sessions']) && $node->level !== 'diploma') {
+            return $this->error('Sessions can only be added to a diploma.', 422);
+        }
+
+        DB::transaction(function () use ($validated, $node): void {
+            $title = trim((string) ($validated['title'] ?? $validated['name'] ?? ''));
+            if ($title !== '') {
+                $node->update(['title' => $title]);
+            }
+
+            $existing = $node->children()
+                ->where('level', 'session')
+                ->pluck('title')
+                ->map(fn ($sessionTitle) => mb_strtolower((string) $sessionTitle))
+                ->all();
+
+            foreach ($validated['sessions'] ?? [] as $session) {
+                $sessionTitle = trim($session['title']);
+                if (in_array(mb_strtolower($sessionTitle), $existing, true)) {
+                    abort(422, "A session named “{$sessionTitle}” already exists for this diploma.");
+                }
+
+                $node->children()->create([
+                    'level' => 'session',
+                    'title' => $sessionTitle,
+                    'status' => 'active',
+                ]);
+                $existing[] = mb_strtolower($sessionTitle);
+            }
+        });
+
+        $diploma = $this->rootDiploma($node->fresh());
+
+        return $this->success(
+            $this->diplomaData($request, $diploma->fresh()->load('children.children')),
+            ucfirst($node->level).' updated successfully',
+        );
+    }
+
+    public function destroy(Request $request, AcademicNode $node): JsonResponse
+    {
+        abort_unless(in_array($node->level, ['diploma', 'session'], true), 404);
+
+        if ($request->user()->hasRole(RoleEnum::INSTRUCTOR->value)) {
+            abort_unless($request->user()->can('structure.update'), 403);
+            abort_if($node->deletion_requested_at, 409, 'A deletion request is already pending.');
+            $node->update([
+                'deletion_requested_at' => now(),
+                'deletion_requested_by' => $request->user()->id,
+            ]);
+            $diploma = $this->rootDiploma($node);
+
+            return $this->success(
+                $this->diplomaData($request, $diploma->fresh()->load('children.children')),
+                ucfirst($node->level).' deletion request submitted for approval',
+            );
+        }
+
+        $this->authorizeDeletion($request);
+
+        if ($node->level === 'diploma') {
+            $id = $node->id;
+            DB::transaction(fn () => $node->delete());
+
+            return $this->success(['id' => $id, 'level' => 'diploma', 'deleted' => true], 'Diploma and its sessions deleted successfully');
+        }
+
+        $diploma = $this->rootDiploma($node);
+        $node->delete();
+
+        return $this->success(
+            $this->diplomaData($request, $diploma->fresh()->load('children.children')),
+            'Session deleted successfully',
+        );
+    }
+
+    public function reviewDeletion(Request $request, AcademicNode $node): JsonResponse
+    {
+        $this->authorizeDeletion($request);
+        abort_unless(in_array($node->level, ['diploma', 'session'], true), 404);
+        abort_unless($node->deletion_requested_at, 409, 'This academic node has no pending deletion request.');
+        $validated = $request->validate(['decision' => ['required', Rule::in(['approve', 'reject'])]]);
+        $diploma = $this->rootDiploma($node);
+
+        if ($validated['decision'] === 'reject') {
+            $node->update(['deletion_requested_at' => null, 'deletion_requested_by' => null]);
+
+            return $this->success(
+                $this->diplomaData($request, $diploma->fresh()->load('children.children')),
+                'Deletion request rejected',
+            );
+        }
+
+        $nodeId = $node->id;
+        $nodeLevel = $node->level;
+        $node->delete();
+
+        if ($nodeLevel === 'diploma') {
+            return $this->success(['id' => $nodeId, 'level' => 'diploma', 'deleted' => true], 'Diploma and its sessions deleted successfully');
+        }
+
+        return $this->success(
+            $this->diplomaData($request, $diploma->fresh()->load('children.children')),
+            'Session deleted successfully',
+        );
+    }
+
+    private function diplomaData(Request $request, AcademicNode $diploma): array
+    {
+        $canManage = $this->canManageStructure($request);
+        $canDelete = $this->canDelete($request);
+        $canRequestDelete = $request->user()->hasRole(RoleEnum::INSTRUCTOR->value);
+        $diploma->loadMissing(['children.children', 'groups']);
+        $sessions = $diploma->children->where('level', 'session')
+            ->concat($diploma->children->where('level', 'course')->flatMap->children->where('level', 'session'))
+            ->values()
+            ->map(fn (AcademicNode $session) => [
+                'id' => $session->id,
+                'title' => $session->title,
+                'name' => $session->title,
+                'status' => $session->status,
+                'deletion_status' => $session->deletion_requested_at ? 'requested' : 'none',
+                'permissions' => ['update' => $canManage, 'delete' => $canDelete || $canRequestDelete, 'review_deletion' => $canDelete],
+            ]);
+        $groups = $diploma->groups
+            ->sortBy('name')
+            ->values()
+            ->map(fn ($group) => [
+                'id' => $group->id,
+                'name' => $group->name,
+                'status' => $group->status,
+                'diploma_id' => $diploma->id,
+                'diploma_node_id' => $diploma->id,
+            ]);
+
+        return [
+            'id' => $diploma->id,
+            'name' => $diploma->title,
+            'title' => $diploma->title,
+            'type' => 'diploma',
+            'kind' => 'diploma',
+            'status' => ucfirst($diploma->status),
+            'deletion_status' => $diploma->deletion_requested_at ? 'requested' : 'none',
+            'sessions' => $sessions->count(),
+            'session_list' => $sessions->pluck('title')->all(),
+            'session_nodes' => $sessions,
+            'groups' => $groups,
+            'permissions' => ['update' => $canManage, 'delete' => $canDelete || $canRequestDelete, 'review_deletion' => $canDelete],
+        ];
+    }
+
+    private function rootDiploma(AcademicNode $node): AcademicNode
+    {
+        if ($node->level === 'diploma') {
+            return $node;
+        }
+
+        $parent = $node->parent;
+
+        return $parent->level === 'diploma' ? $parent : $parent->parent;
+    }
+
+    private function authorizeAcademic(Request $request): void
+    {
+        abort_unless($request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value), 403);
+    }
+
+    private function authorizeViewer(Request $request): void
+    {
+        abort_unless($request->user()->hasAnyRole([
+            RoleEnum::INSTRUCTOR->value,
+            RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+            RoleEnum::ADMINISTRATOR->value,
+        ]), 403);
+    }
+
+    private function authorizeDeletion(Request $request): void
+    {
+        abort_unless($this->canDelete($request), 403);
+    }
+
+    private function canDelete(Request $request): bool
+    {
+        return $request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+    }
+
+    private function canManageStructure(Request $request): bool
+    {
+        return $request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+    }
+}

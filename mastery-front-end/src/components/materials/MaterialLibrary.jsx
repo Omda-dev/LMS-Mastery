@@ -1,0 +1,361 @@
+import { Check, CheckCircle2, FolderOpen, Pencil, Search, Trash2, X, XCircle } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { deleteMaterial, reviewMaterialDeletion, setMaterialProcessingStatus } from '../../api/portal'
+import { CAPABILITY, itemAllows } from '../../context/permissions'
+import { ROLE_IDS } from '../../context/roles'
+import { useUser } from '../../context/UserContext'
+import { EmptyState, Modal, Panel, Pill, SectionHeader, TableSkeleton } from '../ui'
+import { EditMaterialForm } from './EditMaterialForm'
+
+const SEARCH_LIMIT = 80
+const filterClass = 'h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-mint-400 disabled:bg-slate-50 disabled:text-slate-400'
+
+const labelOf = (value) => {
+  if (value && typeof value === 'object') return String(value.name || value.title || '').trim()
+  return String(value || '').trim()
+}
+
+const materialDiploma = (item) => labelOf(item.diploma || item.course || item.diploma_node)
+const materialSession = (item) => labelOf(item.session || item.session_node)
+const materialGroup = (item) => labelOf(item.group || item.group_name)
+
+const uniqueLabels = (list, getter) => [...new Set(list.map(getter).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+
+const materialSearchHaystack = (item) => [
+  item.name,
+  item.title,
+  item.original_name,
+  materialDiploma(item),
+  materialSession(item),
+  materialGroup(item),
+].join(' ').toLowerCase()
+
+const matchesMaterialQuery = (item, query) => {
+  if (!query) return true
+  const haystack = materialSearchHaystack(item)
+  if (haystack.includes(query)) return true
+  return query.split(/\s+/).filter(Boolean).every((token) => haystack.includes(token))
+}
+
+// الاعتماد بيتحدد من reviewed_at، مش من status.
+// status بتتكتب تلقائياً من خدمة الـ AI (indexed / skipped / failed) وملهاش
+// علاقة بالمراجعة الأكاديمية، فمادة "skipped" أو "indexed" تفضل مستنية اعتماد
+// لحد ما الأكاديمي أو المراجِع يعتمدها فعلاً.
+const isReviewed = (item) => Boolean(item.reviewed_at || item.reviewer?.name || item.reviewer_name)
+
+const needsReview = (item) => !isReviewed(item)
+
+const uploaderName = (item) => item.uploader?.name || item.uploader_name || item.uploaded_by_name || '—'
+const approvedByName = (item) => {
+  if (!isReviewed(item)) return '—'
+  return item.reviewer?.name || item.reviewer_name || '—'
+}
+
+const formatUploadTime = (value) => {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  const day = date.getDate()
+  const month = date.toLocaleString('en-GB', { month: 'short' })
+  const year = date.getFullYear()
+  const time = date.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+  return `${day} ${month} ${year}, ${time}`
+}
+
+// الشارة بتعرض حالة الاعتماد — دي اللي تهم المدرّس والأكاديمي.
+// حالة الفهرسة بتظهر كسطر ثانوي تحتها.
+const approvalLabel = (item) => {
+  if (String(item.status || '').toLowerCase() === 'failed') return 'Rejected'
+  return isReviewed(item) ? 'Approved' : 'Pending approval'
+}
+
+const approvalTone = (item) => {
+  if (String(item.status || '').toLowerCase() === 'failed') return 'rose'
+  return isReviewed(item) ? 'mint' : 'amber'
+}
+
+// "Skipped" معناها إن نفس المحتوى متفهرس قبل كده، مش إن حاجة فشلت.
+const indexingLabel = (status) => {
+  const value = String(status || '').toLowerCase()
+  if (value === 'skipped') return 'Already indexed'
+  if (value === 'indexed') return 'Indexed'
+  if (value === 'failed') return 'Indexing failed'
+  return status || 'Processing'
+}
+
+export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], onUpdated, onRemoved }) {
+  const { can, activeRole } = useUser()
+  const isAcademic = activeRole === ROLE_IDS.ACADEMIC_ADMINISTRATOR
+  const isReviewer = activeRole === ROLE_IDS.CONTENT_REVIEWER
+  const isSystem = activeRole === ROLE_IDS.SYSTEM_ADMINISTRATOR
+  const canModerate = isAcademic || isReviewer
+  const [editing, setEditing] = useState(null)
+  const [busyId, setBusyId] = useState(null)
+  const [error, setError] = useState('')
+  const [confirmation, setConfirmation] = useState(null)
+  const [search, setSearch] = useState('')
+  const [diplomaFilter, setDiplomaFilter] = useState('')
+  const [sessionFilter, setSessionFilter] = useState('')
+  const [groupFilter, setGroupFilter] = useState('')
+  const [visibleLimit, setVisibleLimit] = useState(10)
+  const [rejecting, setRejecting] = useState(null)
+  const [reason, setReason] = useState('')
+
+  const query = search.trim().toLowerCase()
+  const diplomaOptions = uniqueLabels(items, materialDiploma)
+  const scopedByDiploma = diplomaFilter ? items.filter((item) => materialDiploma(item) === diplomaFilter) : items
+  const sessionOptions = uniqueLabels(scopedByDiploma, materialSession)
+  const scopedBySession = sessionFilter ? scopedByDiploma.filter((item) => materialSession(item) === sessionFilter) : scopedByDiploma
+  const groupOptions = uniqueLabels(scopedBySession, materialGroup)
+  const visibleItems = scopedBySession.filter((item) => {
+    if (groupFilter && materialGroup(item) !== groupFilter) return false
+    return matchesMaterialQuery(item, query)
+  })
+  const pagedItems = visibleItems.slice(0, visibleLimit)
+  const hasFilters = Boolean(query || diplomaFilter || sessionFilter || groupFilter)
+
+  useEffect(() => { setVisibleLimit(10) }, [query, diplomaFilter, sessionFilter, groupFilter, items.length])
+
+  const removeMaterial = async (material) => {
+    setBusyId(material.id)
+    setError('')
+    try {
+      await deleteMaterial(material.id)
+      onRemoved(material.id)
+      return true
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to delete this material.')
+      return false
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const reviewContent = async (material, status, errorText = '') => {
+    if (status === 'failed' && !errorText.trim()) {
+      setError('Add a rejection reason before rejecting this material.')
+      return false
+    }
+    setBusyId(material.id)
+    setError('')
+    try {
+      const payload = await setMaterialProcessingStatus(material.id, status, errorText)
+      onUpdated(payload?.data?.data ?? payload?.data)
+      setRejecting(null)
+      setReason('')
+      return true
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to review this material.')
+      return false
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const reviewDeletion = async (material, decision) => {
+    setBusyId(material.id)
+    setError('')
+    try {
+      const payload = await reviewMaterialDeletion(material.id, decision)
+      if (decision === 'approve') onRemoved(material.id)
+      else onUpdated(payload?.data?.data ?? payload?.data)
+      return true
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to review this deletion request.')
+      return false
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const openConfirmation = (material, action) => setConfirmation({ material, action })
+
+  const confirmAction = async () => {
+    if (!confirmation) return
+    const { material, action } = confirmation
+    const completed = action === 'delete'
+      ? await removeMaterial(material)
+      : await reviewDeletion(material, action)
+    if (completed) setConfirmation(null)
+  }
+
+  const confirmationCopy = confirmation && ({
+    delete: {
+      title: 'Delete material',
+      description: 'This will permanently delete the material and its uploaded file. Only Academic Administrators and Content Reviewers can delete materials.',
+      button: 'Delete material',
+      tone: 'rose',
+    },
+    approve: {
+      title: 'Approve material deletion',
+      description: 'This will permanently delete the material and its uploaded file.',
+      button: 'Delete material',
+      tone: 'rose',
+    },
+    reject: {
+      title: 'Reject deletion request',
+      description: 'The deletion request will be cancelled and the material will remain available.',
+      button: 'Keep material',
+      tone: 'slate',
+    },
+  }[confirmation.action])
+
+  return (
+    <>
+      <Panel>
+        <SectionHeader title="Material library" subtitle={canModerate ? 'Academic Administrators and Content Reviewers can approve or delete materials.' : 'Uploaded files stay listed here. Approve and delete actions are limited to Academic Administrators and Content Reviewers.'} />
+        {!!items.length && (
+          <div className="grid gap-3 px-5 pt-4 sm:grid-cols-2 sm:px-6 xl:grid-cols-4">
+            <div className="relative">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={search}
+                maxLength={SEARCH_LIMIT}
+                onChange={(event) => setSearch(event.target.value.slice(0, SEARCH_LIMIT))}
+                placeholder="Search by name, diploma, session, or group…"
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-sm outline-none focus:border-mint-400"
+              />
+            </div>
+            <select
+              aria-label="Filter by diploma"
+              value={diplomaFilter}
+              onChange={(event) => { setDiplomaFilter(event.target.value); setSessionFilter(''); setGroupFilter('') }}
+              className={filterClass}
+            >
+              <option value="">All diplomas</option>
+              {diplomaOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+            <select
+              aria-label="Filter by session"
+              value={sessionFilter}
+              disabled={!sessionOptions.length}
+              onChange={(event) => { setSessionFilter(event.target.value); setGroupFilter('') }}
+              className={filterClass}
+            >
+              <option value="">All sessions</option>
+              {sessionOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+            <select
+              aria-label="Filter by group"
+              value={groupFilter}
+              disabled={!groupOptions.length}
+              onChange={(event) => setGroupFilter(event.target.value)}
+              className={filterClass}
+            >
+              <option value="">All groups</option>
+              {groupOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+          </div>
+        )}
+        {error && <p className="mx-5 mt-4 rounded-xl bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 sm:mx-6">{error}</p>}
+        {loading && <TableSkeleton columns={6} />}
+        {!loading && !items.length && <EmptyState icon={FolderOpen} title="No materials loaded" description="Uploaded learning materials will appear here." />}
+        {!loading && !!items.length && !visibleItems.length && <EmptyState icon={Search} title="No matching materials" description={hasFilters ? 'Nothing matches this name, diploma, session, or group. Try a different filter.' : 'Uploaded learning materials will appear here.'} />}
+        {!!visibleItems.length && (
+          <div className="overflow-x-auto px-5 pb-5 sm:px-6">
+            <table className="mt-4 w-full min-w-[860px] table-fixed text-left text-sm">
+              <thead className="text-[10px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th className="w-10 pb-3 pr-3">#</th>
+                  <th className="w-[24%] pb-3 pr-4">Material</th>
+                  <th className="w-[20%] pb-3 pr-4">Academic scope</th>
+                  <th className="w-[22%] pb-3 pr-4">Upload & approval</th>
+                  <th className="w-[12%] pb-3 pr-4">Status</th>
+                  <th className="w-[18%] pb-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pagedItems.map((item, index) => {
+                  const pending = item.deletion_status === 'requested'
+                  const pendingReview = needsReview(item)
+                  const permissions = item.permissions || {}
+                  const busy = busyId === item.id
+                  const allowEdit = isAcademic || isSystem || itemAllows(permissions.update, CAPABILITY.MATERIAL_UPDATE, can)
+                  const allowDelete = canModerate || itemAllows(permissions.delete, CAPABILITY.MATERIAL_DELETE, can)
+                  const allowReview = canModerate || itemAllows(permissions.review_deletion, CAPABILITY.MATERIAL_REVIEW, can)
+                  const allowApprove = canModerate || itemAllows(permissions.approve, CAPABILITY.MATERIAL_REVIEW, can)
+                  return (
+                    <tr key={item.id} className="align-top">
+                      <td className="py-3.5 pr-3 text-xs font-bold text-slate-400">{index + 1}</td>
+                      <td className="py-3.5 pr-4">
+                        <p className="break-words font-bold leading-5 text-ink-950">{item.name || item.title}</p>
+                        <p className="mt-1 text-[11px] font-medium text-slate-400">{item.type}{item.size ? ` · ${item.size}` : ''}</p>
+                        {item.processing_error && <p className="mt-1 text-[11px] font-medium leading-4 text-rose-600">{item.processing_error}</p>}
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <p className="font-semibold leading-5 text-ink-950">{item.diploma || item.course || '—'}</p>
+                        <p className="mt-1 text-[11px] leading-4 text-slate-500">{item.session || '—'}</p>
+                        <p className="mt-0.5 text-[11px] leading-4 text-slate-400">{item.group || item.group_name || '—'}</p>
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <p className="font-semibold leading-5 text-ink-950">{uploaderName(item)}</p>
+                        <p className="mt-1 text-[11px] leading-4 text-slate-500">{formatUploadTime(item.created_at || item.uploaded_at)}</p>
+                        <p className="mt-1 text-[11px] leading-4 text-slate-400">{approvedByName(item) === '—' ? 'Not approved yet' : `Approved by ${approvedByName(item)}`}</p>
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <div className="flex flex-col items-start gap-1.5">
+                          <Pill tone={approvalTone(item)}>{approvalLabel(item)}</Pill>
+                          <span className="text-[11px] leading-4 text-slate-400">{indexingLabel(item.status)}</span>
+                          {pending && <Pill tone="amber">Deletion requested</Pill>}
+                        </div>
+                      </td>
+                      <td className="py-3.5">
+                        <div className="flex flex-col items-end gap-2">
+                          <div className="flex flex-wrap justify-end gap-1.5">
+                            {allowApprove && pendingReview && rejecting !== item.id && (
+                              <>
+                                <button type="button" disabled={busy} onClick={() => reviewContent(item, 'indexed')} className="inline-flex items-center gap-1 rounded-lg bg-ink-900 px-2.5 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"><CheckCircle2 size={13} />{busy ? 'Saving…' : 'Approve'}</button>
+                                <button type="button" disabled={busy} onClick={() => { setRejecting(item.id); setReason(''); setError('') }} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 disabled:opacity-50"><XCircle size={13} />Reject</button>
+                              </>
+                            )}
+                            {allowEdit && <button type="button" disabled={busy} onClick={() => setEditing(item)} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"><Pencil size={13} /> Edit</button>}
+                            {allowDelete && !pending && <button type="button" disabled={busy} onClick={() => openConfirmation(item, 'delete')} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50"><Trash2 size={13} /> Delete</button>}
+                            {allowReview && pending && <>
+                              <button type="button" disabled={busy} onClick={() => openConfirmation(item, 'approve')} className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1.5 text-[11px] font-bold text-white"><Check size={13} /> Approve delete</button>
+                              <button type="button" disabled={busy} onClick={() => openConfirmation(item, 'reject')} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-700"><X size={13} /> Reject</button>
+                            </>}
+                          </div>
+                          {allowApprove && pendingReview && rejecting === item.id && (
+                            <div className="flex w-full max-w-[220px] flex-col gap-2">
+                              <input value={reason} maxLength={100} onChange={(event) => setReason(event.target.value.slice(0, 100))} placeholder="Reason for rejection" className="h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs outline-none focus:border-mint-400" />
+                              <div className="flex justify-end gap-2">
+                                <button type="button" onClick={() => { setRejecting(null); setReason('') }} className="rounded-lg border border-slate-200 px-3 py-1.5 text-[10px] font-bold text-slate-600">Cancel</button>
+                                <button type="button" disabled={busy || !reason.trim()} onClick={() => reviewContent(item, 'failed', reason.trim())} className="rounded-lg bg-rose-700 px-3 py-1.5 text-[10px] font-bold text-white disabled:opacity-50">{busy ? 'Saving…' : 'Confirm reject'}</button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            <div className="mt-4 flex flex-col items-center gap-2 border-t border-slate-100 pt-4">
+              <p className="text-[11px] font-semibold text-slate-400">Showing {pagedItems.length} of {visibleItems.length}</p>
+              {(visibleLimit < visibleItems.length || visibleLimit > 10) && (
+                <div className="flex gap-2">
+                  {visibleLimit < visibleItems.length && <button type="button" onClick={() => setVisibleLimit((limit) => limit + 10)} className="inline-flex h-10 items-center rounded-lg border border-slate-200 bg-white px-5 text-xs font-bold text-slate-700 transition hover:bg-slate-50">Show more</button>}
+                  {visibleLimit > 10 && <button type="button" onClick={() => setVisibleLimit(10)} className="inline-flex h-10 items-center rounded-lg border border-slate-200 bg-white px-5 text-xs font-bold text-slate-700 transition hover:bg-slate-50">Show less</button>}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Panel>
+      {editing && <EditMaterialForm material={editing} diplomas={diplomas} sessions={sessions} onClose={() => setEditing(null)} onUpdated={onUpdated} />}
+      {confirmation && confirmationCopy && <Modal title={confirmationCopy.title} onClose={() => setConfirmation(null)}>
+        <div className="space-y-4">
+          <div className={`rounded-xl border px-3 py-3 ${confirmationCopy.tone === 'rose' ? 'border-rose-100 bg-rose-50' : 'border-slate-200 bg-slate-50'}`}>
+            <p className="text-sm font-bold text-ink-950">{confirmation.material.name || confirmation.material.title}</p>
+            <p className="mt-1 text-xs leading-5 text-slate-600">{confirmationCopy.description}</p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setConfirmation(null)} disabled={busyId === confirmation.material.id} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:opacity-50">Cancel</button>
+            <button type="button" onClick={confirmAction} disabled={busyId === confirmation.material.id} className={`rounded-xl px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50 ${confirmationCopy.tone === 'rose' ? 'bg-rose-700 hover:bg-rose-800' : 'bg-ink-900 hover:bg-slate-800'}`}>{busyId === confirmation.material.id ? 'Saving…' : confirmationCopy.button}</button>
+          </div>
+        </div>
+      </Modal>}
+    </>
+  )
+}

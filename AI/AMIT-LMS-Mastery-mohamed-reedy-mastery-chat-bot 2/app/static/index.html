@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mastery Educational RAG Platform</title>
+  <link rel="stylesheet" href="/static/css/styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+
+  <!-- Navigation Header -->
+  <header>
+    <div class="brand">
+      <div class="brand-icon">M</div>
+      <div>
+        <div class="brand-title">Mastery RAG Platform</div>
+        <div class="brand-tag">v1.0 • Educational AI Assistant</div>
+      </div>
+    </div>
+
+    <div class="nav-tabs">
+      <button class="tab-btn active" data-tab="tab-student">
+        🎓 Student AI Assistant
+      </button>
+      <button class="tab-btn" data-tab="tab-admin">
+        ⚙️ Admin Ingestion Studio
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Content Body -->
+  <main>
+
+    <!-- Student Chat Tab -->
+    <div id="tab-student" class="tab-content active">
+
+      <!-- Student Scope Controls Bar -->
+      <div class="scope-bar">
+        <div class="scope-inputs">
+          <div class="input-group">
+            <label for="student-id">Student ID:</label>
+            <input type="text" id="student-id" class="input-field" value="student_001" style="width: 140px;">
+          </div>
+          <div class="input-group">
+            <label for="group-id">Group ID:</label>
+            <input type="text" id="group-id" class="input-field" value="group_001" style="width: 110px;">
+          </div>
+          <div class="input-group">
+            <label for="diploma-id">Diploma ID:</label>
+            <input type="text" id="diploma-id" class="input-field" value="ai_mastery" style="width: 120px;">
+          </div>
+        </div>
+
+        <div class="status-badge">
+          <span class="status-dot"></span>
+          <span>Granular Module & Session Guard Active</span>
+        </div>
+      </div>
+
+      <!-- Chat Main Layout with Sidebar -->
+      <div class="student-layout">
+
+        <!-- History Sidebar -->
+        <aside class="chat-sidebar">
+          <button id="btn-new-chat" class="btn-new-chat">
+            <span>➕ New Chat</span>
+          </button>
+
+          <div class="sidebar-header">
+            <span>Recent Conversations</span>
+          </div>
+
+          <div id="thread-list" class="thread-list">
+            <!-- Dynamically populated thread items -->
+          </div>
+        </aside>
+
+        <!-- Main Chat Container -->
+        <div class="chat-container">
+          <div id="chat-messages" class="chat-messages">
+            <div class="chat-bubble assistant">
+              👋 Welcome to <strong>Mastery Educational Assistant</strong>!<br><br>
+              I am your dedicated AI tutor grounded directly in your course materials. Ask me anything about your lectures, slides, notebooks, or assignments!
+            </div>
+          </div>
+
+          <form id="chat-form" class="chat-input-wrapper">
+            <input 
+              type="text" 
+              id="chat-input" 
+              class="chat-input" 
+              placeholder="Ask a question about your course material (e.g. Explain Faster R-CNN loss functions)..." 
+              autocomplete="off"
+              required
+            >
+            <button type="submit" id="send-btn" class="btn-send">
+              <span>Send</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+            </button>
+          </form>
+        </div>
+
+      </div>
+
+    </div>
+
+    <!-- Admin Ingestion Tab -->
+    <div id="tab-admin" class="tab-content">
+      <div class="admin-grid">
+
+        <!-- Ingestion Form -->
+        <div class="glass-card">
+          <div class="card-header">
+            <h2 class="card-title">
+              <span>📚 Ingest Course Folder</span>
+            </h2>
+          </div>
+
+          <form id="ingest-form">
+            <!-- Folder Drag & Drop Upload Zone -->
+            <div class="form-group">
+              <label>Upload Course Folder (Drag & Drop or Select Folder)</label>
+              <div id="drop-zone" class="drop-zone">
+                <div class="drop-icon">📁</div>
+                <div class="drop-text">Drag & drop your <strong>Course Root Folder</strong> here</div>
+                <div class="drop-subtext">Supports single-session modules (direct files) or multi-session folders (.pdf, .pptx, .ipynb)</div>
+                <input type="file" id="folder-input" webkitdirectory directory multiple style="display: none;">
+                <button type="button" class="btn-browse" onclick="document.getElementById('folder-input').click()">
+                  Select Course Folder
+                </button>
+              </div>
+              <div id="selected-folder-info" class="selected-folder-info" style="display: none;"></div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label for="ingest-path">Or Local Server Directory Path</label>
+                <input type="text" id="ingest-path" class="form-control" value="./data/course" placeholder="/path/to/course/materials">
+              </div>
+
+              <div class="form-group">
+                <label for="ingest-diploma">Diploma ID (String)</label>
+                <input type="text" id="ingest-diploma" class="form-control" value="ai_mastery" placeholder="e.g. ai_mastery" required>
+              </div>
+            </div>
+
+            <div class="form-group checkbox-group" style="margin-top: 0.5rem;">
+              <input type="checkbox" id="ingest-force">
+              <label for="ingest-force" style="margin: 0; cursor: pointer;">Force Re-indexing (re-process unchanged files)</label>
+            </div>
+
+            <div class="ingest-btn-group" style="display: flex; gap: 0.5rem; margin-top: 0.4rem;">
+              <button type="submit" id="ingest-submit" class="btn-submit" style="flex: 1; margin: 0;">
+                🚀 Start Course Ingestion
+              </button>
+              <button type="button" id="ingest-cancel" class="btn-cancel-ingest" style="display: none;">
+                ⏹️ Stop Ingestion
+              </button>
+            </div>
+          </form>
+
+          <!-- Stage 1: Uploading Progress Bar -->
+          <div id="upload-progress-container" style="display: none; margin-top: 1rem; padding: 1rem; background: rgba(0, 0, 0, 0.2); border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1);">
+            <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.4rem; color: #a1a1aa;">
+              <span>⬆️ <strong>Stage 1:</strong> File Upload Progress</span>
+              <span id="upload-progress-text">0%</span>
+            </div>
+            <div style="width: 100%; height: 8px; background: rgba(255, 255, 255, 0.1); border-radius: 4px; overflow: hidden;">
+              <div id="upload-progress-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #3b82f6, #60a5fa); transition: width 0.2s ease;"></div>
+            </div>
+          </div>
+
+          <!-- Stage 2: Discovered / Uploaded Files List -->
+          <div id="scanned-files-container" style="display: none; margin-top: 1rem; padding: 1rem; background: rgba(0, 0, 0, 0.2); border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1);">
+            <div style="font-size: 0.85rem; font-weight: 600; color: #60a5fa; margin-bottom: 0.5rem; display: flex; align-items: center; justify-content: space-between;">
+              <span>📂 Uploaded Course Files (<span id="scanned-files-count">0</span> total)</span>
+              <span style="font-size: 0.75rem; color: #a1a1aa;">Queued for indexing</span>
+            </div>
+            <div id="scanned-files-list" style="max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.3rem; padding-right: 0.2rem;"></div>
+          </div>
+
+          <!-- Stage 3: Indexing Progress Bar -->
+          <div id="indexing-progress-container" style="display: none; margin-top: 1rem; padding: 1rem; background: rgba(0, 0, 0, 0.2); border-radius: 8px; border: 1px solid rgba(16, 185, 129, 0.3);">
+            <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.4rem; color: #a1a1aa;">
+              <span>⚡ <strong>Stage 3:</strong> Vector Indexing & Embedding Progress</span>
+              <span id="indexing-progress-text">0%</span>
+            </div>
+            <div style="width: 100%; height: 8px; background: rgba(255, 255, 255, 0.1); border-radius: 4px; overflow: hidden; margin-bottom: 0.5rem;">
+              <div id="indexing-progress-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #10b981, #34d399); transition: width 0.3s ease;"></div>
+            </div>
+            <div id="indexing-file-badge" style="font-size: 0.75rem; color: #34d399; font-family: monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+              Initializing indexer...
+            </div>
+          </div>
+        </div>
+
+        <!-- Ingestion Console Log -->
+        <div class="glass-card" style="display: flex; flex-direction: column;">
+          <div class="card-header">
+            <h2 class="card-title">
+              <span>💻 Ingestion Activity Log</span>
+            </h2>
+          </div>
+
+          <div id="ingest-log" class="log-box">Ready for ingestion task...\n</div>
+        </div>
+
+      </div>
+    </div>
+
+  </main>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

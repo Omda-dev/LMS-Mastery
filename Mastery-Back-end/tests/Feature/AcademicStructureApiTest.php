@@ -1,0 +1,100 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Enums\RoleEnum;
+use App\Models\AcademicNode;
+use App\Models\User;
+use Database\Seeders\PermissionSeeder;
+use Database\Seeders\RolePermissionSeeder;
+use Database\Seeders\RoleSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
+
+class AcademicStructureApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->seed([PermissionSeeder::class, RoleSeeder::class, RolePermissionSeeder::class]);
+    }
+
+    public function test_names_are_limited_to_twenty_five_characters(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+
+        $this->actingAs($administrator, 'sanctum')->postJson('/api/academic/structure', [
+            'name' => str_repeat('A', 26),
+            'sessions' => [['title' => str_repeat('B', 26)]],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['name', 'sessions.0.title']);
+    }
+
+    public function test_instructor_requests_diploma_deletion_without_deleting_it(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $diploma = AcademicNode::create(['level' => 'diploma', 'title' => 'Web Diploma', 'status' => 'active']);
+
+        $this->actingAs($instructor, 'sanctum')
+            ->deleteJson("/api/academic/structure/{$diploma->id}")
+            ->assertOk()
+            ->assertJsonPath('data.deletion_status', 'requested');
+
+        $this->assertDatabaseHas('academic_nodes', ['id' => $diploma->id]);
+        $this->assertDatabaseHas('academic_nodes', ['id' => $diploma->id, 'deletion_requested_by' => $instructor->id]);
+    }
+
+    public function test_academic_administrator_deletes_diploma_and_sessions(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $diploma = AcademicNode::create(['level' => 'diploma', 'title' => 'Web Diploma', 'status' => 'active']);
+        $session = $diploma->children()->create(['level' => 'session', 'title' => 'React Basics', 'status' => 'active']);
+
+        $this->actingAs($administrator, 'sanctum')
+            ->deleteJson("/api/academic/structure/{$diploma->id}")
+            ->assertOk();
+
+        $this->assertDatabaseMissing('academic_nodes', ['id' => $diploma->id]);
+        $this->assertDatabaseMissing('academic_nodes', ['id' => $session->id]);
+    }
+
+    public function test_academic_administrator_can_add_sessions_when_editing_a_diploma(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $diploma = AcademicNode::create(['level' => 'diploma', 'title' => 'Web Diploma', 'status' => 'active']);
+        $diploma->children()->create(['level' => 'session', 'title' => 'React Basics', 'status' => 'active']);
+
+        $this->actingAs($administrator, 'sanctum')
+            ->patchJson("/api/academic/structure/{$diploma->id}", [
+                'title' => 'Web Diploma',
+                'sessions' => [['title' => 'Node APIs']],
+            ])
+            ->assertOk()
+            ->assertJsonPath('success', true);
+
+        $this->assertDatabaseHas('academic_nodes', [
+            'parent_id' => $diploma->id,
+            'level' => 'session',
+            'title' => 'Node APIs',
+        ]);
+    }
+
+    public function test_instructor_cannot_create_a_diploma(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+
+        $this->actingAs($instructor, 'sanctum')->postJson('/api/academic/structure', [
+            'name' => 'Web Diploma',
+            'sessions' => [['title' => 'React Basics']],
+        ])->assertForbidden();
+    }
+
+    private function userWithRole(RoleEnum $role): User
+    {
+        $user = User::factory()->create();
+        $user->assignRole($role->value);
+
+        return $user;
+    }
+}

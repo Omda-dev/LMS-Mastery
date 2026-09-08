@@ -1,0 +1,260 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Enums\QuestionStatus;
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\Topic\ReorderTopicsRequest;
+use App\Http\Requests\Api\Topic\StoreTopicRequest;
+use App\Http\Requests\Api\Topic\UpdateTopicRequest;
+use App\Http\Resources\TopicResource;
+use App\Models\AcademicNode;
+use App\Models\Topic;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
+
+class TopicController extends Controller
+{
+    public function index(Request $request): JsonResponse
+    {
+        Gate::authorize('viewAny', Topic::class);
+
+        $topics = Topic::query()
+            ->active()
+            ->leafTopics()
+            ->when($request->filled('diploma_node_id'), fn ($query) => $query->where('diploma_node_id', $request->string('diploma_node_id')->value()))
+            ->ordered()
+            ->get();
+
+        return $this->success(TopicResource::collection($topics), 'Active topics retrieved successfully');
+    }
+
+    public function taxonomy(AcademicNode $diploma): JsonResponse
+    {
+        Gate::authorize('viewTaxonomy', Topic::class);
+        $this->ensureDiploma($diploma);
+
+        $groups = $this->taxonomyQuery($diploma)
+            ->groups()
+            ->with(['children' => fn ($query) => $query
+                ->withCount($this->referenceCounts())
+                ->ordered()])
+            ->get();
+        $ungroupedTopics = $this->taxonomyQuery($diploma)
+            ->leafTopics()
+            ->whereNull('parent_topic_id')
+            ->get();
+
+        return $this->success([
+            'diploma' => [
+                'id' => $diploma->id,
+                'name' => $diploma->title,
+            ],
+            'groups' => TopicResource::collection($groups),
+            'ungrouped_topics' => TopicResource::collection($ungroupedTopics),
+        ], 'Topic taxonomy retrieved successfully');
+    }
+
+    public function store(StoreTopicRequest $request): JsonResponse
+    {
+        Gate::authorize('create', Topic::class);
+        $validated = $request->validated();
+        $diploma = AcademicNode::query()->findOrFail($validated['diploma_node_id']);
+        $this->ensureDiploma($diploma);
+        $parent = $this->validatedParent($validated['parent_topic_id'] ?? null, $diploma, $validated['kind']);
+        $this->ensureUniqueName($validated['name'], $diploma->id, $parent?->id, $validated['kind']);
+
+        $topic = Topic::create([
+            'diploma_node_id' => $diploma->id,
+            'parent_topic_id' => $parent?->id,
+            'name' => $validated['name'],
+            'kind' => $validated['kind'],
+            'status' => Topic::STATUS_ACTIVE,
+            'display_order' => $validated['display_order'] ?? 0,
+        ]);
+
+        return $this->success(TopicResource::make($topic), ucfirst($topic->kind).' created successfully', 201);
+    }
+
+    public function update(UpdateTopicRequest $request, Topic $topic): JsonResponse
+    {
+        Gate::authorize('update', $topic);
+        $validated = $request->validated();
+        $parentId = array_key_exists('parent_topic_id', $validated)
+            ? $validated['parent_topic_id']
+            : $topic->parent_topic_id;
+        $parent = $this->validatedParent($parentId, $topic->diploma, $topic->kind);
+        $name = $validated['name'] ?? $topic->name;
+        $this->ensureUniqueName($name, $topic->diploma_node_id, $parent?->id, $topic->kind, $topic->id);
+
+        $topic->update([
+            ...$validated,
+            'parent_topic_id' => $parent?->id,
+        ]);
+
+        return $this->success(TopicResource::make($topic->fresh()), ucfirst($topic->kind).' updated successfully');
+    }
+
+    public function reorder(ReorderTopicsRequest $request): JsonResponse
+    {
+        Gate::authorize('reorder', Topic::class);
+        $validated = $request->validated();
+        $diploma = AcademicNode::query()->findOrFail($validated['diploma_node_id']);
+        $this->ensureDiploma($diploma);
+        $topics = Topic::query()->whereIn('id', collect($validated['items'])->pluck('id'))->get()->keyBy('id');
+
+        if ($topics->count() !== count($validated['items']) || $topics->contains(fn (Topic $topic) => $topic->diploma_node_id !== $diploma->id)) {
+            throw ValidationException::withMessages([
+                'items' => ['Every reordered item must belong to the selected diploma.'],
+            ]);
+        }
+
+        DB::transaction(function () use ($validated, $topics) {
+            foreach ($validated['items'] as $item) {
+                $topics[$item['id']]->update(['display_order' => $item['display_order']]);
+            }
+        });
+
+        return $this->success(null, 'Topic order updated successfully');
+    }
+
+    public function destroy(Topic $topic): JsonResponse
+    {
+        Gate::authorize('delete', $topic);
+        $references = $this->referenceSummary($topic);
+
+        if (array_sum($references) > 0) {
+            return response()->json([
+                'message' => 'This topic cannot be deleted because it is referenced. Retire it instead.',
+                'code' => 'topic_in_use',
+                'references' => $references,
+                'can_retire' => true,
+            ], 409);
+        }
+
+        $deleted = ['id' => $topic->id, 'name' => $topic->name, 'kind' => $topic->kind];
+        $topic->delete();
+
+        return $this->success($deleted, ucfirst($deleted['kind']).' deleted successfully');
+    }
+
+    public function retire(Request $request, Topic $topic): JsonResponse
+    {
+        Gate::authorize('retire', $topic);
+
+        if ($topic->kind === Topic::KIND_GROUP && $topic->children()->active()->exists()) {
+            return response()->json([
+                'message' => 'Retire or move the active topics in this group first.',
+                'code' => 'topic_group_not_empty',
+            ], 409);
+        }
+
+        $topic->update([
+            'status' => Topic::STATUS_RETIRED,
+            'retired_at' => now(),
+            'retired_by' => $request->user()->id,
+        ]);
+
+        return $this->success(TopicResource::make($topic->fresh()), ucfirst($topic->kind).' retired successfully');
+    }
+
+    public function reactivate(Topic $topic): JsonResponse
+    {
+        Gate::authorize('reactivate', $topic);
+
+        if ($topic->kind === Topic::KIND_TOPIC && (! $topic->parent || $topic->parent->status !== Topic::STATUS_ACTIVE)) {
+            return response()->json([
+                'message' => 'Reactivate the parent topic group first.',
+                'code' => 'inactive_parent_group',
+            ], 409);
+        }
+
+        $topic->update([
+            'status' => Topic::STATUS_ACTIVE,
+            'retired_at' => null,
+            'retired_by' => null,
+        ]);
+
+        return $this->success(TopicResource::make($topic->fresh()), ucfirst($topic->kind).' reactivated successfully');
+    }
+
+    private function taxonomyQuery(AcademicNode $diploma): Builder
+    {
+        return Topic::query()
+            ->where('diploma_node_id', $diploma->id)
+            ->withCount($this->referenceCounts())
+            ->ordered();
+    }
+
+    private function referenceCounts(): array
+    {
+        return [
+            'questions',
+            'questions as approved_questions_count' => fn ($query) => $query->where('status', QuestionStatus::APPROVED->value),
+            'masteryScores as mastery_records_count',
+            'planItems',
+        ];
+    }
+
+    private function referenceSummary(Topic $topic): array
+    {
+        return [
+            'child_topics' => $topic->children()->count(),
+            'questions' => $topic->questions()->count(),
+            'mastery_records' => $topic->masteryScores()->count(),
+            'plan_items' => $topic->planItems()->count(),
+        ];
+    }
+
+    private function ensureDiploma(AcademicNode $diploma): void
+    {
+        if ($diploma->level !== 'diploma') {
+            throw ValidationException::withMessages([
+                'diploma_node_id' => ['The selected academic node must be a diploma.'],
+            ]);
+        }
+    }
+
+    private function validatedParent(?string $parentId, AcademicNode $diploma, string $kind): ?Topic
+    {
+        if ($kind === Topic::KIND_GROUP) {
+            return null;
+        }
+
+        $parent = $parentId ? Topic::query()->find($parentId) : null;
+        if (! $parent || $parent->kind !== Topic::KIND_GROUP || $parent->status !== Topic::STATUS_ACTIVE || $parent->diploma_node_id !== $diploma->id) {
+            throw ValidationException::withMessages([
+                'parent_topic_id' => ['A topic must belong to an active topic group in the same diploma.'],
+            ]);
+        }
+
+        return $parent;
+    }
+
+    private function ensureUniqueName(
+        string $name,
+        string $diplomaId,
+        ?string $parentId,
+        string $kind,
+        ?string $ignoreId = null,
+    ): void
+    {
+        $duplicate = Topic::query()
+            ->where('diploma_node_id', $diplomaId)
+            ->where('kind', $kind)
+            ->where('parent_topic_id', $parentId)
+            ->whereRaw('LOWER(name) = ?', [mb_strtolower($name)])
+            ->when($ignoreId, fn ($query) => $query->where('id', '!=', $ignoreId))
+            ->exists();
+
+        if ($duplicate) {
+            throw ValidationException::withMessages([
+                'name' => ['A topic with this name already exists in the selected group.'],
+            ]);
+        }
+    }
+}

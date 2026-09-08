@@ -1,0 +1,203 @@
+import { ChevronDown, Pencil, Plus, Trash2, Users } from 'lucide-react'
+import { useState } from 'react'
+import { deleteAcademicNode, reviewAcademicNodeDeletion } from '../../api/portal'
+import { CAPABILITY, itemAllows } from '../../context/permissions'
+import { useUser } from '../../context/UserContext'
+import { EditAcademicNodeForm } from './EditAcademicNodeForm'
+
+const actionBtn = 'inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-700'
+
+export function DiplomaSessions({ item, canManage = false, onChanged, onDeleted }) {
+  const { can } = useUser()
+  const [open, setOpen] = useState(false)
+  const [groupsOpen, setGroupsOpen] = useState(false)
+  const [editing, setEditing] = useState(null)
+  const [busyId, setBusyId] = useState(null)
+  const [error, setError] = useState('')
+  const sessionNodes = item.session_nodes || (item.session_list || []).map((title, index) => ({ id: `${item.id}-session-${index}`, title, permissions: item.permissions || {} }))
+  const groups = item.groups || item.group_list || []
+  const canEdit = canManage || itemAllows(item.permissions?.update, CAPABILITY.STRUCTURE_UPDATE, can)
+  const canDelete = canManage || itemAllows(item.permissions?.delete, CAPABILITY.STRUCTURE_DELETE, can)
+  const canReviewDeletion = item.deletion_status === 'requested' && (canManage || item.permissions?.review_deletion)
+  const handleUpdated = (result) => {
+    if (!result) return
+    if (editing?.intent === 'add-groups') {
+      const created = Array.isArray(result.groups) ? result.groups : []
+      onChanged?.({
+        ...item,
+        groups: [...groups, ...created.filter((group) => !groups.some((entry) => entry.id && entry.id === group.id))],
+      })
+      return
+    }
+    if (editing?.intent === 'add-sessions') {
+      onChanged?.({
+        ...item,
+        ...result,
+        name: item.name,
+        title: item.title,
+        groups,
+        session_nodes: result.session_nodes || item.session_nodes,
+        session_list: result.session_list || item.session_list,
+      })
+      return
+    }
+    if (editing?.level === 'group') {
+      onChanged?.({
+        ...item,
+        groups: groups.map((group) => (
+          group.id === result.id
+            ? { ...group, ...result, name: result.name || result.title }
+            : group
+        )),
+      })
+      return
+    }
+    onChanged?.({
+      ...item,
+      ...result,
+      name: result.name || result.title || item.name,
+      title: result.title || result.name || item.title,
+      groups: result.groups || item.groups,
+      session_nodes: result.session_nodes || item.session_nodes,
+      session_list: result.session_list || item.session_list,
+    })
+  }
+
+  const remove = async (node, level) => {
+    const message = level === 'diploma'
+      ? `Delete “${item.name || item.title}” and all of its sessions? This cannot be undone.`
+      : `Delete session “${node.title || node.name}”? This cannot be undone.`
+    if (!window.confirm(message)) return
+
+    setBusyId(node.id)
+    setError('')
+    try {
+      const payload = await deleteAcademicNode(node.id)
+      const result = payload?.data?.data ?? payload?.data
+      if (level === 'diploma' && result?.deleted) onDeleted?.(node.id)
+      else onChanged?.(result)
+    } catch (requestError) {
+      setError(requestError.message || `Unable to delete this ${level}.`)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const review = async (node, level, decision) => {
+    setBusyId(node.id)
+    setError('')
+    try {
+      const payload = await reviewAcademicNodeDeletion(node.id, decision)
+      const result = payload?.data?.data ?? payload?.data
+      if (level === 'diploma' && result?.deleted) onDeleted?.(node.id)
+      else onChanged?.(result)
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to review this deletion request.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-ink-950">{item.name || item.title}</p>
+          <p className="mt-1 text-xs text-slate-500">
+            {sessionNodes.length ? `${sessionNodes.length} sessions` : 'No sessions'}
+            {' · '}
+            {groups.length ? `${groups.length} groups` : 'No groups'}
+          </p>
+        </div>
+        <div className="flex flex-wrap justify-end gap-2">
+          {canEdit && <button type="button" onClick={() => setEditing({ node: item, level: 'diploma', intent: 'rename-diploma' })} className={actionBtn}><Pencil size={13} /> Edit</button>}
+          {canReviewDeletion ? (
+            <>
+              <button type="button" disabled={busyId === item.id} onClick={() => review(item, 'diploma', 'approve')} className="inline-flex shrink-0 items-center rounded-xl bg-rose-700 px-3 py-2 text-[11px] font-bold text-white">Approve delete</button>
+              <button type="button" disabled={busyId === item.id} onClick={() => review(item, 'diploma', 'reject')} className={actionBtn}>Reject</button>
+            </>
+          ) : item.deletion_status === 'requested' ? (
+            <span className="inline-flex shrink-0 items-center rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-700">Deletion pending</span>
+          ) : canDelete && (
+            <button type="button" disabled={busyId === item.id} onClick={() => remove(item, 'diploma')} className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-200 px-3 py-2 text-[11px] font-bold text-rose-700"><Trash2 size={13} /> Delete</button>
+          )}
+          <button type="button" onClick={() => setOpen((value) => !value)} className={actionBtn}>
+            <ChevronDown size={14} className={open ? 'rotate-180' : ''} />
+            {open ? 'Hide sessions' : 'Show sessions'}
+          </button>
+          <button type="button" onClick={() => setGroupsOpen((value) => !value)} className={actionBtn}>
+            <Users size={13} />
+            {groupsOpen ? 'Hide groups' : 'Show groups'}
+          </button>
+        </div>
+      </div>
+      {error && <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
+      {open && (
+        <ul className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+          {canEdit && (
+            <li className="flex justify-end">
+              <button type="button" onClick={() => { setOpen(true); setEditing({ node: item, level: 'diploma', intent: 'add-sessions' }) }} className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700">
+                <Plus size={12} /> Add session
+              </button>
+            </li>
+          )}
+          {sessionNodes.length ? sessionNodes.map((session, index) => {
+            const sessionEdit = canManage || itemAllows(session.permissions?.update, CAPABILITY.STRUCTURE_UPDATE, can)
+            const sessionDelete = canManage || itemAllows(session.permissions?.delete, CAPABILITY.STRUCTURE_DELETE, can)
+            const sessionReview = session.deletion_status === 'requested' && (canManage || session.permissions?.review_deletion)
+            return (
+              <li key={session.id || `${session.title}-${index}`} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
+                <span>Session {String(index + 1).padStart(2, '0')} — {session.title || session.name}</span>
+                <span className="flex flex-wrap gap-2">
+                  {sessionEdit && <button type="button" onClick={() => setEditing({ node: session, level: 'session', intent: 'rename-session' })} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-slate-600"><Pencil size={12} /> Edit</button>}
+                  {sessionReview ? (
+                    <>
+                      <button type="button" disabled={busyId === session.id} onClick={() => review(session, 'session', 'approve')} className="text-[11px] font-bold text-rose-700">Approve</button>
+                      <button type="button" disabled={busyId === session.id} onClick={() => review(session, 'session', 'reject')} className="text-[11px] font-bold text-slate-600">Reject</button>
+                    </>
+                  ) : session.deletion_status === 'requested' ? (
+                    <span className="text-[11px] font-bold text-amber-700">Pending</span>
+                  ) : sessionDelete && (
+                    <button type="button" disabled={busyId === session.id} onClick={() => remove(session, 'session')} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-rose-700"><Trash2 size={12} /> Delete</button>
+                  )}
+                </span>
+              </li>
+            )
+          }) : <li className="text-xs text-slate-500">No sessions added yet.</li>}
+        </ul>
+      )}
+      {groupsOpen && (
+        <ul className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+          {canEdit && (
+            <li className="flex justify-end">
+              <button type="button" onClick={() => { setGroupsOpen(true); setEditing({ node: item, level: 'diploma', intent: 'add-groups' }) }} className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700">
+                <Plus size={12} /> Add group
+              </button>
+            </li>
+          )}
+          {groups.length ? groups.map((group) => (
+            <li key={group.id || group.name} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
+              <span className="inline-flex items-center gap-2"><Users size={13} className="text-slate-400" />{group.name || group.title}</span>
+              <span className="flex flex-wrap items-center gap-2">
+                {canEdit && <button type="button" onClick={() => setEditing({ node: group, level: 'group', intent: 'rename-group' })} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-slate-600"><Pencil size={12} /> Edit</button>}
+                <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{group.status || 'active'}</span>
+              </span>
+            </li>
+          )) : <li className="text-xs text-slate-500">No groups added yet.</li>}
+        </ul>
+      )}
+      {editing && (
+        <EditAcademicNodeForm
+          node={editing.node}
+          level={editing.level}
+          intent={editing.intent || 'rename'}
+          existingNames={editing.level === 'group' ? groups.map((group) => group.name || group.title || '').filter(Boolean) : []}
+          existingSessionNames={sessionNodes.map((session) => session.title || session.name || '').filter(Boolean)}
+          existingGroupNames={groups.map((group) => group.name || group.title || '').filter(Boolean)}
+          onClose={() => setEditing(null)}
+          onUpdated={handleUpdated}
+        />
+      )}
+    </div>
+  )
+}

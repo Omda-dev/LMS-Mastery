@@ -1,0 +1,726 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Enums\RoleEnum;
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\Material\StoreLearningMaterialRequest;
+use App\Http\Requests\Api\Material\UpdateLearningMaterialRequest;
+use App\Http\Resources\LearningMaterialResource;
+use App\Jobs\IngestAiDocuments;
+use App\Models\AcademicNode;
+use App\Models\Group;
+use App\Models\LearningMaterial;
+use App\Policies\LearningMaterialPolicy;
+use App\Services\AI\AiIngestionService;
+use App\Services\Notifications\InAppNotificationService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
+
+class LearningMaterialController extends Controller
+{
+    public function download(Request $request, LearningMaterial $material)
+    {
+        $isStudent = $request->user()->hasRole(RoleEnum::STUDENT->value);
+
+        abort_unless(
+            $isStudent
+                ? in_array(
+                    strtolower($material->status),
+                    ['indexed', 'published'],
+                    true
+                )
+                : $request->user()->can('view', $material),
+            403,
+        );
+
+        abort_unless(
+            Storage::disk($material->disk)->exists($material->path),
+            404,
+        );
+
+        return Storage::disk($material->disk)->download(
+            $material->path,
+            $material->original_name,
+        );
+    }
+
+    public function index(Request $request): JsonResponse
+    {
+        Gate::authorize('viewAny', LearningMaterial::class);
+
+        $materials = LearningMaterial::query()
+            ->with([
+                'uploader',
+                'reviewer',
+                'deletionRequester',
+                'diplomaNode',
+                'sessionNode',
+                'group',
+            ])
+            ->when(
+                $request->user()->hasRole(RoleEnum::INSTRUCTOR->value),
+                fn($query) => $query->where(
+                    'uploaded_by',
+                    $request->user()->id,
+                ),
+            )
+            ->latest()
+            ->get();
+
+        return $this->success(
+            LearningMaterialResource::collection($materials),
+            'Learning materials retrieved successfully',
+        );
+    }
+
+    public function store(
+        StoreLearningMaterialRequest $request
+    ): JsonResponse {
+        @set_time_limit(300);
+        [$diploma, $session, $group] = $this->academicContext(
+            $request->validated(),
+        );
+
+        $files = $request->file('files') ?: ($request->file('file') ? [$request->file('file')] : []);
+        $relativePaths = $request->input('relative_paths') ?: [];
+
+        if (empty($files)) {
+            return $this->error('No valid file uploaded.', 422);
+        }
+
+        $disk = 'local';
+        $createdMaterials = [];
+        $ingestFiles = [];
+        $ingestRelativePaths = [];
+
+        // اللي بيقدر يعتمد المواد أصلاً مش محتاج يعتمد رفعه بنفسه،
+        // فبنسجّل المراجعة على طول باسمه.
+        $selfApproves = app(LearningMaterialPolicy::class)->approve(
+            $request->user(),
+            new LearningMaterial(),
+        );
+
+        foreach ($files as $idx => $file) {
+            $originalName = $file->getClientOriginalName();
+            $path = $file->store('learning-materials', $disk);
+            $relPath = $relativePaths[$idx] ?? $originalName;
+
+            $status = $request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value)
+                ? 'indexed'
+                : 'processing';
+
+            $targetSession = $this->resolveSessionNodeForFile($diploma->id, (string) $relPath, $originalName, $session);
+
+            $material = LearningMaterial::create([
+                'uploaded_by' => $request->user()->id,
+                'name' => $originalName,
+                'original_name' => $originalName,
+                'disk' => $disk,
+                'path' => $path,
+                'mime_type' => $file->getMimeType(),
+                'size_bytes' => $file->getSize(),
+
+                'diploma_node_id' => $diploma->id,
+                'session_node_id' => $targetSession->id,
+                'group_id' => $group->id,
+
+                'diploma' => $diploma->title,
+                'session' => $targetSession->title,
+                'status' => $status,
+                'reviewed_by' => $selfApproves ? $request->user()->id : null,
+                'reviewed_at' => $selfApproves ? now() : null,
+            ]);
+
+            $createdMaterials[] = $material;
+            $ingestFiles[] = $file;
+            $ingestRelativePaths[] = $relPath;
+        }
+
+        // Trigger Python Chatbot AI Ingestion for documents, modules, and sessions_chatbot tables
+        $diplomaId = strtolower(str_replace(' ', '_', $diploma->title));
+        $ids = collect($createdMaterials)->pluck('id');
+
+        IngestAiDocuments::dispatch(
+            $ids->toArray(),
+            $diplomaId,
+            $ingestRelativePaths,
+            null,
+            null,
+            $diploma->title,
+            $session->title,
+            false
+        );
+
+        if (
+            ! $request->user()->hasRole(
+                RoleEnum::ACADEMIC_ADMINISTRATOR->value
+            )
+        ) {
+            app(InAppNotificationService::class)->sendToRoles(
+                [RoleEnum::ACADEMIC_ADMINISTRATOR->value],
+                'approval',
+                'Material needs review',
+                "{$createdMaterials[0]->name} was uploaded by {$request->user()->name} and is awaiting review.",
+                'academic-materials',
+                ['materialId' => $createdMaterials[0]->id],
+                $request->user()->id,
+            );
+        }
+
+        $ids = collect($createdMaterials)->pluck('id');
+        $freshMaterials = LearningMaterial::query()
+            ->whereIn('id', $ids)
+            ->with([
+                'uploader',
+                'deletionRequester',
+                'diplomaNode',
+                'sessionNode',
+                'group',
+            ])
+            ->get();
+
+        return $this->success(
+            LearningMaterialResource::collection($freshMaterials),
+            'Learning material uploaded and processed successfully',
+            201
+        );
+    }
+
+    public function update(
+        UpdateLearningMaterialRequest $request,
+        LearningMaterial $material
+    ): JsonResponse {
+        Gate::authorize('update', $material);
+
+        $validated = $request->validated();
+
+        [$diploma, $session, $group] = $this->academicContext(
+            $validated,
+            $material,
+        );
+
+        $attributes = [
+            'name' => $validated['name'] ?? $material->name,
+            'diploma_node_id' => $diploma->id,
+            'session_node_id' => $session->id,
+            'group_id' => $group?->id ?? $material->group_id,
+            'diploma' => $diploma->title,
+            'session' => $session->title,
+        ];
+
+        $replacement = $request->file('file');
+
+        if ($replacement) {
+            @set_time_limit(300);
+
+            $oldDisk = $material->disk;
+            $oldPath = $material->path;
+            $oldSourceFile = $material->original_name;
+
+            $originalName = $replacement->getClientOriginalName();
+            $attributes['original_name'] = $originalName;
+            $attributes['mime_type'] = $replacement->getMimeType();
+            $attributes['size_bytes'] = $replacement->getSize();
+            $attributes['processing_error'] = null;
+
+            // الاسم يتبع الملف الجديد ما لم يكتبه المستخدم صراحةً.
+            if (! isset($validated['name'])) {
+                $attributes['name'] = $originalName;
+            }
+
+            // المحتوى اتغيّر، فالاعتماد القديم مبقاش ساري — إلا لو الرافع
+            // بيقدر يعتمد أصلاً.
+            $selfApproves = app(LearningMaterialPolicy::class)->approve($request->user(), $material);
+            $attributes['reviewed_by'] = $selfApproves ? $request->user()->id : null;
+            $attributes['reviewed_at'] = $selfApproves ? now() : null;
+
+            // مكان الملف القديم في الفهرس، عشان الجديد ياخد نفس الموديول
+            // والسيشن بالظبط ويحل محله فعلياً.
+            $location = $this->aiDocumentLocation($oldSourceFile, $session->title);
+
+            // شيل قطع الملف القديم من فهرس الشات بوت وإلا هيفضل يجاوب منها.
+            $this->purgeAiDocuments($oldSourceFile);
+
+            // Dispatch background job for indexing
+            $attributes['path'] = $replacement->store('learning-materials', $material->disk ?: 'local');
+
+            $material->update($attributes);
+
+            Storage::disk($oldDisk)->delete($oldPath);
+
+            $material->update([
+                'status' => 'processing',
+                'processing_error' => null,
+            ]);
+
+            IngestAiDocuments::dispatch(
+                [$material->id],
+                strtolower(str_replace(' ', '_', $diploma->title)),
+                [$originalName],
+                $location['module_id'],
+                $location['session_index'],
+                $diploma->title,
+                $session->title,
+                true
+            );
+        } else {
+            $material->update($attributes);
+        }
+
+        return $this->success(
+            LearningMaterialResource::make(
+                $material->fresh()->load([
+                    'uploader',
+                    'reviewer',
+                    'deletionRequester',
+                    'diplomaNode',
+                    'sessionNode',
+                    'group',
+                ]),
+            ),
+            'Learning material updated successfully',
+        );
+    }
+
+    /**
+     * الموديول والسيشن اللي الملف متفهرس تحتهم في الشات بوت.
+     *
+     * خدمة الـ AI بتخزّن session_id بصيغة "{module}_{index}"، وبتحتاج الـ index
+     * لوحده عشان تبني مسار "Module X / Session Y" للملف الفردي.
+     * لو الملف مش متفهرس، بنستنتج رقم السيشن من عنوانه (مثلاً "Session 2" → 2)
+     * وناخد الموديول من أي ملف تاني في نفس السيشن.
+     *
+     * @return array{module_id: int|null, session_index: string|null}
+     */
+    private function aiDocumentLocation(?string $sourceFile, ?string $sessionTitle): array
+    {
+        $empty = ['module_id' => null, 'session_index' => null];
+
+        try {
+            $row = $sourceFile
+                ? DB::table('documents')
+                    ->select('module_id', 'session_id')
+                    ->where(function ($query) use ($sourceFile) {
+                        $query->where('source_file', $sourceFile)
+                            ->orWhere('source_file', 'like', '%'.$sourceFile);
+                    })
+                    ->whereNotNull('module_id')
+                    ->first()
+                : null;
+
+            if (! $row && $sessionTitle && preg_match('/(\d+)/', $sessionTitle, $matches)) {
+                // مش متفهرس قبل كده — نلحقه بنفس موديول باقي ملفات السيشن.
+                $index = $matches[1];
+                $row = DB::table('documents')
+                    ->select('module_id', 'session_id')
+                    ->whereNotNull('module_id')
+                    ->where('session_id', 'like', '%_'.$index)
+                    ->first();
+            }
+
+            if (! $row) {
+                return $empty;
+            }
+
+            $sessionId = (string) ($row->session_id ?? '');
+            $index = str_contains($sessionId, '_') ? substr($sessionId, strrpos($sessionId, '_') + 1) : $sessionId;
+
+            return [
+                'module_id' => $row->module_id !== null ? (int) $row->module_id : null,
+                'session_index' => $index !== '' ? $index : null,
+            ];
+        } catch (\Throwable $e) {
+            Log::warning('[Materials] Could not resolve AI document location: '.$e->getMessage());
+
+            return $empty;
+        }
+    }
+
+    /**
+     * حذف قطع ملف من جدول documents اللي بيقرا منه الشات بوت.
+     * الجدول ده بتكتبه خدمة الـ AI وبيعيش في نفس قاعدة البيانات.
+     */
+    private function purgeAiDocuments(?string $sourceFile): void
+    {
+        if (! $sourceFile) {
+            return;
+        }
+
+        try {
+            DB::table('documents')
+                ->where('source_file', $sourceFile)
+                ->orWhere('source_file', 'like', '%'.$sourceFile)
+                ->delete();
+        } catch (\Throwable $e) {
+            Log::warning("[Materials] Could not purge AI documents for {$sourceFile}: ".$e->getMessage());
+        }
+    }
+
+    public function requestDeletion(
+        Request $request,
+        LearningMaterial $material
+    ): JsonResponse {
+        Gate::authorize(
+            'requestDeletion',
+            $material,
+        );
+
+        if ($material->deletion_requested_at) {
+            return $this->error(
+                'A deletion request is already pending for this material.',
+                409,
+            );
+        }
+
+        $material->update([
+            'deletion_requested_at' => now(),
+            'deletion_requested_by' => $request->user()->id,
+        ]);
+
+        return $this->success(
+            LearningMaterialResource::make(
+                $material->fresh()->load([
+                    'uploader',
+                    'deletionRequester',
+                ]),
+            ),
+            'Deletion request submitted for administrator approval',
+        );
+    }
+
+    public function reviewDeletion(
+        Request $request,
+        LearningMaterial $material
+    ): JsonResponse {
+        Gate::authorize(
+            'reviewDeletion',
+            $material,
+        );
+
+        $validated = $request->validate([
+            'decision' => [
+                'required',
+                Rule::in(['approve', 'reject']),
+            ],
+        ]);
+
+        if (! $material->deletion_requested_at) {
+            return $this->error(
+                'This material has no pending deletion request.',
+                409,
+            );
+        }
+
+        if ($validated['decision'] === 'reject') {
+            $requester = $material->deletionRequester;
+
+            $material->update([
+                'deletion_requested_at' => null,
+                'deletion_requested_by' => null,
+            ]);
+
+            if ($requester) {
+                app(InAppNotificationService::class)->send(
+                    $requester,
+                    'announcement',
+                    'Material deletion request rejected',
+                    "The deletion request for {$material->name} was rejected.",
+                    'instructor-materials',
+                    ['materialId' => $material->id],
+                );
+            }
+
+            return $this->success(
+                LearningMaterialResource::make(
+                    $material->fresh()->load([
+                        'uploader',
+                        'deletionRequester',
+                    ]),
+                ),
+                'Deletion request rejected',
+            );
+        }
+
+        $disk = $material->disk;
+        $path = $material->path;
+        $requester = $material->deletionRequester;
+
+        if ($requester) {
+            app(InAppNotificationService::class)->send(
+                $requester,
+                'announcement',
+                'Material deleted',
+                "{$material->name} was deleted after approval.",
+                'instructor-materials',
+            );
+        }
+
+        $material->delete();
+
+        Storage::disk($disk)->delete($path);
+
+        return $this->success(
+            ['id' => $material->id],
+            'Learning material deleted successfully',
+        );
+    }
+
+    public function updateProcessingStatus(
+        Request $request,
+        LearningMaterial $material
+    ): JsonResponse {
+        Gate::authorize(
+            'approve',
+            $material,
+        );
+
+        $validated = $request->validate([
+            'status' => [
+                'required',
+                Rule::in([
+                    'processing',
+                    'indexed',
+                    'failed',
+                ]),
+            ],
+            'error' => [
+                'nullable',
+                'string',
+                'max:2000',
+                Rule::requiredIf(
+                    $request->input('status') === 'failed'
+                ),
+            ],
+        ]);
+
+        $reviewed = in_array($validated['status'], ['indexed', 'failed'], true);
+
+        $material->update([
+            'status' => $validated['status'],
+            'processing_error' =>
+            $validated['status'] === 'failed'
+                ? $validated['error']
+                : null,
+            'reviewed_by' => $reviewed ? $request->user()->id : null,
+            'reviewed_at' => $reviewed ? now() : null,
+        ]);
+
+        $material->loadMissing('uploader');
+
+        if ($validated['status'] === 'indexed') {
+            $fullPath = Storage::disk($material->disk)->path($material->path);
+            if (file_exists($fullPath)) {
+                $diplomaId = strtolower(str_replace(' ', '_', $material->diploma ?? 'ai_mastery'));
+                IngestAiDocuments::dispatch(
+                    [$material->id],
+                    $diplomaId,
+                    [$material->original_name],
+                    null,
+                    null,
+                    $material->diploma,
+                    $material->session,
+                    true
+                );
+            }
+        }
+
+        if (
+            $material->uploader
+            && $material->uploaded_by !== $request->user()->id
+        ) {
+            $failed = $validated['status'] === 'failed';
+            $approved = $validated['status'] === 'indexed';
+
+            app(InAppNotificationService::class)->send(
+                $material->uploader,
+                $failed ? 'announcement' : 'approval',
+                $failed
+                    ? 'Material rejected'
+                    : ($approved ? 'Material approved' : 'Material processing updated'),
+                $failed
+                    ? "{$material->name} was rejected. {$validated['error']}"
+                    : ($approved
+                        ? "{$material->name} was approved and is now available to students."
+                        : "{$material->name} is now {$validated['status']}."),
+                'instructor-materials',
+                ['materialId' => $material->id],
+            );
+        }
+
+        return $this->success(
+            LearningMaterialResource::make(
+                $material->fresh()->load([
+                    'uploader',
+                    'reviewer',
+                    'deletionRequester',
+                    'diplomaNode',
+                    'sessionNode',
+                    'group',
+                ]),
+            ),
+            'Material processing status updated successfully',
+        );
+    }
+
+    public function destroy(
+        Request $request,
+        LearningMaterial $material
+    ): JsonResponse {
+        Gate::authorize('delete', $material);
+
+        $material->loadMissing('uploader');
+
+        $disk = $material->disk;
+        $path = $material->path;
+        $uploader = $material->uploader;
+
+        if ($uploader && (int) $material->uploaded_by !== (int) $request->user()->id) {
+            app(InAppNotificationService::class)->send(
+                $uploader,
+                'announcement',
+                'Material deleted',
+                "{$material->name} was deleted after review.",
+                'instructor-materials',
+            );
+        }
+
+        $material->delete();
+        Storage::disk($disk)->delete($path);
+
+        return $this->success(
+            ['id' => $material->id],
+            'Learning material deleted successfully',
+        );
+    }
+
+    /**
+     * Resolve and validate the academic context.
+     *
+     * For create requests all IDs come from the request.
+     * For update requests omitted IDs fall back to the existing material.
+     */
+    private function academicContext(
+        array $validated,
+        ?LearningMaterial $material = null
+    ): array {
+        $diplomaNodeId = $validated['diploma_node_id'] ?? $material?->diploma_node_id;
+        $sessionNodeId = $validated['session_node_id'] ?? $material?->session_node_id;
+        $groupId = $validated['group_id'] ?? $material?->group_id;
+
+        abort_unless($diplomaNodeId, 422, 'A diploma node is required.');
+
+        if (! $sessionNodeId && $diplomaNodeId) {
+            $sessionNodeId = AcademicNode::query()
+                ->where('parent_id', $diplomaNodeId)
+                ->where('level', 'session')
+                ->first()?->id;
+
+            if (! $sessionNodeId) {
+                $moduleIds = AcademicNode::query()
+                    ->where('parent_id', $diplomaNodeId)
+                    ->where('level', 'module')
+                    ->pluck('id');
+
+                if ($moduleIds->isNotEmpty()) {
+                    $sessionNodeId = AcademicNode::query()
+                        ->whereIn('parent_id', $moduleIds)
+                        ->where('level', 'session')
+                        ->first()?->id;
+                }
+            }
+
+            if (! $sessionNodeId) {
+                $defaultSession = AcademicNode::query()->create([
+                    'parent_id' => $diplomaNodeId,
+                    'level' => 'session',
+                    'title' => 'Session 1',
+                    'status' => 'active',
+                ]);
+                $sessionNodeId = $defaultSession->id;
+            }
+        }
+
+        abort_unless($sessionNodeId, 422, 'A session node is required.');
+
+        $diploma = AcademicNode::query()->findOrFail($diplomaNodeId);
+        $session = AcademicNode::query()->with('parent')->findOrFail($sessionNodeId);
+
+        abort_unless(
+            $diploma->level === 'diploma',
+            422,
+            'The selected diploma node is invalid.'
+        );
+
+        abort_unless(
+            $session->level === 'session',
+            422,
+            'The selected session node is invalid.'
+        );
+
+        $sessionBelongs =
+            (string) $session->parent_id === (string) $diploma->id
+            || (string) $session->parent?->parent_id === (string) $diploma->id;
+
+        abort_unless(
+            $sessionBelongs,
+            422,
+            'The selected session does not belong to the selected diploma.'
+        );
+
+        $group = null;
+
+        if ($groupId) {
+            $group = Group::query()->findOrFail($groupId);
+
+            abort_unless(
+                (string) $group->academic_node_id === (string) $diploma->id,
+                422,
+                'The selected group does not belong to the selected diploma.',
+            );
+        }
+
+        return [$diploma, $session, $group];
+    }
+
+    private function resolveSessionNodeForFile(
+        string $diplomaNodeId,
+        string $relativePath,
+        string $originalName,
+        AcademicNode $defaultSession
+    ): AcademicNode {
+        $targetStr = $relativePath . ' ' . $originalName;
+
+        if (preg_match('/session[\s_\-]*(\d+)/i', $targetStr, $matches)) {
+            $num = $matches[1];
+            $expectedTitle = "Session {$num}";
+
+            $found = AcademicNode::query()
+                ->where('parent_id', $diplomaNodeId)
+                ->where('level', 'session')
+                ->where(function ($q) use ($expectedTitle, $num) {
+                    $q->where('title', 'ILIKE', $expectedTitle)
+                      ->orWhere('title', 'ILIKE', "Session %{$num}%");
+                })
+                ->first();
+
+            if ($found) {
+                return $found;
+            }
+
+            return AcademicNode::query()->create([
+                'parent_id' => $diplomaNodeId,
+                'level' => 'session',
+                'title' => $expectedTitle,
+                'status' => 'active',
+            ]);
+        }
+
+        return $defaultSession;
+    }
+}
