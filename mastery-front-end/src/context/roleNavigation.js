@@ -71,14 +71,37 @@ export const pagesForRole = (roleId) => {
   return [...menu.map((item) => item.id), ...SHARED_PAGES]
 }
 
-export const studentHasAcademicPlacement = (profile) => Boolean(profile?.diplomaId && profile?.groupId)
+export const studentHasAcademicPlacement = (target) => {
+  if (!target || typeof target !== 'object') return false
+  const hasDiploma = Boolean(
+    target.diplomaId
+    || target.diploma_id
+    || target.diploma
+    || target.track
+    || target.academic_scope?.diploma_node_id
+    || target.academic_scope?.diploma
+    || target.academic_scopes?.[0]?.diploma_node_id
+    || target.academic_scopes?.[0]?.diploma,
+  )
+  const hasGroup = Boolean(
+    target.groupId
+    || target.group_id
+    || target.group
+    || target.cohort
+    || target.academic_scope?.group_id
+    || target.academic_scope?.group
+    || target.academic_scopes?.[0]?.group_id
+    || target.academic_scopes?.[0]?.group,
+  )
+  return hasDiploma && hasGroup
+}
 
 export const canUseAssistant = (roleId, profile) => (
   roleId === 'student' && studentHasAcademicPlacement(profile)
 )
 
-export const isPageAllowed = (roleId, pageId, profile) => {
-  if (pageId === 'assistant') return canUseAssistant(roleId, profile)
+export const isPageAllowed = (roleId, pageId) => {
+  if (pageId === 'assistant') return roleId === 'student'
   return pagesForRole(roleId).includes(pageId)
 }
 
