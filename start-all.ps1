@@ -1,14 +1,14 @@
 # تشغيل خدمات AMIT LMS Mastery التلاتة، كل واحدة في نافذة.
-#   powershell -ExecutionPolicy Bypass -File D:\mastery-integration\start-all.ps1
+#   powershell -ExecutionPolicy Bypass -File .\start-all.ps1
 #
 # PostgreSQL خدمة ويندوز وبتشتغل لوحدها، فمش محتاجة تشغيل من هنا.
 
-$root  = 'D:\mastery-integration'
+$root  = $PSScriptRoot
 $back  = Join-Path $root 'Mastery-Back-end'
 $front = Join-Path $root 'mastery-front-end'
 $ai    = Join-Path $root 'AI\AMIT-LMS-Mastery-mohamed-reedy-mastery-chat-bot 2'
 
-$FRONTEND_PORT = 3001   # 3000 مشغول بمشروع D:\mastery3
+$FRONTEND_PORT = 3000
 
 function Test-Port([int]$port) {
     [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)

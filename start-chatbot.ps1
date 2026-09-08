@@ -1,7 +1,7 @@
 # تشغيل خدمة الشات بوت (FastAPI) على ويندوز
-#   powershell -ExecutionPolicy Bypass -File D:\mastery-integration\start-chatbot.ps1
+#   powershell -ExecutionPolicy Bypass -File .\start-chatbot.ps1
 
-$ai = 'D:\mastery-integration\AI\AMIT-LMS-Mastery-mohamed-reedy-mastery-chat-bot 2'
+$ai = Join-Path $PSScriptRoot 'AI\AMIT-LMS-Mastery-mohamed-reedy-mastery-chat-bot 2'
 
 # كاش موديلات HuggingFace على D: — القرص C: ضيّق، وبدونها هيعيد تحميل 2.5 جيجا
 $env:HF_HOME = 'D:\hf-cache'
