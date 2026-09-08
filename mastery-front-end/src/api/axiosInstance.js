@@ -7,9 +7,29 @@ function resolveApiBaseUrl() {
     || '/api',
   ).trim().replace(/\/$/, '')
 
-  if (!raw) return '/api'
-  if (/\/api$/i.test(raw)) return raw
-  return `${raw}/api`
+  let url = raw || '/api'
+  if (!url.startsWith('http')) {
+    return /\/api$/i.test(url) ? url : `${url}/api`
+  }
+
+  // Align hostname with window.location to prevent cookie/CSRF mismatch between localhost and 127.0.0.1
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    const currentHost = window.location.hostname
+    try {
+      const parsed = new URL(url)
+      const isLocalHostOrIp = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'
+      const currentIsLocal = currentHost === 'localhost' || currentHost === '127.0.0.1'
+      if (isLocalHostOrIp && currentIsLocal && parsed.hostname !== currentHost) {
+        parsed.hostname = currentHost
+        url = parsed.toString().replace(/\/$/, '')
+      }
+    } catch {
+      // fallback to url as-is
+    }
+  }
+
+  if (/\/api$/i.test(url)) return url
+  return `${url}/api`
 }
 
 export const API_BASE_URL = resolveApiBaseUrl()
