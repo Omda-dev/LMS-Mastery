@@ -11,6 +11,7 @@ enum QuestionStatus: string
     case REJECTED = 'rejected';
     case ARCHIVED = 'archived';
     case RETIRED = 'retired';
+    case PRACTICE = 'practice';
 
     public static function values(): array
     {

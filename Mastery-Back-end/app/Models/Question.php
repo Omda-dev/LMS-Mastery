@@ -156,7 +156,7 @@ class Question extends Model
     public function scopeEligibleForPractice(Builder $query): Builder
     {
         return $query->where(function (Builder $inner) {
-            $inner->where('status', QuestionStatus::APPROVED->value)
+            $inner->whereIn('status', [QuestionStatus::APPROVED->value, QuestionStatus::PRACTICE->value])
                 ->orWhere(function (Builder $aiDraft) {
                     $aiDraft->where('status', QuestionStatus::DRAFT->value)
                         ->whereIn('source', [
