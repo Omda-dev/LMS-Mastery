@@ -12,6 +12,7 @@ use App\Models\AcademicNode;
 use App\Models\AcademicScopeAssignment;
 use App\Models\Enrollment;
 use App\Models\Group;
+use App\Models\StudentProgress;
 use App\Models\User;
 use App\Services\Notifications\InAppNotificationService;
 use App\Services\Security\AuditService;
@@ -19,6 +20,7 @@ use App\Services\UserCsvImportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Spatie\Permission\Models\Role;
 
@@ -297,6 +299,33 @@ class UserController extends Controller
                     ['student_id' => $student->id, 'group_id' => $assignment->group_id],
                     ['status' => 'active', 'enrolled_at' => now(), 'completed_at' => null],
                 );
+
+                $diplomaSlug = Str::slug($diploma->title, '_');
+                $groupName = $groups->first()->name ?? 'group_001';
+
+                StudentProgress::query()->updateOrCreate(
+                    ['student_id' => (string) $student->id],
+                    [
+                        'diploma_id' => $diplomaSlug,
+                        'group_id' => $groupName,
+                        'current_module' => 10,
+                        'current_session' => 10,
+                        'status' => 'enrolled',
+                    ]
+                );
+
+                if ($student->external_id) {
+                    StudentProgress::query()->updateOrCreate(
+                        ['student_id' => (string) $student->external_id],
+                        [
+                            'diploma_id' => $diplomaSlug,
+                            'group_id' => $groupName,
+                            'current_module' => 10,
+                            'current_session' => 10,
+                            'status' => 'enrolled',
+                        ]
+                    );
+                }
             }
         });
         app(InAppNotificationService::class)->send($user, 'announcement', 'Academic scope updated', 'Your assigned diploma and group scope was updated.', $isInstructor ? 'instructor-scope' : 'my-learning');

@@ -4,9 +4,11 @@ namespace App\Services;
 
 use App\Enums\RoleEnum;
 use App\Http\Resources\UserResource;
+use App\Models\AcademicNode;
+use App\Models\AcademicScopeAssignment;
 use App\Models\Enrollment;
 use App\Models\Group;
-use App\Models\AcademicScopeAssignment;
+use App\Models\StudentProgress;
 use App\Models\User;
 use App\Services\Notifications\InAppNotificationService;
 use Illuminate\Http\UploadedFile;
@@ -203,6 +205,36 @@ class UserCsvImportService
                 ['student_id' => $student->id, 'group_id' => $group->id],
                 ['status' => 'active', 'enrolled_at' => now(), 'completed_at' => null],
             );
+
+            $diploma = AcademicNode::query()->find($group->academic_node_id);
+            if ($diploma) {
+                $diplomaSlug = Str::slug($diploma->title, '_');
+                $groupName = $group->name ?? 'group_001';
+
+                StudentProgress::query()->updateOrCreate(
+                    ['student_id' => (string) $student->id],
+                    [
+                        'diploma_id' => $diplomaSlug,
+                        'group_id' => $groupName,
+                        'current_module' => 10,
+                        'current_session' => 10,
+                        'status' => 'enrolled',
+                    ]
+                );
+
+                if ($student->external_id) {
+                    StudentProgress::query()->updateOrCreate(
+                        ['student_id' => (string) $student->external_id],
+                        [
+                            'diploma_id' => $diplomaSlug,
+                            'group_id' => $groupName,
+                            'current_module' => 10,
+                            'current_session' => 10,
+                            'status' => 'enrolled',
+                        ]
+                    );
+                }
+            }
         }
     }
 }

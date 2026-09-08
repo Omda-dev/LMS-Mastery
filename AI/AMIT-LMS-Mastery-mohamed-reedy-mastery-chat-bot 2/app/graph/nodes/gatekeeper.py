@@ -41,6 +41,15 @@ async def load_student_progress_node(state: GraphState) -> dict:
     group_id = state.get('group_id') or state.get('course_id', 'group_001')
     diploma_id = state.get('diploma_id', 'N/A')
     
+    # Fast path: check if student_progress was already fully provisioned in state
+    existing_progress = state.get('student_progress')
+    if existing_progress and existing_progress.get('diploma_id') and existing_progress.get('authorized_catalog'):
+        return {
+            'student_progress': existing_progress,
+            'start_time': t0,
+            'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
+        }
+
     try:
         progress = await get_student_progress(student_id, str(group_id))
     except Exception as e:
@@ -56,7 +65,29 @@ async def load_student_progress_node(state: GraphState) -> dict:
             'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
         }
     
+    valid_state_diploma = bool(diploma_id and diploma_id != 'N/A' and len(str(diploma_id)) != 36)
+
     if progress is None:
+        if valid_state_diploma:
+            # Student assigned to diploma/group by admin but doesn't have an explicit DB progress record yet
+            logger.info(f"Student {student_id} assigned to diploma {diploma_id} (group {group_id}) without DB record; auto-provisioning catalog")
+            catalog = await get_authorized_catalog(str(diploma_id), 10)
+            return {
+                'student_progress': {
+                    'id': f"auto_{student_id}",
+                    'student_id': student_id,
+                    'diploma_id': str(diploma_id),
+                    'group_id': str(group_id),
+                    'course_id': str(group_id),
+                    'current_module': 10,
+                    'current_session': 10,
+                    'status': 'enrolled',
+                    'authorized_catalog': catalog,
+                },
+                'start_time': t0,
+                'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
+            }
+
         logger.warning(f"Student {student_id} not enrolled for group {group_id}")
         refusal_msg = (
             f"I cannot answer this question. You are not currently registered or enrolled in this diploma/group "
@@ -85,17 +116,22 @@ async def load_student_progress_node(state: GraphState) -> dict:
             'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
         }
     
-    catalog = await get_authorized_catalog(progress.diploma_id, progress.current_module)
+    effective_diploma = str(diploma_id) if valid_state_diploma else progress.diploma_id
+    effective_group = str(group_id) if (group_id and len(str(group_id)) != 36) else progress.group_id
+    current_module = progress.current_module if progress.diploma_id == effective_diploma else 10
+    current_session = progress.current_session if progress.diploma_id == effective_diploma else 10
+
+    catalog = await get_authorized_catalog(effective_diploma, current_module)
 
     return {
         'student_progress': {
             'id': str(progress.id),
             'student_id': progress.student_id,
-            'diploma_id': progress.diploma_id,
-            'group_id': progress.group_id,
-            'course_id': progress.group_id,
-            'current_module': progress.current_module,
-            'current_session': progress.current_session,
+            'diploma_id': effective_diploma,
+            'group_id': effective_group,
+            'course_id': effective_group,
+            'current_module': current_module,
+            'current_session': current_session,
             'status': progress.status,
             'authorized_catalog': catalog,
         },

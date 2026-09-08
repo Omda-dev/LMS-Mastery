@@ -54,9 +54,9 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
             progress = None
 
     if progress:
-        # Prefer the course slug from student_progress (e.g. 'ai_mastery') when diploma_id is a 36-char UUID or omitted
-        effective_diploma = progress.diploma_id if (not diploma_id or len(diploma_id) == 36) else diploma_id
-        effective_group = progress.group_id if (not group_id or len(group_id) == 36) else group_id
+        # Prioritize explicit diploma slug passed by Laravel (e.g. 'ai_mastery')
+        effective_diploma = diploma_id if (diploma_id and len(diploma_id) != 36) else progress.diploma_id
+        effective_group = group_id if (group_id and len(group_id) != 36) else progress.group_id
         catalog = await get_authorized_catalog(effective_diploma, progress.current_module)
 
         student_progress_dict = {
@@ -72,19 +72,19 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
         }
         effective_student_id = progress.student_id
     else:
-        # Graceful fallback when student_id is not passed or not yet in database
+        # Graceful fallback when student_id is not yet in database
         effective_student_id = student_id or "student_001"
         effective_group = group_id or "group_001"
-        effective_diploma = diploma_id or "testing_diploma"
-        catalog = await get_authorized_catalog(effective_diploma, 3)
+        effective_diploma = diploma_id if (diploma_id and len(diploma_id) != 36) else "ai_mastery"
+        catalog = await get_authorized_catalog(effective_diploma, 10)
         student_progress_dict = {
             'id': f"auto_{effective_student_id}",
             'student_id': effective_student_id,
             'diploma_id': effective_diploma,
             'group_id': effective_group,
             'course_id': effective_group,
-            'current_module': 2,
-            'current_session': 1,
+            'current_module': 10,
+            'current_session': 10,
             'status': 'enrolled',
             'authorized_catalog': catalog,
         }

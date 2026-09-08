@@ -7,6 +7,7 @@ use App\Http\Requests\SendChatMessageRequest;
 use App\Models\ChatLog;
 use App\Models\ChatMessage;
 use App\Models\LearningMaterial;
+use App\Models\StudentProgress;
 use App\Services\ChatbotService;
 use App\Services\PlatformSettings;
 use Illuminate\Http\JsonResponse;
@@ -37,14 +38,43 @@ class ChatController extends Controller
         $message = $validated['message'];
         $studentId = $student->id;
 
+        $diplomaSlug = Str::slug($placement['diploma_name'] ?? '', '_');
+        $groupName = $placement['group_name'] ?? 'group_001';
+
+        if ($diplomaSlug !== '') {
+            StudentProgress::query()->updateOrCreate(
+                ['student_id' => (string) $studentId],
+                [
+                    'diploma_id' => $diplomaSlug,
+                    'group_id' => $groupName,
+                    'current_module' => 10,
+                    'current_session' => 10,
+                    'status' => 'enrolled',
+                ]
+            );
+
+            if ($student->external_id) {
+                StudentProgress::query()->updateOrCreate(
+                    ['student_id' => (string) $student->external_id],
+                    [
+                        'diploma_id' => $diplomaSlug,
+                        'group_id' => $groupName,
+                        'current_module' => 10,
+                        'current_session' => 10,
+                        'status' => 'enrolled',
+                    ]
+                );
+            }
+        }
+
         $payload = [
-            'student_id' => $studentId,
+            'student_id' => (string) $studentId,
             'thread_id' => $validated['thread_id'] ?? null,
-            'group_id' => $placement['group_id'],
-            'diploma_id' => $placement['diploma_id'],
-            'group_name' => $placement['group_name'],
+            'group_id' => $groupName,
+            'diploma_id' => $diplomaSlug ?: $placement['diploma_id'],
+            'group_name' => $groupName,
             'diploma_name' => $placement['diploma_name'],
-            'group' => $placement['group_name'],
+            'group' => $groupName,
             'diploma' => $placement['diploma_name'],
             'message' => $message,
         ];
