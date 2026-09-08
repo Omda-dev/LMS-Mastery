@@ -109,11 +109,13 @@ async def upload_and_ingest(
                 logger.info(f"Skipping unsupported upload file before writing: {clean_rel}")
                 continue
 
-            # If relative path has no subdirectories (flat file) and module/session IDs are supplied
+            # If relative path has no subdirectories (flat file), place in Module / Session structure
             parts = Path(clean_rel).parts
-            if len(parts) == 1 and module_id is not None:
-                mod_str = f"Module {module_id}" + (f" - {module_name}" if module_name else "")
-                sess_str = f"Session {session_id or 1}" + (f" - {session_name}" if session_name else "")
+            if len(parts) == 1:
+                mod_num = module_id if module_id is not None else 1
+                sess_num = session_id if session_id is not None else 1
+                mod_str = f"Module {mod_num}" + (f" - {module_name}" if module_name else "")
+                sess_str = f"Session {sess_num}" + (f" - {session_name}" if session_name else "")
                 target_rel = Path(mod_str) / sess_str / clean_rel
             else:
                 target_rel = Path(clean_rel)

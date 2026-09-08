@@ -7,7 +7,6 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Material\StoreLearningMaterialRequest;
 use App\Http\Requests\Api\Material\UpdateLearningMaterialRequest;
 use App\Http\Resources\LearningMaterialResource;
-use App\Jobs\IngestAiDocuments;
 use App\Models\AcademicNode;
 use App\Models\Group;
 use App\Models\LearningMaterial;
@@ -143,19 +142,39 @@ class LearningMaterialController extends Controller
         }
 
         // Trigger Python Chatbot AI Ingestion for documents, modules, and sessions_chatbot tables
+        $aiIngestionService = app(AiIngestionService::class);
         $diplomaId = strtolower(str_replace(' ', '_', $diploma->title));
-        $ids = collect($createdMaterials)->pluck('id');
 
-        IngestAiDocuments::dispatch(
-            $ids->toArray(),
-            $diplomaId,
-            $ingestRelativePaths,
-            null,
-            null,
-            $diploma->title,
-            $session->title,
-            false
+        $ingestResult = $aiIngestionService->ingestFiles(
+            diplomaId: $diplomaId,
+            files: $ingestFiles,
+            relativePaths: $ingestRelativePaths,
+            moduleName: $diploma->title,
+            sessionName: $session->title
         );
+
+        if ($ingestResult['ok'] ?? false) {
+            $data = $ingestResult['data'] ?? [];
+            $skippedFiles = collect($data['skipped_files'] ?? []);
+            $failedFiles = collect($data['failed_files'] ?? []);
+
+            foreach ($createdMaterials as $m) {
+                $isSkipped = $skippedFiles->contains(fn ($rel) => str_contains((string) $rel, $m->name) || str_contains((string) $rel, $m->original_name));
+                $isFailed = $failedFiles->contains(fn ($rel) => str_contains((string) $rel, $m->name) || str_contains((string) $rel, $m->original_name));
+
+                if ($isFailed) {
+                    $m->update(['status' => 'failed']);
+                } elseif ($isSkipped) {
+                    $m->update(['status' => 'skipped']);
+                } else {
+                    $m->update(['status' => 'indexed']);
+                }
+            }
+        } else {
+            foreach ($createdMaterials as $m) {
+                $m->update(['status' => 'failed']);
+            }
+        }
 
         if (
             ! $request->user()->hasRole(
@@ -247,7 +266,19 @@ class LearningMaterialController extends Controller
             // شيل قطع الملف القديم من فهرس الشات بوت وإلا هيفضل يجاوب منها.
             $this->purgeAiDocuments($oldSourceFile);
 
-            // Dispatch background job for indexing
+            // الفهرسة قبل store() — الأخيرة بتنقل الملف المؤقت فما بيبقاش
+            // متاح للقراءة بعدها.
+            $ingestResult = app(AiIngestionService::class)->ingestFiles(
+                diplomaId: strtolower(str_replace(' ', '_', $diploma->title)),
+                files: [$replacement],
+                relativePaths: [$originalName],
+                moduleId: $location['module_id'],
+                sessionId: $location['session_index'],
+                moduleName: $diploma->title,
+                sessionName: $session->title,
+                forceReindex: true,
+            );
+
             $attributes['path'] = $replacement->store('learning-materials', $material->disk ?: 'local');
 
             $material->update($attributes);
@@ -255,20 +286,9 @@ class LearningMaterialController extends Controller
             Storage::disk($oldDisk)->delete($oldPath);
 
             $material->update([
-                'status' => 'processing',
-                'processing_error' => null,
+                'status' => ($ingestResult['ok'] ?? false) ? 'indexed' : 'failed',
+                'processing_error' => ($ingestResult['ok'] ?? false) ? null : ($ingestResult['message'] ?? null),
             ]);
-
-            IngestAiDocuments::dispatch(
-                [$material->id],
-                strtolower(str_replace(' ', '_', $diploma->title)),
-                [$originalName],
-                $location['module_id'],
-                $location['session_index'],
-                $diploma->title,
-                $session->title,
-                true
-            );
         } else {
             $material->update($attributes);
         }
@@ -516,16 +536,20 @@ class LearningMaterialController extends Controller
         if ($validated['status'] === 'indexed') {
             $fullPath = Storage::disk($material->disk)->path($material->path);
             if (file_exists($fullPath)) {
-                $diplomaId = strtolower(str_replace(' ', '_', $material->diploma ?? 'ai_mastery'));
-                IngestAiDocuments::dispatch(
-                    [$material->id],
-                    $diplomaId,
-                    [$material->original_name],
+                $file = new \Illuminate\Http\UploadedFile(
+                    $fullPath,
+                    $material->original_name,
+                    $material->mime_type,
                     null,
-                    null,
-                    $material->diploma,
-                    $material->session,
                     true
+                );
+                $diplomaId = strtolower(str_replace(' ', '_', $material->diploma ?? 'ai_mastery'));
+                app(AiIngestionService::class)->ingestFiles(
+                    diplomaId: $diplomaId,
+                    files: [$file],
+                    relativePaths: [$material->original_name],
+                    moduleName: $material->diploma,
+                    sessionName: $material->session
                 );
             }
         }
