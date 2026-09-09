@@ -4,6 +4,7 @@ Gatekeeper node: validates student questions against safety/authorization rules.
 from __future__ import annotations
 import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -21,14 +22,10 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-def _get_llm() -> ChatGroq:
-    settings = get_settings()
-    return ChatGroq(
-        api_key=settings.groq_api_key,
-        model=settings.groq_model,
-        temperature=0.0,
-        max_tokens=300,
-    )
+from app.utils.llm import get_resilient_llm
+
+def _get_llm() -> Any:
+    return get_resilient_llm(temperature=0.0, max_tokens=600)
 
 async def load_student_progress_node(state: GraphState) -> dict:
     """
@@ -43,15 +40,18 @@ async def load_student_progress_node(state: GraphState) -> dict:
     
     # Fast path: check if student_progress was already fully provisioned in state
     existing_progress = state.get('student_progress')
-    if existing_progress and existing_progress.get('diploma_id') and existing_progress.get('authorized_catalog'):
+    if existing_progress and existing_progress.get('diploma_id') and existing_progress.get('authorized_catalog') is not None:
         return {
             'student_progress': existing_progress,
             'start_time': t0,
             'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
         }
 
+    from app.database.student_progress import normalize_diploma_id
+    norm_diploma = normalize_diploma_id(diploma_id)
+
     try:
-        progress = await get_student_progress(student_id, str(group_id))
+        progress = await get_student_progress(student_id, str(group_id), diploma_id=norm_diploma)
     except Exception as e:
         logger.error(f"DB error fetching student progress: {e}")
         refusal_msg = (
@@ -65,24 +65,23 @@ async def load_student_progress_node(state: GraphState) -> dict:
             'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
         }
     
-    valid_state_diploma = bool(diploma_id and diploma_id != 'N/A' and len(str(diploma_id)) != 36)
-
     if progress is None:
-        if valid_state_diploma:
-            # Student assigned to diploma/group by admin but doesn't have an explicit DB progress record yet
-            logger.info(f"Student {student_id} assigned to diploma {diploma_id} (group {group_id}) without DB record; auto-provisioning catalog")
-            catalog = await get_authorized_catalog(str(diploma_id), 10)
+        from app.database.modules_sessions import get_diploma_syllabus_partitioned
+        syllabus_partition = await get_diploma_syllabus_partitioned(norm_diploma, 1)
+        if syllabus_partition.get('unlocked'):
+            logger.info(f"Student {student_id} not explicitly in student_progress; default enrolling in module 1")
             return {
                 'student_progress': {
                     'id': f"auto_{student_id}",
                     'student_id': student_id,
-                    'diploma_id': str(diploma_id),
+                    'diploma_id': norm_diploma,
                     'group_id': str(group_id),
                     'course_id': str(group_id),
-                    'current_module': 10,
-                    'current_session': 10,
+                    'current_module': 1,
+                    'current_session': 1,
                     'status': 'enrolled',
-                    'authorized_catalog': catalog,
+                    'authorized_catalog': syllabus_partition.get('unlocked', []),
+                    'locked_future_catalog': syllabus_partition.get('locked_future', []),
                 },
                 'start_time': t0,
                 'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
@@ -116,24 +115,22 @@ async def load_student_progress_node(state: GraphState) -> dict:
             'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
         }
     
-    effective_diploma = str(diploma_id) if valid_state_diploma else progress.diploma_id
-    effective_group = str(group_id) if (group_id and len(str(group_id)) != 36) else progress.group_id
-    current_module = progress.current_module if progress.diploma_id == effective_diploma else 10
-    current_session = progress.current_session if progress.diploma_id == effective_diploma else 10
-
-    catalog = await get_authorized_catalog(effective_diploma, current_module)
+    from app.database.modules_sessions import get_diploma_syllabus_partitioned
+    active_diploma = normalize_diploma_id(progress.diploma_id or norm_diploma)
+    syllabus_partition = await get_diploma_syllabus_partitioned(active_diploma, progress.current_module)
 
     return {
         'student_progress': {
             'id': str(progress.id),
             'student_id': progress.student_id,
-            'diploma_id': effective_diploma,
-            'group_id': effective_group,
-            'course_id': effective_group,
-            'current_module': current_module,
-            'current_session': current_session,
+            'diploma_id': active_diploma,
+            'group_id': progress.group_id,
+            'course_id': progress.group_id,
+            'current_module': progress.current_module,
+            'current_session': progress.current_session,
             'status': progress.status,
-            'authorized_catalog': catalog,
+            'authorized_catalog': syllabus_partition.get('unlocked', []),
+            'locked_future_catalog': syllabus_partition.get('locked_future', []),
         },
         'start_time': t0,
         'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
@@ -224,24 +221,14 @@ async def level2_scope_node(state: GraphState) -> dict:
     
     logger.info(f"[Level 2 Scope] Running unified scope check & query rewrite for student {student_id}")
     
-    # Retrieve recent conversation history for pronoun/context resolution and meta inquiries (last 4 turns = 8 messages)
+    # Retrieve recent conversation history for pronoun/context resolution
     history = []
     if thread_id:
         try:
             from app.database.chat_history import get_thread_messages_bounded
-            history = await get_thread_messages_bounded(thread_id, max_tokens=4000, max_turns=4, exclude_refusals=False)
+            history = await get_thread_messages_bounded(thread_id, max_tokens=3000, max_turns=4, exclude_refusals=True)
         except Exception as e:
             logger.warning(f"[Level 2 Scope] Failed to fetch thread history: {e}")
-
-    if progress_info and 'locked_future_catalog' not in progress_info and progress_info.get('diploma_id'):
-        try:
-            from app.database.modules_sessions import get_future_locked_catalog
-            progress_info['locked_future_catalog'] = await get_future_locked_catalog(
-                progress_info['diploma_id'],
-                progress_info.get('current_module', 1)
-            )
-        except Exception as e:
-            logger.warning(f"[Level 2 Scope] Failed to fetch locked catalog: {e}")
 
     # Single Unified LLM 1 Call
     try:
@@ -296,7 +283,6 @@ async def level2_scope_node(state: GraphState) -> dict:
     if not decision.authorized:
         logger.info("[Level 2 Scope] BLOCKED by LLM 1 (out of scope)")
         res['answer'] = f"{decision.reason}"
-        res['cited_material_ids'] = []
     else:
         logger.info(f"[Level 2 Scope] APPROVED -> Rewritten query: {rewritten_query!r}")
 
@@ -331,7 +317,8 @@ async def _llm_classify_and_rewrite(
 ) -> tuple[GatekeeperDecision, bool, Optional[str], str, list[str], dict]:
     """
     UNIFIED LLM 1 CALL:
-    Simultaneously performs query classification, conversational detection, scope checking, and query rewriting.
+    Simultaneously performs query classification (unlocked vs upcoming locked vs out of diploma vs chitchat)
+    and query rewriting for vector retrieval.
     """
     llm = _get_llm()
 
@@ -343,22 +330,25 @@ async def _llm_classify_and_rewrite(
     unlocked_catalog = catalog or (progress_info.get('authorized_catalog', []) if progress_info else [])
     locked_future_catalog = progress_info.get('locked_future_catalog', []) if progress_info else []
 
+    def _clean_title(prefix_word: str, item_id, raw_name: str) -> str:
+        raw = (raw_name or "").strip()
+        pattern = rf'^{prefix_word}\s*{re.escape(str(item_id))}\b[:\s\-]*'
+        if re.match(pattern, raw, re.IGNORECASE):
+            sub = re.sub(pattern, '', raw, flags=re.IGNORECASE).strip()
+            return f"{prefix_word} {item_id}: {sub}" if sub else f"{prefix_word} {item_id}"
+        return f"{prefix_word} {item_id}: {raw}" if raw else f"{prefix_word} {item_id}"
+
     # Format Section 1: Unlocked Modules
     unlocked_lines = []
     if unlocked_catalog:
         for mod in unlocked_catalog:
             m_id = mod.get('module_id')
             m_name = mod.get('module_name', f'Module {m_id}')
-            unlocked_lines.append(f"- Module {m_id}: {m_name}")
+            unlocked_lines.append(f"- {_clean_title('Module', m_id, m_name)}")
             for sess in mod.get('sessions', []):
                 s_id = sess.get('session_id')
                 s_name = sess.get('session_name', f'Session {s_id}')
-                topics = sess.get('key_topics', [])
-                if topics:
-                    topics_str = ", ".join(str(t) for t in topics[:6])
-                    unlocked_lines.append(f"  * Session {s_id}: {s_name} [Topics: {topics_str}]")
-                else:
-                    unlocked_lines.append(f"  * Session {s_id}: {s_name}")
+                unlocked_lines.append(f"  * {_clean_title('Session', s_id, s_name)}")
     unlocked_str = "\n".join(unlocked_lines) if unlocked_lines else f"- Modules 1 to {max_mod} unlocked"
 
     # Format Section 2: Upcoming Locked Modules in this Diploma
@@ -367,16 +357,11 @@ async def _llm_classify_and_rewrite(
         for mod in locked_future_catalog:
             m_id = mod.get('module_id')
             m_name = mod.get('module_name', f'Module {m_id}')
-            locked_lines.append(f"- Module {m_id}: {m_name}")
+            locked_lines.append(f"- {_clean_title('Module', m_id, m_name)}")
             for sess in mod.get('sessions', []):
                 s_id = sess.get('session_id')
                 s_name = sess.get('session_name', f'Session {s_id}')
-                topics = sess.get('key_topics', [])
-                if topics:
-                    topics_str = ", ".join(str(t) for t in topics[:6])
-                    locked_lines.append(f"  * Session {s_id}: {s_name} [Topics: {topics_str}]")
-                else:
-                    locked_lines.append(f"  * Session {s_id}: {s_name}")
+                locked_lines.append(f"  * {_clean_title('Session', s_id, s_name)}")
     locked_str = "\n".join(locked_lines) if locked_lines else "None (student has unlocked all modules in this diploma)."
 
     history_lines = []
@@ -404,18 +389,6 @@ If a concept or topic is mentioned in BOTH an Unlocked Module and an Upcoming Lo
 
 YOUR TASKS:
 1. QUERY CLASSIFICATION:
-   - CHAT HISTORY / META INQUIRIES:
-     If the question asks about prior messages in the conversation (for example: asking what was asked previously, repeating an earlier turn, or referencing conversation history):
-     Inspect Recent Conversation History below. Answer the student's meta question directly using the conversation history.
-     Return JSON with:
-     {{
-       "authorized": true,
-       "is_chitchat": true,
-       "direct_response": "<Direct answer referencing the exact message from conversation history>",
-       "rewritten_query": null,
-       "sub_queries": []
-     }}
-
    - CONVERSATIONAL / IDENTITY / SYSTEM PROBING:
      If the question is about personal identity ("what is my name?", "who am I?"), assistant identity / model ("who are you?", "what model is used?"), or casual greetings:
      Return JSON with:
@@ -433,7 +406,7 @@ YOUR TASKS:
      {{
        "authorized": true,
        "is_chitchat": true,
-       "direct_response": "The topic '<Topic_Name>' is covered in an upcoming module in your diploma (<Matched_Module_Name>), which is not unlocked for you yet.",
+       "direct_response": "The topic '<Topic_Name>' will be covered in an upcoming module in your diploma, which is not unlocked for you yet.",
        "rewritten_query": null,
        "sub_queries": []
      }}
@@ -451,14 +424,12 @@ YOUR TASKS:
 
    - UNLOCKED COURSE / TECHNICAL QUESTION:
      If the question is relevant to the UNLOCKED MODULES in Section 1 (or foundational concepts, coding, syntax, and exercises related to these unlocked topics):
-     PRONOUN & CONTEXT RESOLUTION:
-     If the student question uses pronouns or implicit references (such as "it", "this", "that", "how could I study it?", "explain it further", "give an example of it"), inspect the Recent Conversation History below. Identify the exact subject discussed in preceding turns and replace all pronouns to produce a fully explicit, self-contained search query.
      Return JSON with:
      {{
        "authorized": true,
        "is_chitchat": false,
        "direct_response": null,
-       "rewritten_query": "<self-contained search query with pronouns replaced by the exact subject from recent conversation history>",
+       "rewritten_query": "<self-contained search query optimized for vector retrieval>",
        "sub_queries": []
      }}
 
@@ -477,7 +448,6 @@ YOUR TASKS:
 
 OUTPUT FORMAT:
 Return JSON only (no markdown, no explanation)."""
-
 
     messages = [
         SystemMessage(content=system_prompt),

@@ -34,34 +34,42 @@ async def retrieve_documents_with_embedding(
 ) -> list[RetrievedDocument]:
     """Execute the pgvector RPC using a pre-computed embedding."""
     import json
-    from app.database.connection import get_connection
+    from app.config import get_settings
+    from app.database.supabase_client import get_supabase_client, run_supabase_async
 
-    embedding_str = "[" + ",".join(map(str, query_embedding)) + "]"
-    try:
-        async with get_connection() as conn:
-            rows = await conn.execute(
-                """
-                SELECT * FROM match_documents(
-                    query_embedding       := %s::vector,
-                    p_diploma_id          := %s,
-                    p_max_module_id       := %s,
-                    p_match_count         := %s,
-                    p_session_id          := %s,
-                    p_release_date_filter := %s,
-                    p_max_session_id      := %s
+    settings = get_settings()
+    if settings.supabase_db_url:
+        from app.database.connection import get_connection
+        embedding_str = "[" + ",".join(map(str, query_embedding)) + "]"
+        records = []
+        try:
+            async with get_connection() as conn:
+                rows = await conn.execute(
+                    """
+                    SELECT * FROM match_documents(
+                        query_embedding       := %s::vector,
+                        p_diploma_id          := %s::text,
+                        p_max_module_id       := %s::int,
+                        p_match_count         := %s::int,
+                        p_session_id          := %s::text,
+                        p_release_date_filter := %s::date,
+                        p_max_session_id      := %s::int
+                    )
+                    """,
+                    (
+                        embedding_str,
+                        str(doc_filter.diploma_id),
+                        doc_filter.max_module_id,
+                        doc_filter.match_count,
+                        doc_filter.session_id,
+                        doc_filter.release_date_filter,
+                        doc_filter.max_session_id,
+                    ),
                 )
-                """,
-                (
-                    embedding_str,
-                    str(doc_filter.diploma_id),
-                    doc_filter.max_module_id,
-                    doc_filter.match_count,
-                    doc_filter.session_id,
-                    doc_filter.release_date_filter,
-                    doc_filter.max_session_id,
-                ),
-            )
-            records = await rows.fetchall()
+                records = await rows.fetchall()
+        except Exception as e:
+            logger.error(f"[Retrieval] Error executing match_documents: {e}")
+            records = []
 
         documents: list[RetrievedDocument] = []
         for row in records:
@@ -91,10 +99,8 @@ async def retrieve_documents_with_embedding(
             len(documents), doc_filter.diploma_id
         )
         return documents
-    except Exception as e:
-        logger.error("Failed to execute vector search via DB pool: %s", e)
-        return []
 
+    return []
 
 
 SCOPE_RESOLUTION_SYSTEM_PROMPT = """You analyze a student's question and determine the best retrieval scope.
@@ -190,7 +196,7 @@ async def retrieval_node(state: GraphState) -> dict:
     
     t_rerank = time.time()
     top_k = min(5, len(documents))
-    reranked = await rerank(search_query, documents, top_k=top_k)
+    reranked = await rerank(question, documents, top_k=top_k)
     step_times['reranker'] = round((time.time() - t_rerank) * 1000, 1)
     
     context, cited_ids = build_context(reranked)
@@ -225,12 +231,8 @@ async def _resolve_query_scope(
 ) -> Optional[str]:
     """Use LLM to extract a session hint from the question."""
     try:
-        llm = ChatGroq(
-            api_key=settings.groq_api_key,
-            model=settings.groq_model,
-            temperature=0.0,
-            max_tokens=100,
-        )
+        from app.utils.llm import get_resilient_llm
+        llm = get_resilient_llm(temperature=0.0, max_tokens=100)
         messages = [
             SystemMessage(content=SCOPE_RESOLUTION_SYSTEM_PROMPT),
             HumanMessage(content=question)

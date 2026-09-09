@@ -36,9 +36,8 @@ async def generation_node(state: GraphState) -> dict:
         progress.get('current_session', 1)
     )
     
-    llm = ChatGroq(
-        api_key=settings.groq_api_key,
-        model=settings.groq_model,
+    from app.utils.llm import get_resilient_llm
+    llm = get_resilient_llm(
         temperature=settings.groq_temperature,
         max_tokens=settings.groq_max_tokens,
     )
@@ -73,20 +72,17 @@ Here is the retrieved course material:
     
     # Suppress sources if the answer is conversational, identity-related, or not grounded in materials
     non_citation_indicators = [
-        "not covered in your unlocked",
-        "not covered in the unlocked",
-        "not covered in the provided",
-        "not covered in the course",
-        "not covered in your course",
-        "not covered in the materials",
-        "not covered in detail",
-        "isn't covered in detail",
-        "is not covered in detail",
-        "hasn't been covered",
+        "not covered",
+        "is not covered",
+        "isn't covered",
+        "are not covered",
+        "aren't covered",
         "has not been covered",
-        "not mentioned in the provided",
-        "not found in the provided",
-        "not present in the provided",
+        "hasn't been covered",
+        "not mentioned in",
+        "not found in",
+        "not present in",
+        "not included in",
         "in a later module",
         "in an upcoming module",
         "not in your current authorized scope",
@@ -116,18 +112,16 @@ Here is the retrieved course material:
         "لا اعرف اسمك",
     ]
     
-    is_unauthorized = state.get('is_authorized') is False
-    is_chitchat = bool(state.get('is_chitchat'))
-    is_empty_context = not str(state.get('context', '')).strip()
-    has_refusal_category = state.get('refusal_category') is not None
     is_non_citation = any(indicator.lower() in answer.lower() for indicator in non_citation_indicators)
-
-    if is_unauthorized or is_chitchat or is_empty_context or has_refusal_category or is_non_citation:
-        cited_ids = []
-        logger.info("[Generation] Dynamic pipeline rule: Non-material / out-of-scope response detected — cleared all source citations.")
-    else:
-        cited_ids = state.get('cited_material_ids', [])
-
+    
+    # Also suppress if context is empty or state was marked as chitchat
+    if state.get('is_chitchat') or not state.get('context', '').strip():
+        is_non_citation = True
+        
+    cited_ids = [] if is_non_citation else state.get('cited_material_ids', [])
+    
+    if is_non_citation:
+        logger.info("[Generation] Non-material / conversational response detected — suppressed all source citations.")
     
     # Extract token usage
     step_tokens = dict(state.get('step_tokens') or {})

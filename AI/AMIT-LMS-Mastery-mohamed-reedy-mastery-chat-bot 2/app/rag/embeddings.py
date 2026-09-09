@@ -50,10 +50,9 @@ def get_embeddings() -> HuggingFaceEmbeddings:
             os.environ.setdefault("TRANSFORMERS_CACHE", models_dir_str)
             logger.info("Using local models directory: %s", models_dir_str)
 
-        import torch
-        device = "mps" if torch.backends.mps.is_available() else "cpu"
-        model_kwargs = {"device": device}
-        logger.info(f"Using compute device: {device}")
+        logger.info("Loading embedding model: %s", settings.huggingface_embedding_model)
+
+        model_kwargs = {"device": "cpu"}
 
         if settings.huggingface_api_key and not settings.huggingface_api_key.startswith("hf_your_"):
             os.environ["HUGGINGFACE_HUB_TOKEN"] = settings.huggingface_api_key

@@ -5,7 +5,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from app.database.connection import get_connection
+from app.config import get_settings
+from app.database.supabase_client import get_supabase_client, run_supabase_async
 from app.rag.embeddings import embed_query
 from app.rag.filters import DocumentFilter
 
@@ -34,32 +35,39 @@ async def retrieve_documents(
     # Step 1 – embed the query asynchronously (non-blocking)
     query_embedding: list[float] = await embed_query(query)
 
-    embedding_str = "[" + ",".join(map(str, query_embedding)) + "]"
-    try:
-        async with get_connection() as conn:
-            rows = await conn.execute(
-                """
-                SELECT * FROM match_documents(
-                    query_embedding       := %s::vector,
-                    p_diploma_id          := %s,
-                    p_max_module_id       := %s,
-                    p_match_count         := %s,
-                    p_session_id          := %s,
-                    p_release_date_filter := %s,
-                    p_max_session_id      := %s
+    settings = get_settings()
+    if settings.supabase_db_url:
+        from app.database.connection import get_connection
+        embedding_str = "[" + ",".join(map(str, query_embedding)) + "]"
+        records = []
+        try:
+            async with get_connection() as conn:
+                rows = await conn.execute(
+                    """
+                    SELECT * FROM match_documents(
+                        query_embedding       := %s::vector,
+                        p_diploma_id          := %s::text,
+                        p_max_module_id       := %s::int,
+                        p_match_count         := %s::int,
+                        p_session_id          := %s::text,
+                        p_release_date_filter := %s::date,
+                        p_max_session_id      := %s::int
+                    )
+                    """,
+                    (
+                        embedding_str,
+                        str(doc_filter.diploma_id),
+                        doc_filter.max_module_id,
+                        doc_filter.match_count,
+                        doc_filter.session_id,
+                        doc_filter.release_date_filter,
+                        doc_filter.max_session_id,
+                    ),
                 )
-                """,
-                (
-                    embedding_str,
-                    str(doc_filter.diploma_id),
-                    doc_filter.max_module_id,
-                    doc_filter.match_count,
-                    doc_filter.session_id,
-                    doc_filter.release_date_filter,
-                    doc_filter.max_session_id,
-                ),
-            )
-            records = await rows.fetchall()
+                records = await rows.fetchall()
+        except Exception as e:
+            logger.error(f"[Retriever] Error executing match_documents: {e}")
+            records = []
 
         documents: list[RetrievedDocument] = []
         for row in records:
@@ -86,6 +94,6 @@ async def retrieve_documents(
                 )
             )
         return documents
-    except Exception as e:
-        logger.error("Failed to retrieve documents via DB pool: %s", e)
-        return []
+
+    return []
+

@@ -27,47 +27,53 @@ _STEP_ORDER = [
 
 def _print_telemetry_breakdown(step_times: dict, step_tokens: dict, total_ms: float, thread_id: str) -> None:
     """Print a formatted per-step latency and token usage table to terminal."""
-    width = 76
-    border = "─" * width
-    print(f"\n╔{border}╗")
-    print(f"║  📊 PIPELINE TELEMETRY REPORT  │  Thread: {thread_id[:24]:<24}  ║")
-    print(f"╠{border}╣")
-    print(f"║  {'Step':<30} {'ms':>7}  {'%':>5}   {'Prompt':>7} {'Compl':>7} {'Total':>7} ║")
-    print(f"╠{border}╣")
+    try:
+        width = 76
+        border = "=" * width
+        sub_border = "-" * width
+        print(f"\n+{border}+")
+        print(f"|  PIPELINE TELEMETRY REPORT  |  Thread: {thread_id[:24]:<24}  |")
+        print(f"+{border}+")
+        print(f"|  {'Step':<30} {'ms':>7}  {'%':>5}   {'Prompt':>7} {'Compl':>7} {'Total':>7} |")
+        print(f"+{sub_border}+")
 
-    accounted_ms = 0.0
-    tot_prompt = 0
-    tot_compl = 0
-    tot_tokens = 0
+        accounted_ms = 0.0
+        tot_prompt = 0
+        tot_compl = 0
+        tot_tokens = 0
 
-    for key, label in _STEP_ORDER:
-        ms = step_times.get(key, 0.0)
-        pct = (ms / total_ms * 100) if total_ms > 0 else 0.0
-        
-        toks = step_tokens.get(key, {}) if step_tokens else {}
-        p_tok = toks.get('prompt', 0)
-        c_tok = toks.get('completion', 0)
-        t_tok = toks.get('total', p_tok + c_tok)
+        for key, label in _STEP_ORDER:
+            # Clean emoji for console compatibility
+            clean_label = label.replace('🗄️', '[DB]').replace('🛡️', '[SEC]').replace('⚡', '[CPU]').replace('🔍', '[VEC]').replace('🔀', '[RER]').replace('🤖', '[LLM]').replace('⚙️', '[SYS]').strip()
+            ms = step_times.get(key, 0.0)
+            pct = (ms / total_ms * 100) if total_ms > 0 else 0.0
+            
+            toks = step_tokens.get(key, {}) if step_tokens else {}
+            p_tok = toks.get('prompt', 0)
+            c_tok = toks.get('completion', 0)
+            t_tok = toks.get('total', p_tok + c_tok)
 
-        tot_prompt += p_tok
-        tot_compl += c_tok
-        tot_tokens += t_tok
+            tot_prompt += p_tok
+            tot_compl += c_tok
+            tot_tokens += t_tok
 
-        p_str = f"{p_tok:>7}" if p_tok > 0 else f"{'-':>7}"
-        c_str = f"{c_tok:>7}" if c_tok > 0 else f"{'-':>7}"
-        t_str = f"{t_tok:>7}" if t_tok > 0 else f"{'-':>7}"
+            p_str = f"{p_tok:>7}" if p_tok > 0 else f"{'-':>7}"
+            c_str = f"{c_tok:>7}" if c_tok > 0 else f"{'-':>7}"
+            t_str = f"{t_tok:>7}" if t_tok > 0 else f"{'-':>7}"
 
-        print(f"║  {label:<30} {ms:>7.0f}ms {pct:>5.1f}%   {p_str} {c_str} {t_str} ║")
-        accounted_ms += ms
+            print(f"|  {clean_label:<30} {ms:>7.0f}ms {pct:>5.1f}%   {p_str} {c_str} {t_str} |")
+            accounted_ms += ms
 
-    overhead = max(0.0, total_ms - accounted_ms)
-    if overhead > 1:
-        pct = overhead / total_ms * 100 if total_ms > 0 else 0.0
-        print(f"║  {'⚙️  Overhead / Network jitter':<30} {overhead:>7.0f}ms {pct:>5.1f}%   {'-':>7} {'-':>7} {'-':>7} ║")
+        overhead = max(0.0, total_ms - accounted_ms)
+        if overhead > 1:
+            pct = overhead / total_ms * 100 if total_ms > 0 else 0.0
+            print(f"|  {'[SYS] Overhead / Network':<30} {overhead:>7.0f}ms {pct:>5.1f}%   {'-':>7} {'-':>7} {'-':>7} |")
 
-    print(f"╠{border}╣")
-    print(f"║  {'TOTAL PIPELINE CONSUMPTION':<30} {total_ms:>7.0f}ms {'100.0%':>5}   {tot_prompt:>7} {tot_compl:>7} {tot_tokens:>7} ║")
-    print(f"╚{border}╝\n")
+        print(f"+{border}+")
+        print(f"|  {'TOTAL PIPELINE CONSUMPTION':<30} {total_ms:>7.0f}ms {'100.0%':>5}   {tot_prompt:>7} {tot_compl:>7} {tot_tokens:>7} |")
+        print(f"+{border}+\n")
+    except Exception as pe:
+        logger.debug(f"Telemetry print error: {pe}")
 
 
 async def logging_node(state: GraphState) -> dict:
@@ -81,7 +87,7 @@ async def logging_node(state: GraphState) -> dict:
     latency_ms = (end_time - start_time) * 1000
     
     student_id = state['student_id']
-    thread_id = state['thread_id']
+    thread_id = state.get('thread_id') or f"thread_{student_id}"
     group_id = state.get('group_id') or state.get('course_id', 'group_001')
     question = state['question']
     answer = state.get('answer', '')
