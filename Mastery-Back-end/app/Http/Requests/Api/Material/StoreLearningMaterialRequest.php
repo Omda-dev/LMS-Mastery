@@ -42,8 +42,14 @@ class StoreLearningMaterialRequest extends FormRequest
             'relative_paths' => ['nullable', 'array'],
             'relative_paths.*' => ['nullable', 'string'],
             'diploma_node_id' => ['required', 'uuid', 'exists:academic_nodes,id'],
+            'course_node_id' => ['nullable', 'uuid', 'exists:academic_nodes,id'],
             'session_node_id' => ['nullable', 'uuid', 'exists:academic_nodes,id'],
-            'group_id' => ['required', 'uuid', 'exists:groups,id'],
+            // Optional cohort(s). Academic uploads are diploma-wide (no group);
+            // an instructor may target one or several of their assigned groups
+            // and the file is stored once per group.
+            'group_id' => ['nullable', 'uuid', 'exists:groups,id'],
+            'group_ids' => ['nullable', 'array'],
+            'group_ids.*' => ['uuid', 'distinct', 'exists:groups,id'],
             'diploma' => ['nullable', 'string', 'max:100'],
             'session' => ['nullable', 'string', 'max:100'],
             'group' => ['nullable', 'string', 'max:100'],

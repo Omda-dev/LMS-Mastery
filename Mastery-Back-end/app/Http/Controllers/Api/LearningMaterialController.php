@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 class LearningMaterialController extends Controller
@@ -82,8 +83,40 @@ class LearningMaterialController extends Controller
         StoreLearningMaterialRequest $request
     ): JsonResponse {
         @set_time_limit(300);
-        [$diploma, $session, $group] = $this->academicContext(
-            $request->validated(),
+        $validated = $request->validated();
+        [$diploma, $session] = $this->academicContext($validated);
+
+        // A scoped instructor can only upload against their assigned diploma;
+        // an instructor with no scope may pick any diploma (still pending review).
+        if ($request->user()->hasRole(RoleEnum::INSTRUCTOR->value)) {
+            $scopeDiplomaIds = $request->user()->academicScopeAssignments()
+                ->pluck('diploma_node_id')
+                ->map(fn ($id) => (string) $id)
+                ->unique();
+            if ($scopeDiplomaIds->isNotEmpty()) {
+                abort_unless(
+                    $scopeDiplomaIds->contains((string) $diploma->id),
+                    403,
+                    'You can only upload material to your assigned diploma.',
+                );
+            }
+        }
+
+        // Target cohorts: none (diploma-wide) or one or more groups — the file
+        // is stored once per group.
+        $groupInput = $validated['group_ids']
+            ?? (isset($validated['group_id']) ? [$validated['group_id']] : []);
+        $groups = $this->resolveUploadGroups(array_values(array_unique(array_filter($groupInput))), $diploma);
+        $targetGroups = $groups->isNotEmpty() ? $groups->all() : [null];
+
+        // Optional course scoping — the academic "Diploma → Course → Session"
+        // upload. When a course is chosen we trust the picked session as-is and
+        // map the course to the AI "module" so files land under the right
+        // Module/Session instead of the default Module 1.
+        [$course, $moduleId, $sessionIndex] = $this->courseContext(
+            $validated['course_node_id'] ?? null,
+            $diploma,
+            $session,
         );
 
         $files = $request->file('files') ?: ($request->file('file') ? [$request->file('file')] : []);
@@ -107,36 +140,51 @@ class LearningMaterialController extends Controller
 
         foreach ($files as $idx => $file) {
             $originalName = $file->getClientOriginalName();
-            $path = $file->store('learning-materials', $disk);
             $relPath = $relativePaths[$idx] ?? $originalName;
+            $extension = $file->getClientOriginalExtension()
+                ?: pathinfo($originalName, PATHINFO_EXTENSION);
+            $contents = file_get_contents($file->getRealPath());
+            $mimeType = $file->getMimeType();
+            $sizeBytes = $file->getSize();
 
             $status = $request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value)
                 ? 'indexed'
                 : 'processing';
 
-            $targetSession = $this->resolveSessionNodeForFile($diploma->id, (string) $relPath, $originalName, $session);
+            $targetSession = $course
+                ? $session
+                : $this->resolveSessionNodeForFile($diploma->id, (string) $relPath, $originalName, $session);
 
-            $material = LearningMaterial::create([
-                'uploaded_by' => $request->user()->id,
-                'name' => $originalName,
-                'original_name' => $originalName,
-                'disk' => $disk,
-                'path' => $path,
-                'mime_type' => $file->getMimeType(),
-                'size_bytes' => $file->getSize(),
+            // One row per target group; each row gets its own stored copy so
+            // deleting one material never removes another's file.
+            foreach ($targetGroups as $targetGroup) {
+                $storedPath = 'learning-materials/'.Str::uuid()->toString()
+                    .($extension !== '' ? '.'.$extension : '');
+                Storage::disk($disk)->put($storedPath, $contents);
 
-                'diploma_node_id' => $diploma->id,
-                'session_node_id' => $targetSession->id,
-                'group_id' => $group->id,
+                $material = LearningMaterial::create([
+                    'uploaded_by' => $request->user()->id,
+                    'name' => $originalName,
+                    'original_name' => $originalName,
+                    'disk' => $disk,
+                    'path' => $storedPath,
+                    'mime_type' => $mimeType,
+                    'size_bytes' => $sizeBytes,
 
-                'diploma' => $diploma->title,
-                'session' => $targetSession->title,
-                'status' => $status,
-                'reviewed_by' => $selfApproves ? $request->user()->id : null,
-                'reviewed_at' => $selfApproves ? now() : null,
-            ]);
+                    'diploma_node_id' => $diploma->id,
+                    'session_node_id' => $targetSession->id,
+                    'group_id' => $targetGroup?->id,
 
-            $createdMaterials[] = $material;
+                    'diploma' => $diploma->title,
+                    'session' => $targetSession->title,
+                    'status' => $status,
+                    'reviewed_by' => $selfApproves ? $request->user()->id : null,
+                    'reviewed_at' => $selfApproves ? now() : null,
+                ]);
+
+                $createdMaterials[] = $material;
+            }
+
             $ingestFiles[] = $file;
             $ingestRelativePaths[] = $relPath;
         }
@@ -149,7 +197,9 @@ class LearningMaterialController extends Controller
             diplomaId: $diplomaId,
             files: $ingestFiles,
             relativePaths: $ingestRelativePaths,
-            moduleName: $diploma->title,
+            moduleId: $moduleId,
+            sessionId: $sessionIndex !== null ? (string) $sessionIndex : null,
+            moduleName: $course?->title ?? $diploma->title,
             sessionName: $session->title
         );
 
@@ -710,6 +760,90 @@ class LearningMaterialController extends Controller
         }
 
         return [$diploma, $session, $group];
+    }
+
+    /**
+     * Validate the selected upload groups and confirm they belong to the diploma.
+     *
+     * @param  list<string>  $groupIds
+     * @return \Illuminate\Support\Collection<int, Group>
+     */
+    private function resolveUploadGroups(array $groupIds, AcademicNode $diploma): \Illuminate\Support\Collection
+    {
+        if (empty($groupIds)) {
+            return collect();
+        }
+
+        $groups = Group::query()->whereIn('id', $groupIds)->get();
+
+        abort_unless(
+            $groups->count() === count($groupIds),
+            422,
+            'One or more selected groups do not exist.',
+        );
+        abort_unless(
+            $groups->every(fn (Group $group) => (string) $group->academic_node_id === (string) $diploma->id),
+            422,
+            'Every selected group must belong to the selected diploma.',
+        );
+
+        return $groups;
+    }
+
+    /**
+     * Resolve an optional course scope for an upload.
+     *
+     * Returns [course, moduleId, sessionIndex] where moduleId is the course's
+     * 1-based position among the diploma's courses (the AI "module") and
+     * sessionIndex is the session's 1-based position inside that course.
+     * Returns [null, null, null] when no course was chosen.
+     *
+     * @return array{0: AcademicNode|null, 1: int|null, 2: int|null}
+     */
+    private function courseContext(
+        ?string $courseNodeId,
+        AcademicNode $diploma,
+        AcademicNode $session,
+    ): array {
+        if (! $courseNodeId) {
+            return [null, null, null];
+        }
+
+        $course = AcademicNode::query()
+            ->where('id', $courseNodeId)
+            ->where('level', 'course')
+            ->where('parent_id', $diploma->id)
+            ->first();
+
+        abort_unless($course, 422, 'The selected course does not belong to the selected diploma.');
+
+        abort_unless(
+            (string) $session->parent_id === (string) $course->id,
+            422,
+            'The selected session does not belong to the selected course.',
+        );
+
+        $courseIds = AcademicNode::query()
+            ->where('parent_id', $diploma->id)
+            ->where('level', 'course')
+            ->orderBy('created_at')
+            ->pluck('id')
+            ->map(fn ($id) => (string) $id)
+            ->all();
+        $modulePos = array_search((string) $course->id, $courseIds, true);
+        $moduleId = $modulePos === false ? 1 : $modulePos + 1;
+
+        $sessionIds = AcademicNode::query()
+            ->where('parent_id', $course->id)
+            ->where('level', 'session')
+            ->orderBy('created_at')
+            ->pluck('id')
+            ->map(fn ($id) => (string) $id)
+            ->all();
+        $sessionPos = array_search((string) $session->id, $sessionIds, true);
+        $sessionIndex = $sessionPos === false ? 1 : $sessionPos + 1;
+
+        return [$course, $moduleId, $sessionIndex];
     }
 
     private function resolveSessionNodeForFile(
