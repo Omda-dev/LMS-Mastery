@@ -17,14 +17,21 @@ use Illuminate\Support\Facades\Gate;
 
 class AssessmentManagementController extends Controller
 {
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
         Gate::authorize('viewAny', Assessment::class);
 
+        $assessments = Assessment::query()
+            ->with(['creator', 'groups'])
+            ->when(
+                $request->user()->hasRole(RoleEnum::INSTRUCTOR->value),
+                fn ($query) => $query->where('created_by', $request->user()->id),
+            )
+            ->latest()
+            ->get();
+
         return $this->success([
-            'items' => AssessmentManagementResource::collection(
-                Assessment::query()->with(['creator', 'groups'])->latest()->get()
-            ),
+            'items' => AssessmentManagementResource::collection($assessments),
             'types' => collect(AssessmentType::cases())->map(fn ($type) => [
                 'value' => $type->value,
                 'graded' => $type->isGraded(),
@@ -40,15 +47,13 @@ class AssessmentManagementController extends Controller
         unset($validated['group_ids']);
 
         $type = AssessmentType::from($validated['type']);
-        $createdByAcademic = $request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
         $assessment = Assessment::create([
             ...$validated,
             'created_by' => $request->user()->id,
             'is_graded' => $type->isGraded(),
-            // Academic-owned work is created by the required approver itself.
-            'status' => $createdByAcademic ? AssessmentStatus::APPROVED : AssessmentStatus::DRAFT,
-            'reviewed_by' => $createdByAcademic ? $request->user()->id : null,
-            'reviewed_at' => $createdByAcademic ? now() : null,
+            // Everyone starts in draft. An instructor then submits for review;
+            // the academic (who is the approver) publishes their own draft directly.
+            'status' => AssessmentStatus::DRAFT,
         ]);
 
         if (is_array($groupIds)) {
@@ -65,7 +70,13 @@ class AssessmentManagementController extends Controller
     public function update(StoreAssessmentRequest $request, Assessment $assessment): JsonResponse
     {
         Gate::authorize('update', $assessment);
-        abort_unless(in_array($assessment->status, [AssessmentStatus::DRAFT, AssessmentStatus::REJECTED], true), 422, 'Only Draft or Rejected assessments can be edited.');
+        $editableStatuses = [AssessmentStatus::DRAFT, AssessmentStatus::REJECTED];
+        // The academic is the approver — they may fix an assessment while it is
+        // under their review instead of bouncing it back to the instructor.
+        if ($request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value)) {
+            $editableStatuses[] = AssessmentStatus::IN_REVIEW;
+        }
+        abort_unless(in_array($assessment->status, $editableStatuses, true), 422, 'This assessment can no longer be edited.');
         $validated = $request->validated();
         $hasGroupIds = array_key_exists('group_ids', $validated);
         $groupIds = $validated['group_ids'] ?? [];
@@ -84,10 +95,20 @@ class AssessmentManagementController extends Controller
         );
     }
 
-    public function publish(Assessment $assessment, BlueprintInspector $inspector): JsonResponse
+    public function publish(Request $request, Assessment $assessment, BlueprintInspector $inspector): JsonResponse
     {
         Gate::authorize('publish', $assessment);
-        abort_unless($assessment->status === AssessmentStatus::APPROVED, 422, 'Academic approval is required before publishing.');
+        // Only the academic can reach here (policy). They may publish their own
+        // draft/rejected work directly, or an instructor's already-approved work.
+        abort_unless(
+            in_array($assessment->status, [
+                AssessmentStatus::DRAFT,
+                AssessmentStatus::REJECTED,
+                AssessmentStatus::APPROVED,
+            ], true),
+            422,
+            'This assessment cannot be published in its current state.',
+        );
         $assessment->load('blueprint.rows', 'blueprint.typeCounts', 'forms.formQuestions', 'forms.items');
 
         if ($assessment->isGraded() && ($reasons = $inspector->reasons($assessment)) !== []) {
@@ -105,7 +126,11 @@ class AssessmentManagementController extends Controller
             ]);
         }
 
-        $assessment->update(['status' => 'published']);
+        $assessment->update([
+            'status' => 'published',
+            'reviewed_by' => $assessment->reviewed_by ?? $request->user()->id,
+            'reviewed_at' => $assessment->reviewed_at ?? now(),
+        ]);
 
         return $this->success(
             AssessmentManagementResource::make($assessment->fresh()->load('creator')),
@@ -113,10 +138,18 @@ class AssessmentManagementController extends Controller
         );
     }
 
-    public function submitForReview(Request $request, Assessment $assessment): JsonResponse
+    public function submitForReview(Request $request, Assessment $assessment, BlueprintInspector $inspector): JsonResponse
     {
         Gate::authorize('update', $assessment);
         abort_unless(in_array($assessment->status, [AssessmentStatus::DRAFT, AssessmentStatus::REJECTED], true), 422, 'Only Draft or Rejected assessments can be submitted for review.');
+
+        // The academic reviews against a saved blueprint — don't let a graded
+        // assessment reach them with nothing (or a half-filled blueprint) saved.
+        if ($assessment->isGraded() && ($reasons = $inspector->reasons($assessment)) !== []) {
+            return $this->error('Save a complete blueprint before submitting this assessment for review.', 422, [
+                'blueprint' => $reasons,
+            ]);
+        }
 
         $assessment->update([
             'status' => AssessmentStatus::IN_REVIEW,

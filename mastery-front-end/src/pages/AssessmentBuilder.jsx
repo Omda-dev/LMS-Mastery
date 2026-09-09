@@ -387,21 +387,31 @@ export default function AssessmentBuilder() {
   const changeRow = (index, key, value) => setBlueprint((current) => ({ ...current, rows: current.rows.map((row, rowIndex) => rowIndex === index ? { ...row, [key]: value } : row) }))
   const changeType = (index, value) => setBlueprint((current) => ({ ...current, type_counts: current.type_counts.map((row, rowIndex) => rowIndex === index ? { ...row, item_count: value } : row) }))
   const blueprintValid = Boolean(selected) && blueprint.rows.length > 0 && weights === 100 && rowItems > 0 && rowItems === typeItems && Number(blueprint.total_marks) > 0
+
+  // The academic is the approver, so they may still edit an assessment while it
+  // is under their review; everyone else edits only Draft/Rejected work.
+  const editableStatuses = activeRole === 'academic_administrator'
+    ? ['draft', 'rejected', 'in_review']
+    : ['draft', 'rejected']
+  const blueprintLocked = !(canUpdate && editableStatuses.includes(selected?.status))
+
+  const blueprintPayload = () => ({
+    total_marks: Number(blueprint.total_marks),
+    rows: blueprint.rows.map((row) => ({
+      ...row,
+      weight_percentage: Number(row.weight_percentage),
+      easy_count: Number(row.easy_count),
+      medium_count: Number(row.medium_count),
+      hard_count: Number(row.hard_count),
+      session_ids: Array.isArray(row.session_ids) ? row.session_ids : [],
+    })),
+    type_counts: blueprint.type_counts.map((row) => ({ ...row, item_count: Number(row.item_count) })),
+  })
+
   const save = async () => {
     if (!selected) return; setBusy(true); setError(''); setMessage('')
     try {
-      await saveBlueprint(selected.id, {
-        total_marks: Number(blueprint.total_marks),
-        rows: blueprint.rows.map((row) => ({
-          ...row,
-          weight_percentage: Number(row.weight_percentage),
-          easy_count: Number(row.easy_count),
-          medium_count: Number(row.medium_count),
-          hard_count: Number(row.hard_count),
-          session_ids: Array.isArray(row.session_ids) ? row.session_ids : [],
-        })),
-        type_counts: blueprint.type_counts.map((row) => ({ ...row, item_count: Number(row.item_count) })),
-      })
+      await saveBlueprint(selected.id, blueprintPayload())
       setMessage('Blueprint saved and validated.')
       const freshData = await getBlueprint(selected.id)
       if (freshData?.rows?.length) {
@@ -418,7 +428,17 @@ export default function AssessmentBuilder() {
     }
   }
   const publish = async () => { if (!selected || !blueprintValid) return; setBusy(true); setError(''); setMessage(''); try { await publishManagedAssessment(selected.id); setMessage('Assessment published.'); await load() } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
-  const submitReview = async () => { if (!selected) return; setBusy(true); setError(''); setMessage(''); try { await submitAssessmentForReview(selected.id); setMessage('Assessment sent for Academic review.'); await load() } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
+  const submitReview = async () => {
+    if (!selected || !blueprintValid) return
+    setBusy(true); setError(''); setMessage('')
+    try {
+      // Persist the blueprint the instructor sees before it reaches the academic.
+      await saveBlueprint(selected.id, blueprintPayload())
+      await submitAssessmentForReview(selected.id)
+      setMessage('Assessment sent for Academic review.')
+      await load()
+    } catch (failure) { setError(failure.message) } finally { setBusy(false) }
+  }
   const decideReview = async (decision) => { if (!selected) return; const reason = decision === 'reject' ? window.prompt('Reason for rejection:') : ''; if (decision === 'reject' && !reason?.trim()) return; setBusy(true); setError(''); setMessage(''); try { await decideAssessmentReview(selected.id, decision, reason); setMessage(`Assessment ${decision === 'approve' ? 'approved' : 'rejected'}.`); await load() } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
   const release = async () => { if (!selected) return; setBusy(true); setError(''); setMessage(''); try { await releaseAssessmentResults(selected.id); setMessage('Results released.') } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
 
@@ -428,8 +448,8 @@ export default function AssessmentBuilder() {
     {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}{message && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{message}</p>}
     {loading ? <DetailSkeleton /> : !assessments.length ? <Panel><EmptyState icon={ClipboardCheck} title="No assessments yet" description="Create an assessment to configure its type defaults and blueprint." /></Panel> : <div className="grid gap-6 xl:grid-cols-[300px_1fr]">
       <Panel className="p-4"><p className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400">Assessments</p><div className="space-y-2">{assessments.map((assessment) => <button key={assessment.id} onClick={() => { setSelectedId(assessment.id); setMessage(''); setError('') }} className={`w-full rounded-2xl border p-4 text-left transition ${String(assessment.id) === String(selectedId) ? 'border-mint-400 bg-teal-50 shadow-sm' : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'}`}><div className="flex justify-between gap-2"><span className="text-sm font-bold text-ink-950">{assessment.title}</span><Pill tone={assessment.status === 'published' ? 'mint' : 'slate'}>{assessment.status}</Pill></div><p className="mt-2 text-[11px] text-slate-500">{TYPE_LABELS[assessment.type] || assessment.type} · {assessment.form_count} form(s)</p>{activeRole === 'academic_administrator' && assessment.creator?.name && <p className="mt-1 text-[10px] font-semibold text-slate-400">Created by: {assessment.creator.name}</p>}</button>)}</div></Panel>
-      <Panel><SectionHeader title={selected?.title || 'Blueprint'} subtitle={`Rows: ${rowItems} items · Type allocation: ${typeItems} items`} action={canUpdate ? <button title={['draft', 'rejected'].includes(selected?.status) ? 'Edit assessment settings' : 'Assessment is locked while under review or after approval'} onClick={() => setEditor(selected)} disabled={!selected || !['draft', 'rejected'].includes(selected?.status)} className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 transition hover:border-mint-400 disabled:cursor-not-allowed disabled:opacity-40"><Edit3 size={15} /></button> : null} /><div className="space-y-5 p-5 sm:p-6">
-        {selected?.status === 'in_review' && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">This assessment is awaiting Academic approval.</p>}
+      <Panel><SectionHeader title={selected?.title || 'Blueprint'} subtitle={`Rows: ${rowItems} items · Type allocation: ${typeItems} items`} action={canUpdate ? <button title={editableStatuses.includes(selected?.status) ? 'Edit assessment settings' : 'Assessment is locked after approval or publication'} onClick={() => setEditor(selected)} disabled={!selected || !editableStatuses.includes(selected?.status)} className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 transition hover:border-mint-400 disabled:cursor-not-allowed disabled:opacity-40"><Edit3 size={15} /></button> : null} /><div className="space-y-5 p-5 sm:p-6">
+        {selected?.status === 'in_review' && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">{activeRole === 'academic_administrator' ? 'Under your review — adjust the blueprint or settings if needed, then Approve or Reject.' : 'This assessment is awaiting Academic approval.'}</p>}
         {selected?.status === 'rejected' && <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">Rejected: {selected.rejection_reason || 'No reason provided.'} Update it, then submit it again.</p>}
         <div className="grid gap-2 sm:grid-cols-3"><div className={`rounded-xl border p-3 text-xs font-bold ${weights === 100 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>Topic weights: {weights}% / 100%</div><div className={`rounded-xl border p-3 text-xs font-bold ${rowItems === typeItems && rowItems > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>Item allocation: {rowItems} / {typeItems}</div><div className={`rounded-xl border p-3 text-xs font-bold ${Number(blueprint.total_marks) > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>Total marks: {blueprint.total_marks || 0}</div></div>
         {!blueprintValid && <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800"><CircleAlert size={16} className="mt-0.5 shrink-0" />Complete the blueprint: topic weights must total 100%, difficulty counts must match question-type counts, and total marks must be greater than zero.</div>}
@@ -439,7 +459,7 @@ export default function AssessmentBuilder() {
           <div className="space-y-2">
             <label className={labelClass}>Add modules</label>
             <select
-              disabled={selected?.status !== 'draft'}
+              disabled={blueprintLocked}
               value=""
               onChange={handleAddModule}
               className={`${inputClass} disabled:bg-slate-100`}
@@ -466,7 +486,7 @@ export default function AssessmentBuilder() {
                     <span>{module.name}</span>
                     <button
                       type="button"
-                      disabled={selected?.status !== 'draft'}
+                      disabled={blueprintLocked}
                       onClick={() => handleRemoveModule(module.id)}
                       className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-ink-900/10 text-[10px] font-bold text-ink-900 transition hover:bg-red-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                       title="Deselect module"
@@ -483,7 +503,7 @@ export default function AssessmentBuilder() {
           <div className="space-y-2">
             <label className={labelClass}>Total marks</label>
             <input
-              disabled={selected?.status !== 'draft'}
+              disabled={blueprintLocked}
               type="number"
               min="0.01"
               step="0.01"
@@ -525,7 +545,7 @@ export default function AssessmentBuilder() {
                         {topic?.name || `Module #${row.topic_id}`}
                       </p>
                       <select
-                        disabled={selected?.status !== 'draft'}
+                        disabled={blueprintLocked}
                         value=""
                         onChange={(event) => {
                           handleAddSessionToRow(index, event.target.value)
@@ -562,7 +582,7 @@ export default function AssessmentBuilder() {
                                 <span>{displayName}</span>
                                 <button
                                   type="button"
-                                  disabled={selected?.status !== 'draft'}
+                                  disabled={blueprintLocked}
                                   onClick={() => handleRemoveSessionFromRow(index, sessionId)}
                                   className="flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full bg-ink-900/10 text-[9px] font-bold text-ink-900 transition hover:bg-red-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                                   title="Deselect session"
@@ -580,7 +600,7 @@ export default function AssessmentBuilder() {
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Weight (%)
                       <input
-                        disabled={selected?.status !== 'draft'}
+                        disabled={blueprintLocked}
                         type="number"
                         min="0"
                         value={row.weight_percentage}
@@ -593,7 +613,7 @@ export default function AssessmentBuilder() {
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Easy
                       <input
-                        disabled={selected?.status !== 'draft'}
+                        disabled={blueprintLocked}
                         type="number"
                         min="0"
                         value={row.easy_count}
@@ -606,7 +626,7 @@ export default function AssessmentBuilder() {
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Normal
                       <input
-                        disabled={selected?.status !== 'draft'}
+                        disabled={blueprintLocked}
                         type="number"
                         min="0"
                         value={row.medium_count}
@@ -619,7 +639,7 @@ export default function AssessmentBuilder() {
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Hard
                       <input
-                        disabled={selected?.status !== 'draft'}
+                        disabled={blueprintLocked}
                         type="number"
                         min="0"
                         value={row.hard_count}
@@ -632,7 +652,7 @@ export default function AssessmentBuilder() {
                     <button
                       type="button"
                       title="Remove module row"
-                      disabled={selected?.status !== 'draft'}
+                      disabled={blueprintLocked}
                       onClick={() => handleRemoveModule(row.topic_id)}
                       className="mt-5 grid h-8 w-8 place-items-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
                     >
@@ -644,8 +664,8 @@ export default function AssessmentBuilder() {
             </div>
           )}
         </div>
-        <div><p className="mb-2 text-xs font-bold text-slate-700">Item counts per question type</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{blueprint.type_counts.map((row, index) => <label key={row.question_type} className="rounded-xl border border-slate-200 p-3 text-[11px] font-bold text-slate-600">{QUESTION_LABELS[row.question_type] || row.question_type}<input disabled={selected?.status !== 'draft'} type="number" min="0" value={row.item_count} onChange={(event) => changeType(index, event.target.value)} className="mt-2 w-full rounded-lg border border-slate-200 px-2 py-2 text-sm disabled:bg-slate-100" /></label>)}</div></div>
-        <div className="flex flex-wrap justify-end gap-2">{canUpdate && <button title={!blueprintValid ? 'Complete the blueprint validation first' : 'Save blueprint'} onClick={save} disabled={busy || !['draft', 'rejected'].includes(selected?.status) || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold transition hover:border-mint-400 disabled:cursor-not-allowed disabled:opacity-40"><Save size={14} /> Save blueprint</button>}{activeRole === 'instructor' && ['draft', 'rejected'].includes(selected?.status) && <button onClick={submitReview} disabled={busy || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-40"><Send size={14} /> Submit for review</button>}{activeRole === 'academic_administrator' && selected?.status === 'in_review' && <><button onClick={() => decideReview('reject')} disabled={busy} className="rounded-xl border border-rose-200 px-4 py-2.5 text-xs font-bold text-rose-700">Reject</button><button onClick={() => decideReview('approve')} disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white"><ClipboardCheck size={14} /> Approve</button></>}{canPublish && selected?.is_graded && <button title={selected?.status !== 'approved' ? 'Academic approval is required before publishing' : !blueprintValid ? 'Complete the blueprint first' : 'Publish assessment'} onClick={publish} disabled={busy || selected?.status !== 'approved' || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40"><Send size={14} /> Publish</button>}{canRelease && <button title={selected?.status !== 'published' ? 'Publish the assessment before releasing results' : 'Release results'} onClick={release} disabled={busy || !selected || selected?.status !== 'published'} className="inline-flex items-center gap-2 rounded-xl border border-teal-200 px-4 py-2.5 text-xs font-bold text-teal-800 disabled:cursor-not-allowed disabled:opacity-40"><ClipboardCheck size={14} /> Release results</button>}</div>
+        <div><p className="mb-2 text-xs font-bold text-slate-700">Item counts per question type</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{blueprint.type_counts.map((row, index) => <label key={row.question_type} className="rounded-xl border border-slate-200 p-3 text-[11px] font-bold text-slate-600">{QUESTION_LABELS[row.question_type] || row.question_type}<input disabled={blueprintLocked} type="number" min="0" value={row.item_count} onChange={(event) => changeType(index, event.target.value)} className="mt-2 w-full rounded-lg border border-slate-200 px-2 py-2 text-sm disabled:bg-slate-100" /></label>)}</div></div>
+        <div className="flex flex-wrap justify-end gap-2">{canUpdate && <button title={!blueprintValid ? 'Complete the blueprint validation first' : 'Save blueprint'} onClick={save} disabled={busy || !editableStatuses.includes(selected?.status) || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold transition hover:border-mint-400 disabled:cursor-not-allowed disabled:opacity-40"><Save size={14} /> Save blueprint</button>}{activeRole === 'instructor' && ['draft', 'rejected'].includes(selected?.status) && <button onClick={submitReview} disabled={busy || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-40"><Send size={14} /> Submit for review</button>}{activeRole === 'academic_administrator' && selected?.status === 'in_review' && <><button onClick={() => decideReview('reject')} disabled={busy} className="rounded-xl border border-rose-200 px-4 py-2.5 text-xs font-bold text-rose-700">Reject</button><button onClick={() => decideReview('approve')} disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white"><ClipboardCheck size={14} /> Approve</button></>}{canPublish && selected?.is_graded && <button title={!['draft', 'rejected', 'approved'].includes(selected?.status) ? 'This assessment cannot be published in its current state' : !blueprintValid ? 'Complete the blueprint first' : 'Publish assessment'} onClick={publish} disabled={busy || !['draft', 'rejected', 'approved'].includes(selected?.status) || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40"><Send size={14} /> Publish</button>}{canRelease && <button title={selected?.status !== 'published' ? 'Publish the assessment before releasing results' : 'Release results'} onClick={release} disabled={busy || !selected || selected?.status !== 'published'} className="inline-flex items-center gap-2 rounded-xl border border-teal-200 px-4 py-2.5 text-xs font-bold text-teal-800 disabled:cursor-not-allowed disabled:opacity-40"><ClipboardCheck size={14} /> Release results</button>}</div>
       </div></Panel>
     </div>}
     {editor !== undefined && <AssessmentEditor assessment={editor} onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); load() }} />}

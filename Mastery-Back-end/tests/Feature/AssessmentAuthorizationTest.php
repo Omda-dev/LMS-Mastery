@@ -60,6 +60,96 @@ class AssessmentAuthorizationTest extends TestCase
             ->assertJsonPath('data.status', 'published');
     }
 
+    public function test_academic_created_assessment_starts_as_draft_and_publishes_directly(): void
+    {
+        $academic = User::factory()->create();
+        $academic->assignRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+        Sanctum::actingAs($academic, ['*']);
+
+        $assessmentId = $this->postJson('/api/assessments', $this->assessmentPayload())
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'draft')
+            ->json('data.id');
+
+        // No review round-trip — the academic publishes their own draft.
+        $this->postJson("/api/assessments/{$assessmentId}/publish")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'published');
+    }
+
+    public function test_instructor_only_sees_their_own_assessments(): void
+    {
+        $mine = User::factory()->create();
+        $mine->assignRole(RoleEnum::INSTRUCTOR->value);
+        $other = User::factory()->create();
+        $other->assignRole(RoleEnum::INSTRUCTOR->value);
+
+        Assessment::query()->create([...$this->assessmentPayload(), 'title' => 'Mine', 'created_by' => $mine->id, 'is_graded' => false, 'status' => 'draft']);
+        Assessment::query()->create([...$this->assessmentPayload(), 'title' => 'Theirs', 'created_by' => $other->id, 'is_graded' => false, 'status' => 'draft']);
+
+        Sanctum::actingAs($mine, ['*']);
+        $titles = collect($this->getJson('/api/assessments')->assertOk()->json('data.items'))->pluck('title');
+
+        $this->assertEqualsCanonicalizing(['Mine'], $titles->all());
+    }
+
+    public function test_graded_assessment_cannot_be_submitted_for_review_without_a_blueprint(): void
+    {
+        $instructor = User::factory()->create();
+        $instructor->assignRole(RoleEnum::INSTRUCTOR->value);
+        $assessment = Assessment::query()->create([
+            ...$this->assessmentPayload(),
+            'type' => 'course_exam',
+            'personalization_enabled' => false,
+            'created_by' => $instructor->id,
+            'is_graded' => true,
+            'status' => 'draft',
+        ]);
+
+        Sanctum::actingAs($instructor, ['*']);
+        $this->postJson("/api/assessments/{$assessment->id}/submit-review")
+            ->assertStatus(422);
+    }
+
+    public function test_academic_can_edit_an_assessment_while_it_is_in_review(): void
+    {
+        $instructor = User::factory()->create();
+        $instructor->assignRole(RoleEnum::INSTRUCTOR->value);
+        $assessment = Assessment::query()->create([
+            ...$this->assessmentPayload(),
+            'created_by' => $instructor->id,
+            'is_graded' => false,
+            'status' => 'in_review',
+        ]);
+
+        $academic = User::factory()->create();
+        $academic->assignRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+        Sanctum::actingAs($academic, ['*']);
+
+        $this->putJson("/api/assessments/{$assessment->id}", [
+            ...$this->assessmentPayload(),
+            'title' => 'Fixed by academic',
+        ])->assertOk()->assertJsonPath('data.title', 'Fixed by academic');
+    }
+
+    public function test_instructor_cannot_edit_an_assessment_while_it_is_in_review(): void
+    {
+        $instructor = User::factory()->create();
+        $instructor->assignRole(RoleEnum::INSTRUCTOR->value);
+        $assessment = Assessment::query()->create([
+            ...$this->assessmentPayload(),
+            'created_by' => $instructor->id,
+            'is_graded' => false,
+            'status' => 'in_review',
+        ]);
+
+        Sanctum::actingAs($instructor, ['*']);
+        $this->putJson("/api/assessments/{$assessment->id}", [
+            ...$this->assessmentPayload(),
+            'title' => 'Sneaky edit',
+        ])->assertStatus(422);
+    }
+
     public function test_system_administrator_cannot_manage_academic_assessments(): void
     {
         $system = User::factory()->create();
