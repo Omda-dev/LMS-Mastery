@@ -20,14 +20,10 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 
-def _get_llm(temperature: float = 0.0) -> ChatGroq:
-    settings = get_settings()
-    return ChatGroq(
-        api_key=settings.groq_api_key,
-        model=settings.groq_model,
-        temperature=temperature,
-        max_tokens=512,
-    )
+from app.utils.llm import get_resilient_llm
+
+def _get_llm(temperature: float = 0.0) -> Any:
+    return get_resilient_llm(temperature=temperature, max_tokens=512)
 
 
 async def rewrite_coreference(question: str, history: list[dict[str, Any]]) -> str:

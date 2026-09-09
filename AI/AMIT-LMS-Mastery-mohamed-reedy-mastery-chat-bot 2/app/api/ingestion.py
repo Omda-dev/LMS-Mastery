@@ -96,6 +96,7 @@ async def upload_and_ingest(
     if not files or not relative_paths:
         raise HTTPException(status_code=400, detail="No files or relative paths provided.")
 
+    # Create temporary workspace directory
     temp_dir = Path(tempfile.mkdtemp(prefix=f"mastery_upload_d{diploma_id}_"))
 
     try:
@@ -109,14 +110,26 @@ async def upload_and_ingest(
                 logger.info(f"Skipping unsupported upload file before writing: {clean_rel}")
                 continue
 
-            # If relative path has no subdirectories (flat file), place in Module / Session structure
+            # If relative path has no subdirectories (flat file uploaded by Laravel backend)
             parts = Path(clean_rel).parts
             if len(parts) == 1:
+                import re
                 mod_num = module_id if module_id is not None else 1
-                sess_num = session_id if session_id is not None else 1
                 mod_str = f"Module {mod_num}" + (f" - {module_name}" if module_name else "")
-                sess_str = f"Session {sess_num}" + (f" - {session_name}" if session_name else "")
-                target_rel = Path(mod_str) / sess_str / clean_rel
+
+                sess_num = None
+                if session_name:
+                    match = re.search(r'(?:session|sess|s)[\s_\-\.]*(\d+)', session_name, re.IGNORECASE)
+                    if match:
+                        sess_num = int(match.group(1))
+                if sess_num is None:
+                    sess_num = int(session_id) if (session_id and str(session_id).isdigit()) else 1
+
+                sess_label = session_name if session_name else f"Session {sess_num}"
+                if not sess_label.lower().startswith("session"):
+                    sess_label = f"Session {sess_num} - {sess_label}"
+
+                target_rel = Path(mod_str) / sess_label / clean_rel
             else:
                 target_rel = Path(clean_rel)
 

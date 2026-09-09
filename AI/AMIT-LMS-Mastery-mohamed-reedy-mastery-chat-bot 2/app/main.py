@@ -1,6 +1,18 @@
 """
 FastAPI application entry point.
 """
+import sys
+import asyncio
+
+if sys.platform == "win32":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    except Exception:
+        pass
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 import logging
@@ -19,10 +31,24 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     settings = get_settings()
     
-    # Init PostgreSQL connection pool directly
-    logger.info("Initializing database pool from DATABASE_URL...")
-    conninfo = convert_url_to_conninfo(settings.database_url)
+    # Init Local PostgreSQL DB Pool (pgAdmin / local PostgreSQL service)
+    db_url = settings.database_url or settings.supabase_db_url or "postgresql://postgres:1234@127.0.0.1:5432/mastery"
+    logger.info("Initializing local PostgreSQL connection pool...")
+    conninfo = convert_url_to_conninfo(db_url)
     await create_pool(conninfo)
+    logger.info("✅ Local PostgreSQL database connected successfully.")
+
+    # Auto-register PostgreSQL vector functions (match_documents)
+    try:
+        from pathlib import Path
+        sql_file = Path(__file__).resolve().parent.parent / "sql" / "functions.sql"
+        if sql_file.exists():
+            from app.database.connection import get_connection
+            async with get_connection() as conn:
+                await conn.execute(sql_file.read_text(encoding="utf-8"))
+            logger.info("✅ PostgreSQL vector functions (match_documents) registered/verified.")
+    except Exception as e:
+        logger.warning(f"Could not auto-register sql/functions.sql: {e}")
     
     # Warm up local AI models ONCE at startup (Embedding + Cross-Encoder Reranker)
     logger.info("⚡ Pre-loading local AI models into memory (Embedding + Reranker)...")
@@ -41,9 +67,8 @@ async def lifespan(app: FastAPI):
     yield
     
     # Shutdown DB pool
-    logger.info("Closing database pool...")
+    logger.info("Closing local database pool...")
     await close_pool()
-
 
 app = FastAPI(
     title="Mastery RAG Platform",

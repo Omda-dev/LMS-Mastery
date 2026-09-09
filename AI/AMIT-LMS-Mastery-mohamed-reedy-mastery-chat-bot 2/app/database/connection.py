@@ -7,9 +7,16 @@ The pool is created once at startup and shared across the entire application.
 
 import asyncio
 import logging
+import sys
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 from urllib.parse import urlparse, urlunparse
+
+if sys.platform == "win32":
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    except Exception:
+        pass
 
 import psycopg_pool
 from psycopg import AsyncConnection
@@ -38,7 +45,7 @@ def convert_url_to_conninfo(url: str) -> str:
         A libpq-compatible connection string with the driver suffix removed.
     """
     parsed = urlparse(url)
-    scheme = parsed.scheme
+    scheme = parsed.scheme.decode() if isinstance(parsed.scheme, bytes) else str(parsed.scheme)
     if "+" in scheme:
         # Keep only the base part before the '+', e.g. "postgresql"
         scheme = scheme.split("+")[0]

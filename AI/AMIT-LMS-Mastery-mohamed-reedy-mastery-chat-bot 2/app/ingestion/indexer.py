@@ -10,7 +10,7 @@ from app.ingestion.normalizer import normalize_file
 from app.ingestion.chunker import chunk_document
 from app.utils.hashing import hash_file
 from app.database.documents import (
-    insert_document, get_document_by_hash, get_existing_chunk_indices, delete_documents_by_file,
+    insert_document, get_document_by_hash, delete_documents_by_file,
     DocumentRecord, update_document_status, bulk_insert_documents
 )
 from app.rag.embeddings import get_embeddings, embed_texts
@@ -89,13 +89,6 @@ async def _process_file(
                 return
                 
         logger.info(f"Ingesting file: {file_record.relative_path}")
-        
-        # Upsert catalog records for module and session
-        try:
-            await upsert_module(str(diploma_id), file_record.module_id, file_record.module_name)
-            await upsert_session(str(diploma_id), file_record.module_id, file_record.session_id, file_record.session_name)
-        except Exception as e:
-            logger.warning(f"Failed to upsert catalog records for {file_record.relative_path}: {e}")
 
         # Parse
         parsed_doc = normalize_file(file_record)
@@ -103,6 +96,18 @@ async def _process_file(
             logger.warning(f"Failed to parse: {file_record.relative_path}")
             result.failed_files.append(file_record.relative_path)
             return
+
+        # Upsert catalog records for module and session
+        try:
+            await upsert_module(str(diploma_id), file_record.module_id, file_record.module_name)
+            await upsert_session(
+                str(diploma_id), 
+                file_record.module_id, 
+                file_record.session_id, 
+                file_record.session_name
+            )
+        except Exception as e:
+            logger.warning(f"Failed to upsert catalog records for {file_record.relative_path}: {e}")
             
         # Chunk
         chunks = chunk_document(parsed_doc, current_hash)
@@ -110,37 +115,24 @@ async def _process_file(
             logger.info(f"No content extracted from: {file_record.relative_path}")
             result.skipped_files.append(file_record.relative_path)
             return
-
-        if not force_reindex:
-            existing_indices = await get_existing_chunk_indices(current_hash, str(diploma_id))
-            chunks_to_insert = [c for c in chunks if c.chunk_index not in existing_indices]
-
-            if not chunks_to_insert:
-                logger.info(f"All {len(chunks)} chunks already indexed for: {file_record.relative_path}")
-                result.skipped_files.append(file_record.relative_path)
-                return
-        else:
-            # Clean up old chunks for this file only if force_reindex is explicitly true
-            deleted = await delete_documents_by_file(
-                file_record.path.name,
-                str(diploma_id),
-                module_id=file_record.module_id,
-                session_id=str(file_record.session_id) if file_record.session_id else None
-            )
-            if deleted > 0:
-                logger.info(f"Deleted {deleted} old chunks for {file_record.path.name} (force_reindex)")
-            chunks_to_insert = chunks
-
-        # Embed and Insert only new or reindexed chunks
-        inserted = await _embed_and_insert_chunks(
-            chunks_to_insert, str(diploma_id), embeddings_model, current_hash
+            
+        # Clean up old chunks for this file scoped by module and session
+        deleted = await delete_documents_by_file(
+            file_record.path.name,
+            str(diploma_id),
+            module_id=file_record.module_id,
+            session_id=str(file_record.session_id) if file_record.session_id else None
         )
-
-        if inserted == 0 and not force_reindex:
-            result.skipped_files.append(file_record.relative_path)
-        else:
-            result.indexed_chunks += inserted
-            logger.info(f"Successfully indexed {inserted} new chunk(s) for {file_record.relative_path}")
+        if deleted > 0:
+            logger.info(f"Deleted {deleted} old chunks for {file_record.path.name} (module={file_record.module_id}, session={file_record.session_id})")
+            
+        # Embed and Insert
+        inserted = await _embed_and_insert_chunks(
+            chunks, str(diploma_id), embeddings_model, current_hash
+        )
+        
+        result.indexed_chunks += inserted
+        logger.info(f"Successfully indexed {inserted} chunks for {file_record.relative_path}")
         
     except Exception as e:
         logger.error(f"Error processing {file_record.relative_path}: {e}")

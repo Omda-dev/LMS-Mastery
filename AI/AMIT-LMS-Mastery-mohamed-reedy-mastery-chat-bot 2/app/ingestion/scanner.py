@@ -224,6 +224,23 @@ def scan_course_folder(
                 if record is not None:
                     records.append(record)
 
+    # If there are direct files in course_root and no module subdirectories exist
+    root_files = [f for f in course_root.iterdir() if f.is_file() and not f.name.startswith('.')]
+    if root_files and not module_dirs:
+        logger.debug("No module subdirectories found. Processing %d direct root files under Module 1/Session 1.", len(root_files))
+        for file_path in sorted(root_files, key=lambda f: f.name):
+            record = _make_record(
+                file_path=file_path,
+                course_root=course_root,
+                module_id=1,
+                module_name="Module 1",
+                session_id="1_1",
+                session_name="Session 1",
+                session_num=1,
+            )
+            if record is not None:
+                records.append(record)
+
     logger.info(
         "scan_course_folder: discovered %d supported file(s) under '%s'.",
         len(records),

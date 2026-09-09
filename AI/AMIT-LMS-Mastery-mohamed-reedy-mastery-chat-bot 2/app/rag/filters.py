@@ -23,8 +23,9 @@ def build_filter_from_progress(
     release_date_filter: Optional[date] = None,
     match_count: int = 10,
 ) -> DocumentFilter:
+    from app.database.student_progress import normalize_diploma_id
     return DocumentFilter(
-        diploma_id=str(progress.diploma_id),
+        diploma_id=normalize_diploma_id(str(progress.diploma_id)),
         max_module_id=progress.current_module,
         max_session_id=progress.current_session,
         session_id=session_id,
