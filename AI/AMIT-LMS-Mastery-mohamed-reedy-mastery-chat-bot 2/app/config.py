@@ -78,16 +78,7 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     database_url: str = Field(
         default="postgresql://postgres:1234@127.0.0.1:5432/mastery",
-        validation_alias=AliasChoices("DATABASE_URL", "SUPABASE_DB_URL", "DB_URL"),
-    )
-    supabase_db_url: str = Field(
-        default="postgresql://postgres:1234@127.0.0.1:5432/mastery",
-        validation_alias=AliasChoices("DATABASE_URL", "SUPABASE_DB_URL", "DB_URL"),
-    )
-    supabase_url: Optional[str] = Field(default=None, alias="SUPABASE_URL")
-    supabase_anon_key: Optional[str] = Field(default=None, alias="SUPABASE_ANON_KEY")
-    supabase_service_role_key: Optional[str] = Field(
-        default=None, alias="SUPABASE_SERVICE_ROLE_KEY"
+        validation_alias=AliasChoices("DATABASE_URL", "DB_URL"),
     )
 
     # -------------------------------------------------------------------------

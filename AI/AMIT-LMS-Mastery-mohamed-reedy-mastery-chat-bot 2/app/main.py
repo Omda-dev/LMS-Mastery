@@ -31,8 +31,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     settings = get_settings()
     
-    # Init Local PostgreSQL DB Pool (pgAdmin / local PostgreSQL service)
-    db_url = settings.database_url or settings.supabase_db_url or "postgresql://postgres:1234@127.0.0.1:5432/mastery"
+    db_url = settings.database_url or "postgresql://postgres:1234@127.0.0.1:5432/mastery"
     logger.info("Initializing local PostgreSQL connection pool...")
     conninfo = convert_url_to_conninfo(db_url)
     await create_pool(conninfo)

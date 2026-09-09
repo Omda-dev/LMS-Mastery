@@ -35,10 +35,9 @@ async def retrieve_documents_with_embedding(
     """Execute the pgvector RPC using a pre-computed embedding."""
     import json
     from app.config import get_settings
-    from app.database.supabase_client import get_supabase_client, run_supabase_async
 
     settings = get_settings()
-    if settings.supabase_db_url:
+    if settings.database_url:
         from app.database.connection import get_connection
         embedding_str = "[" + ",".join(map(str, query_embedding)) + "]"
         records = []
@@ -46,29 +45,53 @@ async def retrieve_documents_with_embedding(
             async with get_connection() as conn:
                 rows = await conn.execute(
                     """
-                    SELECT * FROM match_documents(
-                        query_embedding       := %s::vector,
-                        p_diploma_id          := %s::text,
-                        p_max_module_id       := %s::int,
-                        p_match_count         := %s::int,
-                        p_session_id          := %s::text,
-                        p_release_date_filter := %s::date,
-                        p_max_session_id      := %s::int
-                    )
+                    SELECT
+                        d.id,
+                        d.diploma_id::text,
+                        COALESCE(NULLIF(regexp_replace(d.module_id::text, '[^0-9]', '', 'g'), '')::int, 1) AS module_id,
+                        d.session_id::text,
+                        d.source_file,
+                        d.file_type,
+                        d.content_type,
+                        d.content,
+                        d.metadata,
+                        1 - (d.embedding <=> %(vec)s::vector) AS similarity
+                    FROM documents d
+                    WHERE
+                        LOWER(d.diploma_id::text) = LOWER(%(diploma_id)s)
+                        AND (
+                            COALESCE(NULLIF(regexp_replace(d.module_id::text, '[^0-9]', '', 'g'), '')::int, 1) < %(max_module_id)s::int
+                            OR (
+                                COALESCE(NULLIF(regexp_replace(d.module_id::text, '[^0-9]', '', 'g'), '')::int, 1) = %(max_module_id)s::int
+                                AND (
+                                    %(max_session_id)s::int IS NULL 
+                                    OR COALESCE(NULLIF(regexp_replace(d.session_num::text, '[^0-9]', '', 'g'), '')::int, 1) <= %(max_session_id)s::int
+                                )
+                            )
+                        )
+                        AND d.status = 'indexed'
+                        AND (%(session_id)s::text IS NULL OR d.session_id::text = %(session_id)s)
+                        AND (
+                            %(release_date)s::date IS NULL
+                            OR d.release_date IS NULL
+                            OR d.release_date <= %(release_date)s::date
+                        )
+                    ORDER BY d.embedding <=> %(vec)s::vector
+                    LIMIT %(limit)s::int;
                     """,
-                    (
-                        embedding_str,
-                        str(doc_filter.diploma_id),
-                        doc_filter.max_module_id,
-                        doc_filter.match_count,
-                        doc_filter.session_id,
-                        doc_filter.release_date_filter,
-                        doc_filter.max_session_id,
-                    ),
+                    {
+                        "vec": embedding_str,
+                        "diploma_id": str(doc_filter.diploma_id),
+                        "max_module_id": doc_filter.max_module_id,
+                        "max_session_id": doc_filter.max_session_id,
+                        "session_id": doc_filter.session_id,
+                        "release_date": doc_filter.release_date_filter,
+                        "limit": doc_filter.match_count or 10,
+                    },
                 )
                 records = await rows.fetchall()
         except Exception as e:
-            logger.error(f"[Retrieval] Error executing match_documents: {e}")
+            logger.error(f"[Retrieval] Error executing vector search query: {e}")
             records = []
 
         documents: list[RetrievedDocument] = []

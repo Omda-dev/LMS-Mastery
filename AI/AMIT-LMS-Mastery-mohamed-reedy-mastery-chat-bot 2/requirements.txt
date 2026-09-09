@@ -15,4 +15,3 @@ nbformat
 pytest
 pytest-asyncio
 langchain-huggingface
-supabase

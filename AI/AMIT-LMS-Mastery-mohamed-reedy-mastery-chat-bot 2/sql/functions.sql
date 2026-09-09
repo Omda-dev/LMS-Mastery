@@ -59,9 +59,9 @@ BEGIN
     RETURN QUERY
     SELECT
         d.id,
-        d.diploma_id,
-        d.module_id,
-        d.session_id,
+        d.diploma_id::text,
+        COALESCE(NULLIF(regexp_replace(d.module_id::text, '[^0-9]', '', 'g'), '')::int, 1) AS module_id,
+        d.session_id::text,
         d.source_file,
         d.file_type,
         d.content_type,
@@ -72,15 +72,18 @@ BEGIN
     FROM documents d
     WHERE
         -- Scope guard 1: diploma boundary (case-insensitive)
-        LOWER(d.diploma_id) = LOWER(p_diploma_id)
+        LOWER(d.diploma_id::text) = LOWER(p_diploma_id)
         -- Scope guard 2: module & session progression boundary
         -- Allows ALL sessions of previous modules (module_id < p_max_module_id)
         -- AND up to p_max_session_id for the current module (module_id = p_max_module_id)
         AND (
-            d.module_id < p_max_module_id
+            COALESCE(NULLIF(regexp_replace(d.module_id::text, '[^0-9]', '', 'g'), '')::int, 1) < p_max_module_id
             OR (
-                d.module_id = p_max_module_id
-                AND (p_max_session_id IS NULL OR d.session_num <= p_max_session_id)
+                COALESCE(NULLIF(regexp_replace(d.module_id::text, '[^0-9]', '', 'g'), '')::int, 1) = p_max_module_id
+                AND (
+                    p_max_session_id IS NULL 
+                    OR COALESCE(NULLIF(regexp_replace(d.session_num::text, '[^0-9]', '', 'g'), '')::int, 1) <= p_max_session_id
+                )
             )
         )
         -- Scope guard 3: only fully indexed chunks

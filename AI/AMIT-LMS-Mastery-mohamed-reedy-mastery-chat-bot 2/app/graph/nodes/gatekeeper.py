@@ -40,12 +40,19 @@ async def load_student_progress_node(state: GraphState) -> dict:
     
     # Fast path: check if student_progress was already fully provisioned in state
     existing_progress = state.get('student_progress')
-    if existing_progress and existing_progress.get('diploma_id') and existing_progress.get('authorized_catalog') is not None:
-        return {
-            'student_progress': existing_progress,
-            'start_time': t0,
-            'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
-        }
+    if existing_progress:
+        if isinstance(existing_progress, dict) and existing_progress.get('diploma_id') and existing_progress.get('authorized_catalog') is not None:
+            return {
+                'student_progress': existing_progress,
+                'start_time': t0,
+                'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
+            }
+        elif hasattr(existing_progress, 'diploma_id') and getattr(existing_progress, 'authorized_catalog', None) is not None:
+            return {
+                'student_progress': existing_progress,
+                'start_time': t0,
+                'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
+            }
 
     from app.database.student_progress import normalize_diploma_id
     norm_diploma = normalize_diploma_id(diploma_id)

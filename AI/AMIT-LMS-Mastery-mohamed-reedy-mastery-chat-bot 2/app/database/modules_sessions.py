@@ -1,9 +1,8 @@
 """
-Async DB access for modules and sessions catalog tables (Supabase API & PostgreSQL).
+Async DB access for modules and sessions catalog tables (PostgreSQL).
 """
 import logging
 from app.config import get_settings
-from app.database.supabase_client import get_supabase_client, run_supabase_async
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +19,7 @@ async def upsert_module(
     diploma_id = normalize_diploma_id(diploma_id)
 
     settings = get_settings()
-    if settings.supabase_db_url:
+    if settings.database_url:
         from app.database.connection import get_connection
         sql = """
         INSERT INTO modules (diploma_id, module_id, module_name, updated_at)
@@ -50,7 +49,7 @@ async def upsert_session(
     from app.database.student_progress import normalize_diploma_id
     diploma_id = normalize_diploma_id(diploma_id)
     settings = get_settings()
-    if settings.supabase_db_url or settings.database_url:
+    if settings.database_url:
         from app.database.connection import get_connection
         sql = """
         INSERT INTO sessions_chatbot (diploma_id, module_id, session_id, session_name, updated_at)
@@ -83,7 +82,7 @@ async def get_diploma_syllabus_partitioned(
     settings = get_settings()
     all_modules = []
     
-    if settings.supabase_db_url:
+    if settings.database_url:
         from app.database.connection import get_connection
         sql = """
         SELECT m.module_id, m.module_name, s.session_id, s.session_name

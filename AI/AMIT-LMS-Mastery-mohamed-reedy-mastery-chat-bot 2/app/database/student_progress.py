@@ -13,7 +13,6 @@ from datetime import datetime
 from typing import Optional
 
 from app.config import get_settings
-from app.database.supabase_client import get_supabase_client, run_supabase_async
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +60,7 @@ async def get_student_progress(
     """
     settings = get_settings()
 
-    if settings.supabase_db_url:
+    if settings.database_url:
         from app.database.connection import get_connection
         # Query 1: Exact or resolved match by student + group
         sql_exact = """
@@ -172,7 +171,7 @@ async def get_all_student_courses(student_id: str) -> list[StudentProgress]:
     """Return all enrolment records for a student across every group."""
     settings = get_settings()
 
-    if settings.supabase_db_url:
+    if settings.database_url:
         from app.database.connection import get_connection
         sql = """
             SELECT

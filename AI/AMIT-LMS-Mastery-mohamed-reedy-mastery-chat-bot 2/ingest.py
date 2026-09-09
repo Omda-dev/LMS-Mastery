@@ -31,12 +31,9 @@ async def main():
         parser.error("Please specify either --path or --paths")
     
     settings = get_settings()
-    if settings.supabase_db_url:
-        conninfo = convert_url_to_conninfo(settings.supabase_db_url)
-        await create_pool(conninfo)
-    else:
-        from app.database.supabase_client import get_supabase_client
-        get_supabase_client(use_service_role=True)
+    db_url = settings.database_url or "postgresql://postgres:1234@127.0.0.1:5432/mastery"
+    conninfo = convert_url_to_conninfo(db_url)
+    await create_pool(conninfo)
     
     try:
         total_files = 0
@@ -73,8 +70,7 @@ async def main():
                 logger.warning(f" - {f}")
                 
     finally:
-        if settings.supabase_db_url:
-            await close_pool()
+        await close_pool()
 
 if __name__ == "__main__":
     asyncio.run(main())
