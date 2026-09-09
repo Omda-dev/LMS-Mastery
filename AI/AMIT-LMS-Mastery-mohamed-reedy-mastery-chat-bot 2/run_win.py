@@ -1,40 +1,39 @@
-"""مشغّل الخدمة على ويندوز.
+"""Windows service runner.
 
-بيعالج مشكلتين خاصتين بويندوز:
-
-1. psycopg في الوضع غير المتزامن مش بيشتغل مع ProactorEventLoop، و uvicorn
-   بيفرضه على ويندوز (uvicorn/loops/asyncio.py: asyncio_loop_factory)، فبنبني
-   السيرفر بنفسنا ونشغّله على SelectorEventLoop.
-
-2. الترميز الافتراضي للكونسول (cp1252) مش بيستحمل الرموز اللي في ردود الشات
-   زي "—"، فأي سطر لوج فيه رمز زي ده كان بيرمي UnicodeEncodeError ويرجّع
-   الطلب كله 400.
-
-    python run_win.py
+Fixes Windows-specific issues:
+1. psycopg async mode requires SelectorEventLoop.
+2. Forces UTF-8 console encoding to avoid UnicodeEncodeError.
 """
 
 import asyncio
 import sys
 
-# لازم يتظبط قبل ما أي لوج يتكتب.
+# Configure console encoding before logging starts.
 for stream in (sys.stdout, sys.stderr):
     if hasattr(stream, "reconfigure"):
         stream.reconfigure(encoding="utf-8", errors="replace")
 
-import uvicorn  # noqa: E402  (بعد ضبط الترميز عن قصد)
+import uvicorn  # noqa: E402
 
 HOST = "127.0.0.1"
 PORT = 8001
 
 
 def main() -> None:
-    config = uvicorn.Config("app.main:app", host=HOST, port=PORT, loop="asyncio")
-    server = uvicorn.Server(config)
-
     if sys.platform == "win32":
-        asyncio.run(server.serve(), loop_factory=asyncio.SelectorEventLoop)
-    else:
-        server.run()
+        asyncio.set_event_loop_policy(
+            asyncio.WindowsSelectorEventLoopPolicy()
+        )
+
+    config = uvicorn.Config(
+        "app.main:app",
+        host=HOST,
+        port=PORT,
+        loop="asyncio",
+    )
+
+    server = uvicorn.Server(config)
+    asyncio.run(server.serve())
 
 
 if __name__ == "__main__":
