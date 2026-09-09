@@ -1,12 +1,32 @@
-import { ChevronDown, Plus, Trash2 } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { createAcademicStructure, notifyAcademicStructureChanged } from '../../api/portal'
 import { Modal } from '../ui'
 
+// The label is what the academic sees; `value` is what we persist as the diploma
+// title. The backend derives the AI `diploma_id` from this title with two
+// different slug helpers (material ingestion: spaces → "_"; chat: Str::slug),
+// so the stored value must slugify identically in both. "Full Stack" (space)
+// becomes "full_stack" on both paths; "Full-Stack" (hyphen) would not.
+const DIPLOMA_OPTIONS = [
+  { label: 'AI', value: 'AI' },
+  { label: 'Full-Stack', value: 'Full Stack' },
+  { label: 'Testing', value: 'Testing' },
+]
+
+const COURSE_COUNT = 5
+const SESSIONS_PER_COURSE = 2
+
+const buildDefaultCourses = () => Array.from({ length: COURSE_COUNT }, (_, courseIndex) => ({
+  title: `Course ${courseIndex + 1}`,
+  sessions: Array.from({ length: SESSIONS_PER_COURSE }, (_, sessionIndex) => ({
+    title: `Session ${courseIndex * SESSIONS_PER_COURSE + sessionIndex + 1}`,
+  })),
+}))
+
 export const StructureForm = ({ open, onClose, onCreated }) => {
   const [diploma, setDiploma] = useState('')
-  const [sessions, setSessions] = useState([''])
-  const [showSessions, setShowSessions] = useState(false)
+  const [courses, setCourses] = useState([])
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -14,27 +34,83 @@ export const StructureForm = ({ open, onClose, onCreated }) => {
 
   const resetAndClose = () => {
     setDiploma('')
-    setSessions([''])
-    setShowSessions(false)
+    setCourses([])
     setError('')
     setSubmitting(false)
     onClose()
   }
 
+  const handleDiplomaChange = (event) => {
+    const value = event.target.value
+    setDiploma(value)
+    setCourses(value ? buildDefaultCourses() : [])
+    setError('')
+  }
+
+  const updateCourseTitle = (courseIndex, value) => {
+    setCourses((current) => current.map((course, index) => (
+      index === courseIndex ? { ...course, title: value } : course
+    )))
+  }
+
+  const updateSessionTitle = (courseIndex, sessionIndex, value) => {
+    setCourses((current) => current.map((course, index) => (
+      index === courseIndex
+        ? { ...course, sessions: course.sessions.map((session, sIndex) => sIndex === sessionIndex ? { title: value } : session) }
+        : course
+    )))
+  }
+
+  const addCourse = () => {
+    setCourses((current) => [...current, { title: `Course ${current.length + 1}`, sessions: [{ title: '' }] }])
+  }
+
+  const removeCourse = (courseIndex) => {
+    setCourses((current) => current.filter((_, index) => index !== courseIndex))
+  }
+
+  const addSession = (courseIndex) => {
+    setCourses((current) => current.map((course, index) => (
+      index === courseIndex ? { ...course, sessions: [...course.sessions, { title: '' }] } : course
+    )))
+  }
+
+  const removeSession = (courseIndex, sessionIndex) => {
+    setCourses((current) => current.map((course, index) => (
+      index === courseIndex
+        ? { ...course, sessions: course.sessions.filter((_, sIndex) => sIndex !== sessionIndex) }
+        : course
+    )))
+  }
+
   const submit = async (event) => {
     event.preventDefault()
     const name = diploma.trim()
-    const sessionNames = sessions.map((item) => item.trim()).filter(Boolean)
     if (!name) {
-      setError('Enter the diploma name.')
+      setError('Choose a diploma.')
       return
     }
-    if (name.length > 25 || sessionNames.some((sessionName) => sessionName.length > 25)) {
-      setError('Diploma and session names cannot exceed 25 characters.')
+
+    const coursePayload = courses
+      .map((course, courseIndex) => ({
+        title: course.title.trim(),
+        order: courseIndex + 1,
+        sessions: course.sessions
+          .map((session, sessionIndex) => ({ title: session.title.trim(), order: sessionIndex + 1 }))
+          .filter((session) => session.title),
+      }))
+      .filter((course) => course.title)
+
+    if (!coursePayload.length) {
+      setError('Add at least one course.')
       return
     }
-    if (showSessions && !sessionNames.length) {
-      setError('Add at least one session, or hide sessions and save the diploma only.')
+    if (coursePayload.some((course) => course.title.length > 25 || course.sessions.some((session) => session.title.length > 25))) {
+      setError('Course and session names cannot exceed 25 characters.')
+      return
+    }
+    if (coursePayload.some((course) => !course.sessions.length)) {
+      setError('Each course needs at least one session.')
       return
     }
 
@@ -44,7 +120,7 @@ export const StructureForm = ({ open, onClose, onCreated }) => {
       name,
       title: name,
       type: 'diploma',
-      sessions: sessionNames.map((title, index) => ({ title, order: index + 1 })),
+      courses: coursePayload,
     }
 
     try {
@@ -60,43 +136,73 @@ export const StructureForm = ({ open, onClose, onCreated }) => {
   }
 
   return (
-    <Modal title="Add diploma" onClose={resetAndClose}>
+    <Modal title="Add diploma & sessions" onClose={resetAndClose}>
       <form onSubmit={submit} className="space-y-4 bg-white">
         <label className="block text-xs font-bold text-slate-700">
           Diploma name
-          <input required maxLength={25} value={diploma} onChange={(event) => setDiploma(event.target.value)} placeholder="e.g. Data Analysis Diploma" className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400" />
-          <span className="mt-1 block text-[10px] font-medium text-slate-400">{diploma.length}/25 characters</span>
+          <select
+            required
+            value={diploma}
+            onChange={handleDiplomaChange}
+            className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400"
+          >
+            <option value="" disabled>Select a diploma</option>
+            {DIPLOMA_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
         </label>
-        <button type="button" onClick={() => setShowSessions((value) => !value)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700">
-          <ChevronDown size={14} className={showSessions ? 'rotate-180' : ''} />
-          {showSessions ? 'Hide sessions' : 'Show sessions'}
-        </button>
-        {showSessions && (
-          <div className="space-y-2">
-            <div className="mb-1 flex items-center justify-between">
-              <p className="text-xs font-bold text-slate-700">Sessions to teach</p>
-              <button type="button" onClick={() => setSessions((current) => [...current, ''])} className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700">
-                <Plus size={13} /> Add session
+
+        {!!courses.length && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-slate-700">Courses & sessions</p>
+              <button type="button" onClick={addCourse} className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700">
+                <Plus size={13} /> Add course
               </button>
             </div>
-            {sessions.map((session, index) => (
-              <div key={index} className="flex gap-2">
-                <input
-                  maxLength={25}
-                  value={session}
-                  onChange={(event) => setSessions((current) => current.map((item, itemIndex) => itemIndex === index ? event.target.value : item))}
-                  placeholder={`Session ${String(index + 1).padStart(2, '0')} title`}
-                  className="h-10 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400"
-                />
-                {sessions.length > 1 && (
-                  <button type="button" onClick={() => setSessions((current) => current.filter((_, itemIndex) => itemIndex !== index))} className="grid h-10 w-10 place-items-center rounded-xl border border-slate-200 bg-white text-slate-400 hover:text-slate-700" aria-label="Remove session">
-                    <Trash2 size={14} />
+            {courses.map((course, courseIndex) => (
+              <div key={courseIndex} className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <div className="flex gap-2">
+                  <input
+                    maxLength={25}
+                    value={course.title}
+                    onChange={(event) => updateCourseTitle(courseIndex, event.target.value)}
+                    placeholder={`Course ${courseIndex + 1} title`}
+                    className="h-10 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold outline-none focus:border-slate-400"
+                  />
+                  {courses.length > 1 && (
+                    <button type="button" onClick={() => removeCourse(courseIndex)} className="grid h-10 w-10 place-items-center rounded-xl border border-slate-200 bg-white text-slate-400 hover:text-slate-700" aria-label="Remove course">
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-2 pl-3">
+                  {course.sessions.map((session, sessionIndex) => (
+                    <div key={sessionIndex} className="flex gap-2">
+                      <input
+                        maxLength={25}
+                        value={session.title}
+                        onChange={(event) => updateSessionTitle(courseIndex, sessionIndex, event.target.value)}
+                        placeholder={`Session ${sessionIndex + 1} title`}
+                        className="h-10 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400"
+                      />
+                      {course.sessions.length > 1 && (
+                        <button type="button" onClick={() => removeSession(courseIndex, sessionIndex)} className="grid h-10 w-10 place-items-center rounded-xl border border-slate-200 bg-white text-slate-400 hover:text-slate-700" aria-label="Remove session">
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <button type="button" onClick={() => addSession(courseIndex)} className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700">
+                    <Plus size={13} /> Add session
                   </button>
-                )}
+                </div>
               </div>
             ))}
           </div>
         )}
+
         {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
         <div className="flex justify-end gap-2 pt-1">
           <button type="button" onClick={resetAndClose} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700">Cancel</button>

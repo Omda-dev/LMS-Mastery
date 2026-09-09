@@ -80,6 +80,50 @@ class AcademicStructureApiTest extends TestCase
         ]);
     }
 
+    public function test_academic_administrator_creates_a_diploma_with_courses_and_sessions(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+
+        $response = $this->actingAs($administrator, 'sanctum')->postJson('/api/academic/structure', [
+            'name' => 'Full Stack',
+            'courses' => [
+                ['title' => 'Course 1', 'sessions' => [['title' => 'Session 1'], ['title' => 'Session 2']]],
+                ['title' => 'Course 2', 'sessions' => [['title' => 'Session 3'], ['title' => 'Session 4']]],
+            ],
+        ])->assertCreated();
+
+        $response->assertJsonPath('data.name', 'Full Stack');
+        $response->assertJsonPath('data.sessions', 4);
+        $response->assertJsonCount(2, 'data.course_nodes');
+        $response->assertJsonCount(2, 'data.course_nodes.0.session_nodes');
+
+        $diploma = AcademicNode::where('level', 'diploma')->where('title', 'Full Stack')->firstOrFail();
+        $this->assertDatabaseHas('academic_nodes', ['parent_id' => $diploma->id, 'level' => 'course', 'title' => 'Course 1']);
+
+        $course = AcademicNode::where('level', 'course')->where('title', 'Course 1')->firstOrFail();
+        $this->assertDatabaseHas('academic_nodes', ['parent_id' => $course->id, 'level' => 'session', 'title' => 'Session 1']);
+    }
+
+    public function test_academic_administrator_can_add_sessions_to_a_course(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $diploma = AcademicNode::create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
+        $course = $diploma->children()->create(['level' => 'course', 'title' => 'Course 1', 'status' => 'active']);
+
+        $this->actingAs($administrator, 'sanctum')
+            ->patchJson("/api/academic/structure/{$course->id}", [
+                'title' => 'Course 1',
+                'sessions' => [['title' => 'Session 1']],
+            ])
+            ->assertOk();
+
+        $this->assertDatabaseHas('academic_nodes', [
+            'parent_id' => $course->id,
+            'level' => 'session',
+            'title' => 'Session 1',
+        ]);
+    }
+
     public function test_instructor_cannot_create_a_diploma(): void
     {
         $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);

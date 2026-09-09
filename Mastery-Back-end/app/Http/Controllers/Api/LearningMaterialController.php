@@ -648,7 +648,7 @@ class LearningMaterialController extends Controller
             if (! $sessionNodeId) {
                 $moduleIds = AcademicNode::query()
                     ->where('parent_id', $diplomaNodeId)
-                    ->where('level', 'module')
+                    ->whereIn('level', ['module', 'course'])
                     ->pluck('id');
 
                 if ($moduleIds->isNotEmpty()) {
@@ -724,8 +724,17 @@ class LearningMaterialController extends Controller
             $num = $matches[1];
             $expectedTitle = "Session {$num}";
 
-            $found = AcademicNode::query()
+            // Sessions may sit directly under the diploma, or nested under a
+            // course/module of that diploma.
+            $parentIds = AcademicNode::query()
                 ->where('parent_id', $diplomaNodeId)
+                ->whereIn('level', ['course', 'module'])
+                ->pluck('id')
+                ->push($diplomaNodeId)
+                ->all();
+
+            $found = AcademicNode::query()
+                ->whereIn('parent_id', $parentIds)
                 ->where('level', 'session')
                 ->where(function ($q) use ($expectedTitle, $num) {
                     $q->where('title', 'ILIKE', $expectedTitle)
@@ -737,12 +746,7 @@ class LearningMaterialController extends Controller
                 return $found;
             }
 
-            return AcademicNode::query()->create([
-                'parent_id' => $diplomaNodeId,
-                'level' => 'session',
-                'title' => $expectedTitle,
-                'status' => 'active',
-            ]);
+            return $defaultSession;
         }
 
         return $defaultSession;

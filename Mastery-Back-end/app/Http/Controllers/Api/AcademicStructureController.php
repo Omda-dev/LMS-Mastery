@@ -33,6 +33,10 @@ class AcademicStructureController extends Controller
             'name' => ['required', 'string', 'max:25'],
             'sessions' => ['sometimes', 'array'],
             'sessions.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+            'courses' => ['sometimes', 'array'],
+            'courses.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+            'courses.*.sessions' => ['sometimes', 'array'],
+            'courses.*.sessions.*.title' => ['required', 'string', 'max:25'],
         ]);
 
         $diploma = DB::transaction(function () use ($validated) {
@@ -50,6 +54,22 @@ class AcademicStructureController extends Controller
                 ]);
             }
 
+            foreach ($validated['courses'] ?? [] as $course) {
+                $courseNode = $diploma->children()->create([
+                    'level' => 'course',
+                    'title' => trim($course['title']),
+                    'status' => 'active',
+                ]);
+
+                foreach ($course['sessions'] ?? [] as $session) {
+                    $courseNode->children()->create([
+                        'level' => 'session',
+                        'title' => trim($session['title']),
+                        'status' => 'active',
+                    ]);
+                }
+            }
+
             return $diploma;
         });
 
@@ -63,7 +83,7 @@ class AcademicStructureController extends Controller
     public function update(Request $request, AcademicNode $node): JsonResponse
     {
         $this->authorizeAcademic($request);
-        abort_unless(in_array($node->level, ['diploma', 'session'], true), 404);
+        abort_unless(in_array($node->level, ['diploma', 'course', 'session'], true), 404);
 
         $validated = $request->validate([
             'title' => ['required_without_all:name,sessions', 'nullable', 'string', 'max:25'],
@@ -72,8 +92,8 @@ class AcademicStructureController extends Controller
             'sessions.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
         ]);
 
-        if (! empty($validated['sessions']) && $node->level !== 'diploma') {
-            return $this->error('Sessions can only be added to a diploma.', 422);
+        if (! empty($validated['sessions']) && ! in_array($node->level, ['diploma', 'course'], true)) {
+            return $this->error('Sessions can only be added to a diploma or course.', 422);
         }
 
         DB::transaction(function () use ($validated, $node): void {
@@ -113,7 +133,7 @@ class AcademicStructureController extends Controller
 
     public function destroy(Request $request, AcademicNode $node): JsonResponse
     {
-        abort_unless(in_array($node->level, ['diploma', 'session'], true), 404);
+        abort_unless(in_array($node->level, ['diploma', 'course', 'session'], true), 404);
 
         if ($request->user()->hasRole(RoleEnum::INSTRUCTOR->value)) {
             abort_unless($request->user()->can('structure.update'), 403);
@@ -144,14 +164,14 @@ class AcademicStructureController extends Controller
 
         return $this->success(
             $this->diplomaData($request, $diploma->fresh()->load('children.children')),
-            'Session deleted successfully',
+            ucfirst($node->level).' deleted successfully',
         );
     }
 
     public function reviewDeletion(Request $request, AcademicNode $node): JsonResponse
     {
         $this->authorizeDeletion($request);
-        abort_unless(in_array($node->level, ['diploma', 'session'], true), 404);
+        abort_unless(in_array($node->level, ['diploma', 'course', 'session'], true), 404);
         abort_unless($node->deletion_requested_at, 409, 'This academic node has no pending deletion request.');
         $validated = $request->validate(['decision' => ['required', Rule::in(['approve', 'reject'])]]);
         $diploma = $this->rootDiploma($node);
@@ -206,6 +226,27 @@ class AcademicStructureController extends Controller
                 'diploma_id' => $diploma->id,
                 'diploma_node_id' => $diploma->id,
             ]);
+        $courses = $diploma->children->where('level', 'course')
+            ->sortBy('created_at')
+            ->values()
+            ->map(fn (AcademicNode $course) => [
+                'id' => $course->id,
+                'title' => $course->title,
+                'name' => $course->title,
+                'status' => $course->status,
+                'deletion_status' => $course->deletion_requested_at ? 'requested' : 'none',
+                'permissions' => ['update' => $canManage, 'delete' => $canDelete || $canRequestDelete, 'review_deletion' => $canDelete],
+                'session_nodes' => $course->children->where('level', 'session')
+                    ->values()
+                    ->map(fn (AcademicNode $session) => [
+                        'id' => $session->id,
+                        'title' => $session->title,
+                        'name' => $session->title,
+                        'status' => $session->status,
+                        'deletion_status' => $session->deletion_requested_at ? 'requested' : 'none',
+                        'permissions' => ['update' => $canManage, 'delete' => $canDelete || $canRequestDelete, 'review_deletion' => $canDelete],
+                    ]),
+            ]);
 
         return [
             'id' => $diploma->id,
@@ -218,6 +259,7 @@ class AcademicStructureController extends Controller
             'sessions' => $sessions->count(),
             'session_list' => $sessions->pluck('title')->all(),
             'session_nodes' => $sessions,
+            'course_nodes' => $courses,
             'groups' => $groups,
             'permissions' => ['update' => $canManage, 'delete' => $canDelete || $canRequestDelete, 'review_deletion' => $canDelete],
         ];
