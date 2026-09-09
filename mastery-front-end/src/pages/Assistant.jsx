@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react'
+import { ChevronsDown, Plus } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { sendChatMessage } from '../api/chat'
 import { ChatComposer, ChatHeader, ChatMessage, ConversationSidebar, TypingIndicator } from '../components/assistant'
@@ -34,15 +34,39 @@ export default function Assistant() {
   const [input, setInput] = useState('')
   const [typing, setTyping] = useState(false)
   const [threadPendingDeletion, setThreadPendingDeletion] = useState(null)
-  const bottomRef = useRef(null)
+  const [showScrollDown, setShowScrollDown] = useState(false)
+  const scrollRef = useRef(null)
+  const stickToBottomRef = useRef(true)
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? threads[0]
+
+  const scrollToBottom = (behavior = 'smooth') => {
+    const el = scrollRef.current
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior })
+  }
+
+  const handleScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+    stickToBottomRef.current = nearBottom
+    setShowScrollDown(!nearBottom)
+  }
 
   useEffect(() => {
     saveChatState(userKey, threads, activeThreadId)
   }, [activeThreadId, threads, userKey])
 
+  // Switching conversations jumps straight to the latest message.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    stickToBottomRef.current = true
+    setShowScrollDown(false)
+    const frame = requestAnimationFrame(() => scrollToBottom('auto'))
+    return () => cancelAnimationFrame(frame)
+  }, [activeThreadId])
+
+  // New messages / typing only pull the view down when already at the bottom.
+  useEffect(() => {
+    if (stickToBottomRef.current) scrollToBottom('smooth')
   }, [activeThread?.messages, typing])
 
   const startConversation = () => {
@@ -104,6 +128,7 @@ export default function Assistant() {
   const sendMessage = async (value = input) => {
     const text = value.trim()
     if (!text || typing || !activeThread) return
+    stickToBottomRef.current = true
 
     const threadId = activeThread.id
     const userMessage = { id: createId(), role: 'user', text }
@@ -140,24 +165,30 @@ export default function Assistant() {
   const canStartChat = threads.every(threadHasMessages)
 
   return (
-    <div className="animate-in flex min-h-[calc(100vh-136px)] flex-col">
+    <div className="animate-in flex h-[calc(100vh-136px)] flex-col overflow-hidden">
       <PageIntro eyebrow="Grounded learning support" title="Diploma Assistant" description={profile.diploma || profile.group ? `Answers stay inside ${[profile.diploma, profile.group].filter(Boolean).join(' · ')}.` : 'Ask questions about released learning materials for your assigned diploma and group.'} action={<button type="button" disabled={!canStartChat} onClick={startConversation} title={canStartChat ? 'Start a new chat' : 'Send a message in the empty chat first'} className="flex items-center gap-2 rounded-xl bg-mint-500 px-4 py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"><Plus size={15} />New chat</button>} />
-      <Panel className="grid min-h-[620px] flex-1 overflow-hidden lg:grid-cols-[250px_minmax(0,1fr)]">
+      <Panel className="grid min-h-0 flex-1 overflow-hidden lg:grid-cols-[250px_minmax(0,1fr)]">
         <ConversationSidebar canCreate={canStartChat} threads={threads} activeThreadId={activeThreadId} onCreate={startConversation} onSelect={selectThread} onDelete={requestDeleteThread} onReorder={reorderThreads} />
-        <section className="flex min-w-0 flex-col">
+        <section className="flex min-h-0 min-w-0 flex-col">
           <ChatHeader title={activeThread?.title} diploma={profile.diploma} group={profile.group} onDelete={activeThread ? () => requestDeleteThread(activeThread.id) : undefined} />
-          <div className="flex-1 overflow-y-auto bg-slate-50/45 px-4 py-6 sm:px-7">
-            <div className="mx-auto max-w-3xl space-y-6">
-              {activeThread?.messages.map((message) => <ChatMessage key={message.id} message={message} />)}
-              {typing && <TypingIndicator />}
-              {activeThread?.messages.length === 1 && suggestions.length > 0 && (
-                <div className="pt-2">
-                  <p className="mb-3 text-center text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">Try asking</p>
-                  <div className="grid gap-2 sm:grid-cols-2">{suggestions.map((text) => <button key={text} onClick={() => sendMessage(text)} className="rounded-xl border border-slate-200 bg-white p-3 text-left text-xs font-semibold text-slate-600 transition hover:border-mint-400 hover:text-mint-500">{text}</button>)}</div>
-                </div>
-              )}
-              <div ref={bottomRef} />
+          <div className="relative min-h-0 flex-1">
+            <div ref={scrollRef} onScroll={handleScroll} className="h-full overflow-y-auto bg-slate-50/45 px-4 py-6 sm:px-7">
+              <div className="mx-auto max-w-3xl space-y-6">
+                {activeThread?.messages.map((message) => <ChatMessage key={message.id} message={message} />)}
+                {typing && <TypingIndicator />}
+                {activeThread?.messages.length === 1 && suggestions.length > 0 && (
+                  <div className="pt-2">
+                    <p className="mb-3 text-center text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">Try asking</p>
+                    <div className="grid gap-2 sm:grid-cols-2">{suggestions.map((text) => <button key={text} onClick={() => sendMessage(text)} className="rounded-xl border border-slate-200 bg-white p-3 text-left text-xs font-semibold text-slate-600 transition hover:border-mint-400 hover:text-mint-500">{text}</button>)}</div>
+                  </div>
+                )}
+              </div>
             </div>
+            {showScrollDown && (
+              <button type="button" onClick={() => scrollToBottom('smooth')} aria-label="Jump to latest message" title="Jump to latest message" className="absolute bottom-4 right-4 z-10 grid h-10 w-10 place-items-center rounded-full border border-slate-200 bg-white text-mint-500 shadow-lg transition hover:bg-mint-500 hover:text-white">
+                <ChevronsDown size={18} />
+              </button>
+            )}
           </div>
           <ChatComposer value={input} disabled={typing} onChange={setInput} onSend={() => sendMessage()} />
         </section>

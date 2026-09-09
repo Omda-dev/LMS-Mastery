@@ -12,12 +12,12 @@ export function ConversationSidebar({ threads, activeThreadId, canCreate = true,
   }
 
   return (
-    <aside className="border-b border-slate-200 bg-slate-50/70 p-3 lg:border-b-0 lg:border-r">
-      <div className="mb-3 flex items-center justify-between px-2">
+    <aside className="flex min-h-0 flex-col overflow-hidden border-b border-slate-200 bg-slate-50/70 p-3 lg:border-b-0 lg:border-r">
+      <div className="mb-3 flex shrink-0 items-center justify-between px-2">
         <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400">Conversations</p>
         <button type="button" disabled={!canCreate} onClick={onCreate} aria-label="New chat" title={canCreate ? 'New chat' : 'Send a message in the empty chat first'} className="grid h-8 w-8 place-items-center rounded-lg text-mint-500 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"><Plus size={17} /></button>
       </div>
-      <div className="flex gap-2 overflow-x-auto pb-1 lg:block lg:space-y-1 lg:overflow-visible">
+      <div className="flex gap-2 overflow-x-auto pb-1 lg:block lg:flex-1 lg:space-y-1 lg:overflow-y-auto">
         {threads.map((thread) => {
           const active = thread.id === activeThreadId
           return (
