@@ -22,6 +22,7 @@ const titles = {
   'rename-group': 'Edit group name',
   'add-sessions': 'Add sessions',
   'add-groups': 'Add groups',
+  'add-courses': 'Add courses',
 }
 
 export function EditAcademicNodeForm({
@@ -31,6 +32,7 @@ export function EditAcademicNodeForm({
   existingNames = [],
   existingSessionNames = [],
   existingGroupNames = [],
+  existingCourseNames = [],
   onClose,
   onUpdated,
 }) {
@@ -40,10 +42,11 @@ export function EditAcademicNodeForm({
   const [submitting, setSubmitting] = useState(false)
   const addingSessions = intent === 'add-sessions'
   const addingGroups = intent === 'add-groups'
-  const adding = addingSessions || addingGroups
+  const addingCourses = intent === 'add-courses'
+  const adding = addingSessions || addingGroups || addingCourses
   const currentName = String(node.title || node.name || '').trim().toLowerCase()
-  const fieldLabel = addingSessions ? 'session' : addingGroups ? 'group' : level
-  const takenNames = addingSessions ? existingSessionNames : addingGroups ? existingGroupNames : existingNames
+  const fieldLabel = addingSessions ? 'session' : addingGroups ? 'group' : addingCourses ? 'course' : level
+  const takenNames = addingSessions ? existingSessionNames : addingGroups ? existingGroupNames : addingCourses ? existingCourseNames : existingNames
 
   const submit = async (event) => {
     event.preventDefault()
@@ -103,6 +106,13 @@ export function EditAcademicNodeForm({
           ? created
           : (Array.isArray(created?.items) ? created.items : created ? [created] : [])
         onUpdated({ groups: createdGroups })
+      } else if (addingCourses) {
+        const saved = unwrapData(await updateAcademicNode(node.id, {
+          title: node.title || node.name,
+          name: node.title || node.name,
+          courses: names.map((courseTitle, index) => ({ title: courseTitle, order: index + 1 })),
+        }))
+        onUpdated(saved)
       } else if (level === 'group') {
         onUpdated(unwrapData(await updateAcademicGroup(node.id, value)))
       } else {
@@ -144,7 +154,7 @@ export function EditAcademicNodeForm({
                 )}
               </div>
             ))}
-            <p className="text-[10px] font-medium text-slate-400">These names are saved only under {addingSessions ? 'sessions' : 'groups'} for this diploma.</p>
+            <p className="text-[10px] font-medium text-slate-400">These names are saved only under {addingSessions ? 'sessions' : addingCourses ? 'courses' : 'groups'} for this diploma.</p>
           </div>
         ) : (
           <label className="block text-xs font-bold capitalize text-slate-700">

@@ -112,6 +112,7 @@ export const updateAcademicNode = (id, titleOrBody) => {
         title: titleOrBody.title ?? titleOrBody.name,
         name: titleOrBody.name ?? titleOrBody.title,
         ...(Array.isArray(titleOrBody.sessions) ? { sessions: titleOrBody.sessions } : {}),
+        ...(Array.isArray(titleOrBody.courses) ? { courses: titleOrBody.courses } : {}),
       }
   return apiRequest(`${portalPaths.structureCreate}/${id}`, { method: 'PATCH', body })
 }

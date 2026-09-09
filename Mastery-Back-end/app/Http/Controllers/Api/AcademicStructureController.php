@@ -86,14 +86,22 @@ class AcademicStructureController extends Controller
         abort_unless(in_array($node->level, ['diploma', 'course', 'session'], true), 404);
 
         $validated = $request->validate([
-            'title' => ['required_without_all:name,sessions', 'nullable', 'string', 'max:25'],
-            'name' => ['required_without_all:title,sessions', 'nullable', 'string', 'max:25'],
+            'title' => ['required_without_all:name,sessions,courses', 'nullable', 'string', 'max:25'],
+            'name' => ['required_without_all:title,sessions,courses', 'nullable', 'string', 'max:25'],
             'sessions' => ['sometimes', 'array', 'min:1'],
             'sessions.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+            'courses' => ['sometimes', 'array', 'min:1'],
+            'courses.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+            'courses.*.sessions' => ['sometimes', 'array'],
+            'courses.*.sessions.*.title' => ['required', 'string', 'max:25'],
         ]);
 
         if (! empty($validated['sessions']) && ! in_array($node->level, ['diploma', 'course'], true)) {
             return $this->error('Sessions can only be added to a diploma or course.', 422);
+        }
+
+        if (! empty($validated['courses']) && $node->level !== 'diploma') {
+            return $this->error('Courses can only be added to a diploma.', 422);
         }
 
         DB::transaction(function () use ($validated, $node): void {
@@ -120,6 +128,34 @@ class AcademicStructureController extends Controller
                     'status' => 'active',
                 ]);
                 $existing[] = mb_strtolower($sessionTitle);
+            }
+
+            $existingCourses = $node->children()
+                ->where('level', 'course')
+                ->pluck('title')
+                ->map(fn ($courseTitle) => mb_strtolower((string) $courseTitle))
+                ->all();
+
+            foreach ($validated['courses'] ?? [] as $course) {
+                $courseTitle = trim($course['title']);
+                if (in_array(mb_strtolower($courseTitle), $existingCourses, true)) {
+                    abort(422, "A course named “{$courseTitle}” already exists for this diploma.");
+                }
+
+                $courseNode = $node->children()->create([
+                    'level' => 'course',
+                    'title' => $courseTitle,
+                    'status' => 'active',
+                ]);
+                $existingCourses[] = mb_strtolower($courseTitle);
+
+                foreach ($course['sessions'] ?? [] as $session) {
+                    $courseNode->children()->create([
+                        'level' => 'session',
+                        'title' => trim($session['title']),
+                        'status' => 'active',
+                    ]);
+                }
             }
         });
 

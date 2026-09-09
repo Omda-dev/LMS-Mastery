@@ -42,6 +42,19 @@ export function DiplomaSessions({ item, canManage = false, onChanged, onDeleted 
       })
       return
     }
+    if (editing?.intent === 'add-courses') {
+      onChanged?.({
+        ...item,
+        ...result,
+        name: item.name,
+        title: item.title,
+        groups,
+        course_nodes: result.course_nodes || item.course_nodes,
+        session_nodes: result.session_nodes || item.session_nodes,
+        session_list: result.session_list || item.session_list,
+      })
+      return
+    }
     if (editing?.level === 'group') {
       onChanged?.({
         ...item,
@@ -136,7 +149,6 @@ export function DiplomaSessions({ item, canManage = false, onChanged, onDeleted 
           </p>
         </div>
         <div className="flex flex-wrap justify-end gap-2">
-          {canEdit && <button type="button" onClick={() => setEditing({ node: item, level: 'diploma', intent: 'rename-diploma' })} className={actionBtn}><Pencil size={13} /> Edit</button>}
           {canReviewDeletion ? (
             <>
               <button type="button" disabled={busyId === item.id} onClick={() => review(item, 'diploma', 'approve')} className="inline-flex shrink-0 items-center rounded-xl bg-rose-700 px-3 py-2 text-[11px] font-bold text-white">Approve delete</button>
@@ -160,6 +172,13 @@ export function DiplomaSessions({ item, canManage = false, onChanged, onDeleted 
       {error && <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
       {open && courseNodes.length > 0 && (
         <div className="mt-3 space-y-3 border-t border-slate-200 pt-3">
+          {canEdit && (
+            <div className="flex justify-end">
+              <button type="button" onClick={() => { setOpen(true); setEditing({ node: item, level: 'diploma', intent: 'add-courses' }) }} className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700">
+                <Plus size={12} /> Add course
+              </button>
+            </div>
+          )}
           {(() => {
             let sessionCounter = 0
             return courseNodes.map((course, courseIndex) => {
@@ -233,6 +252,7 @@ export function DiplomaSessions({ item, canManage = false, onChanged, onDeleted 
           existingNames={editing.level === 'group' ? groups.map((group) => group.name || group.title || '').filter(Boolean) : []}
           existingSessionNames={sessionNodes.map((session) => session.title || session.name || '').filter(Boolean)}
           existingGroupNames={groups.map((group) => group.name || group.title || '').filter(Boolean)}
+          existingCourseNames={courseNodes.map((course) => course.title || course.name || '').filter(Boolean)}
           onClose={() => setEditing(null)}
           onUpdated={handleUpdated}
         />
