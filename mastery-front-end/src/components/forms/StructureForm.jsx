@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { createAcademicStructure, notifyAcademicStructureChanged } from '../../api/portal'
+import { firstInvalidTitle, TITLE_RULE_MESSAGE } from '../../utils/academicOptions'
 import { Modal } from '../ui'
 
 // The label is what the academic sees; `value` is what we persist as the diploma
@@ -107,6 +108,13 @@ export const StructureForm = ({ open, onClose, onCreated }) => {
     }
     if (coursePayload.some((course) => course.title.length > 25 || course.sessions.some((session) => session.title.length > 25))) {
       setError('Course and session names cannot exceed 25 characters.')
+      return
+    }
+    const invalidTitle = firstInvalidTitle(
+      coursePayload.flatMap((course) => [course.title, ...course.sessions.map((session) => session.title)]),
+    )
+    if (invalidTitle) {
+      setError(`“${invalidTitle}” — ${TITLE_RULE_MESSAGE}`)
       return
     }
     if (coursePayload.some((course) => !course.sessions.length)) {

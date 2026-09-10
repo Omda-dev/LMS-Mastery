@@ -12,6 +12,26 @@ use Illuminate\Validation\Rule;
 
 class AcademicStructureController extends Controller
 {
+    /**
+     * أسامي الدبلومات والكورسات والسيشنز بتتحول لـ slug وبتتبعت للـ AI service،
+     * فلازم تفضل لاتينية. مسموح بحروف وأرقام ومسافات و - و _ بس، ولازم يكون فيها
+     * حرف واحد على الأقل عشان اسم زي "123" ما يعديش.
+     */
+    private const TITLE_PATTERN = '/^(?=.*[A-Za-z])[A-Za-z0-9 _-]+$/';
+
+    private const TITLE_MESSAGE = 'Use English letters and numbers only (spaces, - and _ allowed), and include at least one letter.';
+
+    /**
+     * @return array<int, string>
+     */
+    private static function titleRules(string ...$extra): array
+    {
+        return array_merge(
+            ['string', 'max:25', 'regex:'.self::TITLE_PATTERN],
+            $extra,
+        );
+    }
+
     public function index(Request $request): JsonResponse
     {
         $this->authorizeViewer($request);
@@ -32,11 +52,15 @@ class AcademicStructureController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:25'],
             'sessions' => ['sometimes', 'array'],
-            'sessions.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+            'sessions.*.title' => self::titleRules('required', 'distinct:ignore_case'),
             'courses' => ['sometimes', 'array'],
-            'courses.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+            'courses.*.title' => self::titleRules('required', 'distinct:ignore_case'),
             'courses.*.sessions' => ['sometimes', 'array'],
-            'courses.*.sessions.*.title' => ['required', 'string', 'max:25'],
+            'courses.*.sessions.*.title' => self::titleRules('required'),
+        ], [
+            'sessions.*.title.regex' => self::TITLE_MESSAGE,
+            'courses.*.title.regex' => self::TITLE_MESSAGE,
+            'courses.*.sessions.*.title.regex' => self::TITLE_MESSAGE,
         ]);
 
         $diploma = DB::transaction(function () use ($validated) {
@@ -86,14 +110,20 @@ class AcademicStructureController extends Controller
         abort_unless(in_array($node->level, ['diploma', 'course', 'session'], true), 404);
 
         $validated = $request->validate([
-            'title' => ['required_without_all:name,sessions,courses', 'nullable', 'string', 'max:25'],
-            'name' => ['required_without_all:title,sessions,courses', 'nullable', 'string', 'max:25'],
+            'title' => self::titleRules('required_without_all:name,sessions,courses', 'nullable'),
+            'name' => self::titleRules('required_without_all:title,sessions,courses', 'nullable'),
             'sessions' => ['sometimes', 'array', 'min:1'],
-            'sessions.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+            'sessions.*.title' => self::titleRules('required', 'distinct:ignore_case'),
             'courses' => ['sometimes', 'array', 'min:1'],
-            'courses.*.title' => ['required', 'string', 'max:25', 'distinct:ignore_case'],
+            'courses.*.title' => self::titleRules('required', 'distinct:ignore_case'),
             'courses.*.sessions' => ['sometimes', 'array'],
-            'courses.*.sessions.*.title' => ['required', 'string', 'max:25'],
+            'courses.*.sessions.*.title' => self::titleRules('required'),
+        ], [
+            'title.regex' => self::TITLE_MESSAGE,
+            'name.regex' => self::TITLE_MESSAGE,
+            'sessions.*.title.regex' => self::TITLE_MESSAGE,
+            'courses.*.title.regex' => self::TITLE_MESSAGE,
+            'courses.*.sessions.*.title.regex' => self::TITLE_MESSAGE,
         ]);
 
         if (! empty($validated['sessions']) && ! in_array($node->level, ['diploma', 'course'], true)) {

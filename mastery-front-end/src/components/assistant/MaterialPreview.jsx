@@ -85,23 +85,28 @@ export function MaterialPreview({ source, onClose }) {
 
   useEffect(() => {
     let cancelled = false
+    let objectUrl = ''
     const extension = materialExtension(source)
-
-    // الملفات اللي المتصفح بيعرضها بنفسه بتتفتح من لينك الباك إند مباشرة —
-    // من غير تحميل ولا blob، فمفيش حاجة تتلغي من تحت رجل العارض.
-    if (INLINE_EXTENSIONS.includes(extension)) {
-      setState({
-        status: 'ready',
-        kind: extension === 'pdf' ? 'pdf' : 'image',
-        extension,
-        url: materialInlineUrl(source),
-      })
-      return undefined
-    }
 
     fetchChatMaterial(source)
       .then(async ({ blob }) => {
         if (cancelled) return
+
+        // الـ PDF والصور كانوا بيتفتحوا من رابط الباك إند مباشرة، والمتصفح كان
+        // بيتعامل مع تنقل الـ iframe كتحميل ويلغيه — فالإطار يفضل فاضي والملف
+        // مينزلش. بنجيب البايتات بنفس الطلب اللي شغال مع باقي الأنواع وبنعرضها
+        // من blob محلي، فمفيش تنقل يتلغي أصلاً.
+        if (INLINE_EXTENSIONS.includes(extension)) {
+          objectUrl = URL.createObjectURL(blob)
+          setState({
+            status: 'ready',
+            kind: extension === 'pdf' ? 'pdf' : 'image',
+            blob,
+            extension,
+            url: objectUrl,
+          })
+          return
+        }
 
         if (extension === 'ipynb') {
           try {
@@ -124,7 +129,10 @@ export function MaterialPreview({ source, onClose }) {
         if (!cancelled) setState({ status: 'error', message: error.message || 'تعذر فتح الملف.' })
       })
 
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
   }, [source])
 
   const actionClass = 'flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-500 transition hover:border-mint-400 hover:text-mint-500'

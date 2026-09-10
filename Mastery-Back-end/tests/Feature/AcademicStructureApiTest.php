@@ -31,6 +31,68 @@ class AcademicStructureApiTest extends TestCase
         ])->assertUnprocessable()->assertJsonValidationErrors(['name', 'sessions.0.title']);
     }
 
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function rejectedTitleProvider(): array
+    {
+        return [
+            'digits only' => ['123'],
+            'arabic' => ['المقدمة'],
+            'arabic mixed with latin' => ['مقدمة SQL'],
+            'punctuation' => ['Course #1'],
+            'parentheses' => ['Session (1)'],
+            'plus signs' => ['C++ Basics'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('rejectedTitleProvider')]
+    public function test_course_and_session_titles_reject_invalid_characters(string $title): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+
+        $this->actingAs($administrator, 'sanctum')->postJson('/api/academic/structure', [
+            'name' => 'Full Stack',
+            'courses' => [[
+                'title' => $title,
+                'sessions' => [['title' => $title]],
+            ]],
+        ])->assertUnprocessable()->assertJsonValidationErrors([
+            'courses.0.title',
+            'courses.0.sessions.0.title',
+        ]);
+    }
+
+    public function test_course_and_session_titles_accept_letters_digits_spaces_and_dashes(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+
+        $this->actingAs($administrator, 'sanctum')->postJson('/api/academic/structure', [
+            'name' => 'Full Stack',
+            'courses' => [[
+                'title' => 'Web-Dev_101',
+                'sessions' => [['title' => 'Session 1']],
+            ]],
+        ])->assertCreated();
+
+        $this->assertDatabaseHas('academic_nodes', ['level' => 'course', 'title' => 'Web-Dev_101']);
+        $this->assertDatabaseHas('academic_nodes', ['level' => 'session', 'title' => 'Session 1']);
+    }
+
+    public function test_renaming_a_session_enforces_the_title_rule(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $diploma = AcademicNode::create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
+        $session = $diploma->children()->create(['level' => 'session', 'title' => 'Session 1', 'status' => 'active']);
+
+        $this->actingAs($administrator, 'sanctum')
+            ->patchJson("/api/academic/structure/{$session->id}", ['title' => 'الجلسة الأولى'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['title']);
+
+        $this->assertDatabaseHas('academic_nodes', ['id' => $session->id, 'title' => 'Session 1']);
+    }
+
     public function test_instructor_requests_diploma_deletion_without_deleting_it(): void
     {
         $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
