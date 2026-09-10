@@ -9,7 +9,14 @@ function firstValidationError(payload) {
 
 function safeErrorMessage(payload, fallback) {
   if (!payload || typeof payload !== 'object') return fallback
-  return firstValidationError(payload) || (typeof payload.message === 'string' && payload.message.trim().slice(0, 180)) || fallback
+  const message = typeof payload.message === 'string' ? payload.message.trim().slice(0, 180) : ''
+  // A domain error carries a machine code as a *string* at `errors.reason`; the
+  // human sentence is `payload.message`. Classic field validation never does
+  // this (its values are arrays), and a real `reason` field error is an array.
+  if (message && payload.errors && typeof payload.errors === 'object' && typeof payload.errors.reason === 'string') {
+    return message
+  }
+  return firstValidationError(payload) || message || fallback
 }
 
 function statusFallback(status) {

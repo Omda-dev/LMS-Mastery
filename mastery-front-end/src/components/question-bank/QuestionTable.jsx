@@ -1,10 +1,12 @@
-import { Edit3, FileQuestion, Send } from 'lucide-react'
+import { Edit3, Eye, FileQuestion, Send } from 'lucide-react'
 import { CAPABILITY } from '../../context/permissions'
 import { useUser } from '../../context/UserContext'
 import { EmptyState, Pill } from '../ui'
 import { STATUS_TONES, TYPE_LABELS } from './questionForm'
 
-export function QuestionTable({ questions, topicNames, busy, onEdit, onSubmitForReview }) {
+// `onView` is optional: when provided, every row gets a read-only View action for
+// all statuses. The GenerateWithAiModal preview omits it and keeps working.
+export function QuestionTable({ questions, topicNames, busy, onEdit, onSubmitForReview, onView }) {
   const { can } = useUser()
   const canEdit = can(CAPABILITY.QUESTION_UPDATE)
   const canSubmit = can(CAPABILITY.QUESTION_SUBMIT)
@@ -28,7 +30,7 @@ export function QuestionTable({ questions, topicNames, busy, onEdit, onSubmitFor
               <td className="py-3 text-center text-slate-600">{question.marks}</td>
               <td className="py-3 text-center"><Pill tone={question.source === 'ai' ? 'violet' : 'slate'}>{question.source}</Pill></td>
               <td className="py-3 text-center"><Pill tone={STATUS_TONES[question.status]}>{question.status.replace('_', ' ')}</Pill></td>
-              <td className="py-3"><div className="flex gap-2">{['draft', 'rejected'].includes(question.status) && <>{canEdit && <button title="Edit" onClick={() => onEdit(question)} className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:text-ink-900"><Edit3 size={14} /></button>}{canSubmit && <button title="Submit for review" disabled={busy} onClick={() => onSubmitForReview(question)} className="grid h-8 w-8 place-items-center rounded-lg bg-ink-900 text-white disabled:opacity-50"><Send size={14} /></button>}</>}</div></td>
+              <td className="py-3"><div className="flex gap-2">{onView && <button title="View details" onClick={() => onView(question)} className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:text-ink-900"><Eye size={14} /></button>}{['draft', 'rejected'].includes(question.status) && <>{canEdit && <button title="Edit" onClick={() => onEdit(question)} className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:text-ink-900"><Edit3 size={14} /></button>}{canSubmit && <button title="Submit for review" disabled={busy} onClick={() => onSubmitForReview(question)} className="grid h-8 w-8 place-items-center rounded-lg bg-ink-900 text-white disabled:opacity-50"><Send size={14} /></button>}</>}</div></td>
             </tr>
           ))}
         </tbody>

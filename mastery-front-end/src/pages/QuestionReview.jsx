@@ -1,7 +1,8 @@
 import { CheckCircle2, ClipboardCheck, Eye, Pencil, Trash2, Undo2, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { archiveQuestion, decideQuestionReview, listReviewQuestions, listTopics, reopenQuestion } from '../api/assessmentCore'
-import { QuestionEditor } from '../components/question-bank'
+import { QuestionAnswerKey, QuestionEditor } from '../components/question-bank'
+import { TYPE_LABELS } from '../components/question-bank/questionForm'
 import { EmptyState, ListSkeleton, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
 import { useUser } from '../context/UserContext'
@@ -26,8 +27,10 @@ function ReviewDetails({ question, canApprove, canReject, canEdit, canArchive, c
           {question.rejection_reason && <p className="rounded-xl bg-rose-50 p-3 text-xs text-rose-700"><strong>Rejection reason:</strong> {question.rejection_reason}</p>}
         </div>
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs"><p><strong>Type:</strong> {question.type}</p><p><strong>Topic:</strong> {question.topic?.name}</p><p><strong>Difficulty:</strong> {question.difficulty}</p><p><strong>Marks:</strong> {question.marks}</p><p><strong>Language:</strong> {question.language}</p><p><strong>Source:</strong> {question.source}</p></div>
-          <div><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Answer key / rubric</p><pre className="mt-1 max-h-52 overflow-auto rounded-xl bg-slate-950 p-3 text-xs text-slate-100">{JSON.stringify(question.answer, null, 2)}</pre></div>
+          <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs"><p><strong>Type:</strong> {TYPE_LABELS[question.type] || question.type}</p><p><strong>Topic:</strong> {question.topic?.name}</p><p><strong>Difficulty:</strong> {question.difficulty}</p><p><strong>Marks:</strong> {question.marks}</p><p><strong>Language:</strong> {question.language}</p><p><strong>Source:</strong> {question.source}</p></div>
+        </div>
+        <div className="md:col-span-2">
+          <QuestionAnswerKey type={question.type} answer={question.answer} explanation={question.explanation} />
         </div>
         {(showDecision || showExtra) && (
           <div className="space-y-3 border-t border-slate-100 pt-4 md:col-span-2">

@@ -1,21 +1,49 @@
 import { Plus, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { listQuestions, listTopics, submitQuestionForReview } from '../api/assessmentCore'
-import { fetchCollection, portalPaths } from '../api/portal'
-import { GenerateWithAiModal, QuestionEditor, QuestionStats, QuestionTable } from '../components/question-bank'
+import { listAcademicModules, listQuestions, listTopics, submitQuestionForReview } from '../api/assessmentCore'
+import { GenerateWithAiModal, QuestionAnswerKey, QuestionEditor, QuestionStats, QuestionTable } from '../components/question-bank'
+import { TYPE_LABELS } from '../components/question-bank/questionForm'
 import { Can } from '../components/auth'
-import { PageIntro, Panel, SectionHeader, TableSkeleton } from '../components/ui'
+import { Modal, PageIntro, Panel, SectionHeader, TableSkeleton } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
-import { sessionOptions } from '../utils/academicOptions'
+
+// Read-only inspector for a canonical question — every status, no mutation.
+// Deliberately NOT QuestionEditor: this must never be able to save.
+function ViewDetailsModal({ question, topicName, onClose }) {
+  return (
+    <Modal title="Question details" onClose={onClose} size="2xl">
+      <div className="space-y-4 text-sm">
+        <div>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Question</p>
+          <p className="mt-1 font-semibold leading-6 text-ink-950">{question.text}</p>
+        </div>
+        <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs sm:grid-cols-3">
+          <p><strong>Type:</strong> {TYPE_LABELS[question.type] || question.type || '—'}</p>
+          <p><strong>Topic:</strong> {topicName || question.topic?.name || '—'}</p>
+          <p><strong>Difficulty:</strong> <span className="capitalize">{question.difficulty || '—'}</span></p>
+          <p><strong>Marks:</strong> {question.marks ?? '—'}</p>
+          <p><strong>Source:</strong> {question.source || '—'}</p>
+          <p><strong>Status:</strong> {String(question.status || '').replace('_', ' ') || '—'}</p>
+          {question.language && <p><strong>Language:</strong> {String(question.language).toUpperCase()}</p>}
+        </div>
+        <QuestionAnswerKey type={question.type} answer={question.answer} explanation={question.explanation} />
+      </div>
+    </Modal>
+  )
+}
 
 export default function QuestionBank({ onNavigate }) {
   const [data, setData] = useState({ items: [], counts: {} })
   const [topics, setTopics] = useState([])
-  const [structures, setStructures] = useState([])
+  // AI generation must target topics that are guaranteed to map to an ingested
+  // AI module (with real sessions_chatbot session ids), so it reads
+  // /api/academic/modules rather than /api/topics + the academic-node tree.
+  const [aiModules, setAiModules] = useState([])
   const [loadingQuestions, setLoadingQuestions] = useState(true)
   const [loadingTopics, setLoadingTopics] = useState(true)
   const [error, setError] = useState('')
   const [editor, setEditor] = useState(undefined)
+  const [viewing, setViewing] = useState(null)
   const [generating, setGenerating] = useState(false)
   const [busy, setBusy] = useState(false)
   const [visibleLimit, setVisibleLimit] = useState(10)
@@ -32,12 +60,12 @@ export default function QuestionBank({ onNavigate }) {
       .then((topicItems) => setTopics(Array.isArray(topicItems) ? topicItems : topicItems.items || []))
       .catch((failure) => setError(failure.message))
       .finally(() => setLoadingTopics(false))
-    // Sessions come from the same academic structure the assessment builder
-    // reads; a failure here only costs the AI session picker, so it stays quiet.
-    const structureRequest = fetchCollection(portalPaths.academicStructure)
-      .then((structureData) => setStructures(Array.isArray(structureData) ? structureData : structureData?.items || []))
-      .catch(() => setStructures([]))
-    await Promise.all([questionsRequest, topicsRequest, structureRequest])
+    // Modules (topic + AI-compatible sessions) for the "Generate with AI" modal.
+    // A failure here only costs that modal, so it stays quiet.
+    const modulesRequest = listAcademicModules()
+      .then((modules) => setAiModules(Array.isArray(modules) ? modules : modules?.items || []))
+      .catch(() => setAiModules([]))
+    await Promise.all([questionsRequest, topicsRequest, modulesRequest])
   }, [])
 
   useEffect(() => {
@@ -45,7 +73,6 @@ export default function QuestionBank({ onNavigate }) {
   }, [loadQuestionBank])
 
   const topicNames = useMemo(() => Object.fromEntries(topics.map((topic) => [topic.id, topic.name])), [topics])
-  const sessions = useMemo(() => sessionOptions(structures), [structures])
   const allQuestions = data.items || []
   const shownQuestions = allQuestions.slice(0, visibleLimit)
 
@@ -78,7 +105,7 @@ export default function QuestionBank({ onNavigate }) {
       <Panel>
         <SectionHeader title="Questions" subtitle="Source and generation provenance cannot be changed after creation." />
         {loadingQuestions ? <TableSkeleton columns={8} /> : <>
-          <QuestionTable questions={shownQuestions} topicNames={topicNames} busy={busy} onEdit={setEditor} onSubmitForReview={submitForReview} />
+          <QuestionTable questions={shownQuestions} topicNames={topicNames} busy={busy} onEdit={setEditor} onSubmitForReview={submitForReview} onView={setViewing} />
           {!!allQuestions.length && (
             <div className="flex flex-col items-center gap-2 border-t border-slate-100 px-5 pb-5 pt-4 sm:px-6">
               <p className="text-[11px] font-semibold text-slate-400">Showing {shownQuestions.length} of {allQuestions.length}</p>
@@ -93,10 +120,10 @@ export default function QuestionBank({ onNavigate }) {
         </>}
       </Panel>
       {editor !== undefined && <QuestionEditor question={editor} topics={topics} busy={busy} onClose={() => setEditor(undefined)} onSaved={closeEditorAndReload} />}
+      {viewing && <ViewDetailsModal question={viewing} topicName={topicNames[viewing.topic_id]} onClose={() => setViewing(null)} />}
       {generating && (
         <GenerateWithAiModal
-          topics={topics}
-          sessions={sessions}
+          modules={aiModules}
           onNavigate={onNavigate}
           onGenerated={loadQuestionBank}
           onClose={() => setGenerating(false)}

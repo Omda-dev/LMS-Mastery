@@ -1,14 +1,20 @@
-import { QUESTION_DIFFICULTY, QUESTION_TYPE } from '../../domain/assessment'
+import { QUESTION_DIFFICULTY } from '../../domain/assessment'
 
-// V1 ships MCQ, True/False and Essay. Coding is declared here but disabled so a
-// later version can flip `enabled` without reshaping the form: every consumer
-// (form fields, payload builder, validation) reads this registry rather than
-// hard-coding the three keys.
+// V1 ships three generation types. Coding is declared here but disabled so a
+// later version can flip `enabled` without reshaping the form. Every consumer
+// (form fields, payload builder, validation) reads `key` from this registry
+// rather than hard-coding the three names.
+//
+// `key` is the exact wire term sent to Laravel (`mcq` / `true_false` / `essay`)
+// and must NOT change — the AI generation contract depends on it. `label` is the
+// teacher-facing LMS wording and is intentionally different: `mcq` presents as
+// "Single Choice" and `essay` as "Open Response" (the canonical Laravel types
+// these map to). Mapping key -> canonical question type stays the backend's job.
 export const GENERATION_TYPES = Object.freeze([
-  { key: 'mcq', label: 'MCQ', canonical: QUESTION_TYPE.SINGLE_CHOICE, enabled: true },
-  { key: 'true_false', label: 'True / False', canonical: QUESTION_TYPE.TRUE_FALSE, enabled: true },
-  { key: 'essay', label: 'Essay', canonical: QUESTION_TYPE.SHORT_ANSWER, enabled: true },
-  { key: 'coding', label: 'Coding', canonical: QUESTION_TYPE.CODE, enabled: false },
+  { key: 'mcq', label: 'Single Choice', enabled: true },
+  { key: 'true_false', label: 'True / False', enabled: true },
+  { key: 'essay', label: 'Open Response', enabled: true },
+  { key: 'coding', label: 'Coding', enabled: false },
 ])
 
 export const ENABLED_GENERATION_TYPES = GENERATION_TYPES.filter((type) => type.enabled)
@@ -48,12 +54,12 @@ const hasFraction = (counts = {}) => Object.values(counts).some((value) => !Numb
 
 /**
  * Returns the first problem with the configuration, or '' when it is valid.
- * `sessionsAvailable` lets the caller say whether the picker had anything to
- * offer; sessions are only demanded when the selected topic actually has some.
+ *
+ * An empty `session_ids` is valid and means "all sessions for the selected
+ * module" — the backend contract allows it, so the picker never forces a choice.
  */
-export function validateGenerationForm(form, { sessionsAvailable = false } = {}) {
+export function validateGenerationForm(form) {
   if (!form.topic_id) return 'Select a topic before generating questions.'
-  if (sessionsAvailable && !form.session_ids.length) return 'Select at least one session.'
 
   const total = countValue(form.total_questions)
   if (!Number.isInteger(total) || total < 1) return 'Total questions must be a whole number greater than zero.'

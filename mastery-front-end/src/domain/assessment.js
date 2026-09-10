@@ -3,6 +3,9 @@ export const QUESTION_TYPE = Object.freeze({
   MULTIPLE_RESPONSE: 'multiple_response',
   TRUE_FALSE: 'true_false',
   SHORT_ANSWER: 'short_answer',
+  // Canonical Laravel type for AI-generated essay questions (QuestionType::OPEN_RESPONSE).
+  // Answer shape matches SHORT_ANSWER: { model_answer: string }.
+  OPEN_RESPONSE: 'open_response',
   NUMERIC: 'numeric',
   CODE: 'code',
 })

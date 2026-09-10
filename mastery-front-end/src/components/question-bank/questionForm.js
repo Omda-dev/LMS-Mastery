@@ -5,6 +5,7 @@ export const TYPE_LABELS = {
   multiple_response: 'Multiple Response',
   true_false: 'True / False',
   short_answer: 'Short Answer',
+  open_response: 'Open Response',
   numeric: 'Numeric',
   code: 'Code',
 }
@@ -62,7 +63,7 @@ export function createAnswerPayload(form) {
   if (form.type === QUESTION_TYPE.SINGLE_CHOICE) return { options: cleanList(form.optionsText, '\n'), correct: form.correctText.trim() }
   if (form.type === QUESTION_TYPE.MULTIPLE_RESPONSE) return { options: cleanList(form.optionsText, '\n'), correct: cleanList(form.correctText, ',') }
   if (form.type === QUESTION_TYPE.TRUE_FALSE) return { correct: form.correctText === 'true' }
-  if (form.type === QUESTION_TYPE.SHORT_ANSWER) return { model_answer: form.correctText.trim() }
+  if (form.type === QUESTION_TYPE.SHORT_ANSWER || form.type === QUESTION_TYPE.OPEN_RESPONSE) return { model_answer: form.correctText.trim() }
   if (form.type === QUESTION_TYPE.NUMERIC) return { correct: form.correctText }
   return { starter_code: form.starterCode, rubric: form.rubric.trim() }
 }

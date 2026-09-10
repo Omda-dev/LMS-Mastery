@@ -19,7 +19,7 @@ const TYPE_LABELS = {
 }
 const QUESTION_LABELS = {
   single_choice: 'Single Choice', multiple_response: 'Multiple Response', true_false: 'True / False',
-  short_answer: 'Short Answer', numeric: 'Numeric', code: 'Code',
+  short_answer: 'Short Answer', open_response: 'Open Response', numeric: 'Numeric', code: 'Code',
 }
 const emptyAssessment = () => ({
   title: '', type: ASSESSMENT_TYPE.SESSION_QUIZ, personalization_enabled: false, form_count: 1,
