@@ -44,10 +44,49 @@ class LearningMaterialController extends Controller
             404,
         );
 
+        // ?inline=1 بيخلي المتصفح يعرض الملف بدل ما ينزّله — بيستخدمها العارض
+        // جوه الشات عشان يفتح الـ PDF والصور من غير ما يعدّيها على blob.
+        if ($request->boolean('inline')) {
+            return Storage::disk($material->disk)->response(
+                $material->path,
+                $material->original_name,
+                ['Content-Type' => $this->inlineMimeType($material)],
+            );
+        }
+
         return Storage::disk($material->disk)->download(
             $material->path,
             $material->original_name,
         );
+    }
+
+    /**
+     * المواد القديمة متخزنة بامتداد .bin، فلو سبنا لارافيل يخمّن النوع من المسار
+     * هيطلع application/octet-stream، وساعتها كروم بينزّل الملف بدل ما يعرضه —
+     * فالـ iframe بيفضل فاضي والطلب بيبان 204 في تبويب الشبكة. النوع المتسجل وقت
+     * الرفع أدق، وامتداد الاسم الأصلي احتياطي وراه.
+     */
+    private function inlineMimeType(LearningMaterial $material): string
+    {
+        $mime = (string) $material->mime_type;
+
+        if ($mime !== '' && $mime !== 'application/octet-stream') {
+            return $mime;
+        }
+
+        $extension = strtolower(
+            pathinfo((string) $material->original_name, PATHINFO_EXTENSION)
+        );
+
+        return match ($extension) {
+            'pdf' => 'application/pdf',
+            'png' => 'image/png',
+            'jpg', 'jpeg' => 'image/jpeg',
+            'gif' => 'image/gif',
+            'webp' => 'image/webp',
+            'svg' => 'image/svg+xml',
+            default => $mime !== '' ? $mime : 'application/octet-stream',
+        };
     }
 
     public function index(Request $request): JsonResponse

@@ -1,5 +1,6 @@
 import { Bot, Copy, FileText, ThumbsDown, ThumbsUp, UserRound } from 'lucide-react'
-import { downloadChatMaterial } from '../../api/chat'
+import { useState } from 'react'
+import { MaterialPreview } from './MaterialPreview'
 
 const isHtml = (str) => typeof str === 'string' && /<[a-z][\s\S]*>/i.test(str)
 
@@ -7,6 +8,7 @@ export function ChatMessage({ message }) {
   const isUser = message.role === 'user'
   const copyMessage = () => navigator.clipboard?.writeText(message.text || '')
   const hasHtml = !isUser && isHtml(message.text)
+  const [preview, setPreview] = useState(null)
 
   return (
     <div className={`flex gap-3 ${isUser ? 'justify-end' : ''}`}>
@@ -40,7 +42,8 @@ export function ChatMessage({ message }) {
             {message.sources.map((source) => (
               <button
                 key={source.id || source.url}
-                onClick={() => downloadChatMaterial(source)}
+                onClick={() => setPreview(source)}
+                title="فتح المادة"
                 className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-semibold text-slate-500 transition hover:border-mint-400 hover:text-mint-500"
               >
                 <FileText size={12} />
@@ -68,6 +71,7 @@ export function ChatMessage({ message }) {
           <UserRound size={15} />
         </div>
       )}
+      {preview && <MaterialPreview source={preview} onClose={() => setPreview(null)} />}
     </div>
   )
 }
