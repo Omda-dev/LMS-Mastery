@@ -20,6 +20,10 @@ class Question extends Model
         'created_by',
         'topic_id',
         'brief_id',
+        // Links a canonical question to the AI Question Bank row it was imported
+        // from (nullable + unique — see migration 2026_09_10_000002). Import
+        // idempotency is keyed on this column.
+        'ai_question_id',
         'type',
         'content',
         'options',

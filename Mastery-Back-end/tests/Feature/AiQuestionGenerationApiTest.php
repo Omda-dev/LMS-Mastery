@@ -1,0 +1,632 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Enums\RoleEnum;
+use App\Models\AcademicNode;
+use App\Models\AcademicScopeAssignment;
+use App\Models\Assessment;
+use App\Models\AssessmentBlueprint;
+use App\Models\Question;
+use App\Models\Topic;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Http;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class AiQuestionGenerationApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private AcademicNode $diploma;
+
+    private Topic $topic;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['question_bank.enabled' => true, 'question_bank.base_url' => 'http://qb.test:8002']);
+
+        $this->diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'AI', 'status' => 'active']);
+        $this->topic = Topic::query()->create([
+            'name' => 'Generative AI Overview',
+            'diploma_node_id' => $this->diploma->id,
+            'kind' => 'topic',
+            'status' => 'active',
+            'display_order' => 1,
+        ]);
+
+        \Illuminate\Support\Facades\DB::table('modules')->insert([
+            'diploma_id' => 'ai', 'module_id' => 1, 'module_name' => 'Generative AI Overview', 'updated_at' => now(),
+        ]);
+        \Illuminate\Support\Facades\DB::table('sessions_chatbot')->insert([
+            'diploma_id' => 'ai', 'module_id' => 1, 'session_id' => '1_0', 'session_name' => 'Intro', 'updated_at' => now(),
+        ]);
+    }
+
+    // ---- fixtures ---------------------------------------------------------
+
+    private function instructor(bool $scoped = true): User
+    {
+        $user = User::factory()->create();
+        $user->assignRole(RoleEnum::INSTRUCTOR->value);
+        if ($scoped) {
+            AcademicScopeAssignment::query()->create([
+                'user_id' => $user->id,
+                'diploma_node_id' => $this->diploma->id,
+                'group_id' => null,
+            ]);
+        }
+
+        return $user;
+    }
+
+    private function gradedAssessment(User $creator, array $typeCounts = null): Assessment
+    {
+        $assessment = Assessment::query()->create([
+            'title' => 'Course Exam',
+            'type' => 'course_exam',
+            'personalization_enabled' => false,
+            'form_count' => 1,
+            'randomize_item_order' => true,
+            'randomize_option_order' => true,
+            'duration_minutes' => 60,
+            'attempt_limit' => 1,
+            'result_selection_rule' => 'highest',
+            'result_release_mode' => 'manual',
+            'created_by' => $creator->id,
+            'is_graded' => true,
+            'status' => 'draft',
+        ]);
+
+        $blueprint = AssessmentBlueprint::query()->create(['assessment_id' => $assessment->id, 'total_marks' => 20]);
+        $blueprint->rows()->create([
+            'topic_id' => $this->topic->id,
+            'weight_percentage' => 100,
+            'easy_count' => 2,
+            'medium_count' => 1,
+            'hard_count' => 1,
+            'session_ids' => ['1_0'],
+        ]);
+        foreach ($typeCounts ?? ['single_choice' => 3, 'true_false' => 1] as $type => $count) {
+            $blueprint->typeCounts()->create(['question_type' => $type, 'item_count' => $count]);
+        }
+
+        return $assessment;
+    }
+
+    private function fakeQb(array $questions, int $status = 201): void
+    {
+        Http::fake([
+            '*/api/question-bank/generate' => Http::response([
+                'status' => 'success',
+                'total_generated' => count($questions),
+                'questions' => $questions,
+            ], $status),
+        ]);
+    }
+
+    private function qbQuestion(array $overrides = []): array
+    {
+        return array_merge([
+            'id' => 'qb-'.uniqid(),
+            'module_id' => '1',
+            'session_id' => '1_0',
+            'type' => 'mcq',
+            'difficulty' => 'easy',
+            'mark' => 2,
+            'question_text' => 'Which vectors does self-attention use?',
+            'answer' => 'Alpha',
+            'options' => ['Alpha', 'Beta', 'Gamma'],
+            'explanation' => 'Grounded.',
+            'status' => 'draft',
+        ], $overrides);
+    }
+
+    private function generate(Assessment $assessment)
+    {
+        return $this->postJson("/api/assessments/{$assessment->id}/generate-questions");
+    }
+
+    // ---- authorization --------------------------------------------------
+
+    public function test_a_student_cannot_generate(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+
+        $student = User::factory()->create();
+        $student->assignRole(RoleEnum::STUDENT->value);
+        Sanctum::actingAs($student, ['*']);
+
+        $this->generate($assessment)->assertForbidden();
+        Http::assertNothingSent();
+    }
+
+    public function test_a_content_reviewer_cannot_generate(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+
+        $reviewer = User::factory()->create();
+        $reviewer->assignRole(RoleEnum::CONTENT_REVIEWER->value);
+        Sanctum::actingAs($reviewer, ['*']);
+
+        $this->generate($assessment)->assertForbidden();
+    }
+
+    public function test_an_instructor_cannot_generate_for_another_instructors_assessment(): void
+    {
+        $owner = $this->instructor();
+        $assessment = $this->gradedAssessment($owner);
+
+        $other = $this->instructor();
+        Sanctum::actingAs($other, ['*']);
+
+        $this->generate($assessment)->assertForbidden();
+        Http::assertNothingSent();
+    }
+
+    public function test_an_unscoped_instructor_cannot_generate(): void
+    {
+        $instructor = $this->instructor(scoped: false);
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $this->generate($assessment)
+            ->assertStatus(403)
+            ->assertJsonPath('errors.reason', 'unauthorized_diploma');
+        Http::assertNothingSent();
+    }
+
+    public function test_a_scoped_instructor_can_generate_within_their_diploma(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-1'])]);
+
+        $this->generate($assessment)
+            ->assertStatus(201)
+            ->assertJsonPath('data.total_imported', 1);
+
+        $this->assertSame(1, Question::query()->where('ai_question_id', 'qb-1')->count());
+    }
+
+    public function test_a_system_administrator_cannot_generate(): void
+    {
+        // AssessmentPolicy::update grants only Academic Administrator + the owning
+        // Instructor; AssessmentAuthorizationTest::
+        // test_system_administrator_cannot_manage_academic_assessments asserts a
+        // System Administrator is Forbidden from managing academic assessments.
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+
+        $system = User::factory()->create();
+        $system->assignRole(RoleEnum::SYSTEM_ADMINISTRATOR->value);
+        Sanctum::actingAs($system, ['*']);
+
+        $this->generate($assessment)->assertForbidden();
+        Http::assertNothingSent();
+    }
+
+    public function test_an_academic_administrator_can_generate(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+
+        $academic = User::factory()->create();
+        $academic->assignRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+        Sanctum::actingAs($academic, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-a1'])]);
+
+        $this->generate($assessment)->assertStatus(201);
+    }
+
+    // ---- request payload ---------------------------------------------
+
+    public function test_request_maps_laravel_terms_to_the_ai_contract(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor, ['single_choice' => 2, 'multiple_response' => 1, 'true_false' => 1]);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-1'])]);
+
+        $this->generate($assessment)->assertStatus(201);
+
+        Http::assertSent(function ($request) use ($instructor) {
+            $body = $request->data();
+
+            return $request->url() === 'http://qb.test:8002/api/question-bank/generate'
+                && $request->method() === 'POST'
+                && $request->hasHeader('X-User-Id', (string) $instructor->id)
+                && $body['diploma_id'] === 'ai'
+                // medium_count 1 -> AI "normal": 1
+                && $body['modules'][0]['normal'] === 1
+                && $body['modules'][0]['easy'] === 2
+                && $body['modules'][0]['hard'] === 1
+                && $body['modules'][0]['module_id'] === '1'
+                && $body['modules'][0]['session_ids'] === ['1_0']
+                // single_choice + multiple_response collapse into AI "mcq"
+                && $body['question_type_counts'] === ['mcq' => 3, 'true_false' => 1]
+                && ! array_key_exists('coding', $body['question_type_counts'])
+                && ! array_key_exists('code', $body['question_type_counts']);
+        });
+    }
+
+    public function test_coding_types_are_rejected_and_never_sent(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor, ['single_choice' => 2, 'code' => 2]);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $this->generate($assessment)
+            ->assertStatus(422)
+            ->assertJsonPath('errors.reason', 'unsupported_types')
+            ->assertJsonPath('errors.types', ['code']);
+        Http::assertNothingSent();
+    }
+
+    public function test_incomplete_blueprint_is_rejected_before_calling_the_service(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor, ['single_choice' => 99]); // != row item count
+        Sanctum::actingAs($instructor, ['*']);
+
+        $this->generate($assessment)
+            ->assertStatus(422)
+            ->assertJsonPath('errors.reason', 'incomplete_blueprint');
+        Http::assertNothingSent();
+    }
+
+    public function test_unresolvable_topic_is_reported_before_calling_the_service(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        // rename the topic so it no longer matches the ingested module
+        $this->topic->update(['name' => 'Renamed away', 'display_order' => 0]);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $this->generate($assessment)
+            ->assertStatus(422)
+            ->assertJsonPath('errors.reason', 'topic_resolution_failed');
+        Http::assertNothingSent();
+    }
+
+    // ---- import behavior --------------------------------------------
+
+    public function test_successful_response_imports_canonical_questions_as_ai_in_review(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([
+            $this->qbQuestion(['id' => 'qb-1', 'type' => 'mcq', 'difficulty' => 'normal', 'answer' => 'Alpha']),
+            $this->qbQuestion(['id' => 'qb-2', 'type' => 'true_false', 'answer' => 'True', 'options' => []]),
+        ]);
+
+        $this->generate($assessment)
+            ->assertStatus(201)
+            ->assertJsonPath('data.total_imported', 2)
+            ->assertJsonPath('data.total_skipped', 0);
+
+        $q1 = Question::query()->where('ai_question_id', 'qb-1')->firstOrFail();
+        $this->assertSame('ai', $q1->source->value);
+        $this->assertSame('in_review', $q1->status->value);
+        $this->assertSame('medium', $q1->difficulty->value);   // AI "normal" -> "medium"
+        $this->assertSame('single_choice', $q1->type->value);
+        $this->assertSame($this->topic->id, $q1->topic_id);
+        $this->assertSame((int) $instructor->id, (int) $q1->created_by);
+
+        $q2 = Question::query()->where('ai_question_id', 'qb-2')->firstOrFail();
+        $this->assertSame('true_false', $q2->type->value);
+        $this->assertSame(['correct' => true], $q2->correct_answer);
+    }
+
+    public function test_imported_questions_enter_the_existing_review_queue(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-q'])]);
+        $this->generate($assessment)->assertStatus(201);
+
+        $reviewer = User::factory()->create();
+        $reviewer->assignRole(RoleEnum::CONTENT_REVIEWER->value);
+        Sanctum::actingAs($reviewer, ['*']);
+
+        $titles = collect($this->getJson('/api/question-reviews?status=in_review')->assertOk()->json('data.items'))
+            ->pluck('source');
+        $this->assertTrue($titles->contains('ai'));
+    }
+
+    public function test_first_generation_imports_the_ai_question_id_as_in_review(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-new'])]);
+
+        $this->generate($assessment)->assertStatus(201)->assertJsonPath('data.total_imported', 1);
+
+        $q = Question::query()->where('ai_question_id', 'qb-new')->firstOrFail();
+        $this->assertSame('ai', $q->source->value);
+        $this->assertSame('in_review', $q->status->value);
+    }
+
+    public function test_an_already_imported_ai_question_id_is_never_re_imported_or_mutated(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+
+        Http::fakeSequence('*/api/question-bank/generate')
+            ->push(['status' => 'success', 'questions' => [
+                $this->qbQuestion(['id' => 'qb-stable', 'question_text' => 'First text', 'difficulty' => 'easy', 'answer' => 'Alpha']),
+            ]], 201)
+            ->push(['status' => 'success', 'questions' => [
+                // same id, everything else different
+                $this->qbQuestion(['id' => 'qb-stable', 'question_text' => 'DIFFERENT text', 'difficulty' => 'hard', 'answer' => 'Gamma', 'mark' => 9]),
+            ]], 201);
+
+        $this->generate($assessment)->assertStatus(201);
+        $first = Question::query()->where('ai_question_id', 'qb-stable')->firstOrFail();
+
+        // second generation returns the same id -> no-op, reported as already_imported
+        $second = $this->generate($assessment)
+            ->assertStatus(200)
+            ->assertJsonPath('data.total_imported', 0);
+        $this->assertSame('already_imported', $second->json('data.skipped.0.reason'));
+        $this->assertSame($first->id, $second->json('data.skipped.0.question_id'));
+
+        // canonical row is unchanged
+        $reloaded = $first->fresh();
+        $this->assertSame(1, Question::query()->where('ai_question_id', 'qb-stable')->count());
+        $this->assertSame('First text', $reloaded->content);
+        $this->assertSame('easy', $reloaded->difficulty->value);
+        $this->assertSame(['correct' => 'Alpha'], $reloaded->correct_answer);
+        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $reloaded->options);
+        $this->assertEquals($first->mark, $reloaded->mark);
+        $this->assertSame($first->topic_id, $reloaded->topic_id);
+        $this->assertSame($first->updated_at->toIso8601String(), $reloaded->updated_at->toIso8601String());
+    }
+
+    public function test_regeneration_cannot_reset_an_approved_ai_question_to_in_review(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-appr', 'difficulty' => 'normal', 'answer' => 'Beta'])]);
+        $this->generate($assessment)->assertStatus(201);
+
+        // move it through the real review lifecycle
+        $q = Question::query()->where('ai_question_id', 'qb-appr')->firstOrFail();
+        $q->update(['status' => \App\Enums\QuestionStatus::APPROVED, 'reviewed_by' => $instructor->id, 'reviewed_at' => now()]);
+        $originalCorrect = $q->fresh()->correct_answer;
+        $originalOptions = $q->fresh()->options;
+
+        // regenerate the same id with different everything
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-appr', 'difficulty' => 'hard', 'answer' => 'Gamma', 'question_text' => 'changed'])]);
+        $this->generate($assessment)
+            ->assertStatus(200)
+            ->assertJsonPath('data.skipped.0.reason', 'already_imported')
+            ->assertJsonPath('data.skipped.0.status', 'approved');
+
+        $reloaded = $q->fresh();
+        $this->assertSame('approved', $reloaded->status->value);       // NOT reset
+        $this->assertSame('medium', $reloaded->difficulty->value);      // AI "normal" from the first import
+        $this->assertSame($originalCorrect, $reloaded->correct_answer); // correct_answer unchanged
+        $this->assertSame($originalOptions, $reloaded->options);        // options unchanged
+        $this->assertNotSame('changed', $reloaded->content);
+    }
+
+    public function test_only_question_review_can_transition_an_imported_ai_questions_state(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-gov'])]);
+        $this->generate($assessment)->assertStatus(201);
+        $q = Question::query()->where('ai_question_id', 'qb-gov')->firstOrFail();
+        $this->assertSame('in_review', $q->status->value);
+
+        // regeneration never changes state
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-gov', 'difficulty' => 'hard'])]);
+        $this->generate($assessment)->assertStatus(200);
+        $this->assertSame('in_review', $q->fresh()->status->value);
+
+        // the review route does
+        $reviewer = User::factory()->create();
+        $reviewer->assignRole(RoleEnum::CONTENT_REVIEWER->value);
+        Sanctum::actingAs($reviewer, ['*']);
+        $this->postJson("/api/questions/{$q->id}/review", ['decision' => 'approve'])->assertOk();
+        $this->assertSame('approved', $q->fresh()->status->value);
+    }
+
+    public function test_a_duplicated_item_in_one_response_does_not_duplicate_the_question(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $dup = $this->qbQuestion(['id' => 'qb-dup']);
+        $this->fakeQb([$dup, $dup]);
+
+        $this->generate($assessment)
+            ->assertStatus(201)
+            ->assertJsonPath('data.total_imported', 1)
+            ->assertJsonPath('data.total_generated', 2);
+
+        $this->assertSame(1, Question::query()->where('ai_question_id', 'qb-dup')->count());
+    }
+
+    public function test_malformed_questions_are_skipped_and_reported(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([
+            $this->qbQuestion(['id' => 'ok-1', 'answer' => 'Alpha']),
+            $this->qbQuestion(['id' => 'bad-diff', 'difficulty' => 'impossible']),
+            $this->qbQuestion(['id' => 'bad-mcq', 'answer' => 'Not an option at all']),
+            $this->qbQuestion(['id' => 'coding-1', 'type' => 'coding']),
+        ]);
+
+        $response = $this->generate($assessment)->assertStatus(201);
+        $response->assertJsonPath('data.total_generated', 4);
+        $response->assertJsonPath('data.total_imported', 1);
+        $response->assertJsonPath('data.total_skipped', 3);
+
+        $reasons = collect($response->json('data.skipped'))->pluck('reason')->all();
+        $this->assertContains('unknown_difficulty', $reasons);
+        $this->assertContains('unresolvable_answer', $reasons);
+        $this->assertContains('unsupported_type', $reasons);
+        $this->assertSame(1, Question::query()->where('source', 'ai')->count());
+    }
+
+    public function test_zero_importable_questions_returns_a_failure_with_counts(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([
+            $this->qbQuestion(['id' => 'c1', 'type' => 'coding']),
+            $this->qbQuestion(['id' => 'c2', 'difficulty' => 'nope']),
+        ]);
+
+        $this->generate($assessment)
+            ->assertStatus(422)
+            ->assertJsonPath('errors.reason', 'nothing_imported')
+            ->assertJsonPath('errors.total_generated', 2)
+            ->assertJsonPath('errors.total_imported', 0);
+
+        $this->assertSame(0, Question::query()->where('source', 'ai')->count());
+    }
+
+    // ---- transport errors ------------------------------------------
+
+    public function test_connection_failure_is_handled_safely_without_retry(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $calls = 0;
+        Http::fake(function () use (&$calls) {
+            $calls++;
+            throw new ConnectionException('cURL error 7: Failed to connect to qb.test port 8002');
+        });
+
+        $this->generate($assessment)
+            ->assertStatus(503)
+            ->assertJsonPath('errors.reason', 'unreachable')
+            ->assertJsonPath('message', 'The AI Question Bank service could not be reached. Try again shortly.');
+        $this->assertSame(1, $calls, 'the POST must not be retried');
+    }
+
+    public function test_timeout_is_handled_safely_without_retry(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $calls = 0;
+        Http::fake(function () use (&$calls) {
+            $calls++;
+            throw new ConnectionException('cURL error 28: Operation timed out after 300000 ms');
+        });
+
+        $this->generate($assessment)
+            ->assertStatus(504)
+            ->assertJsonPath('errors.reason', 'timeout');
+        $this->assertSame(1, $calls, 'the POST must not be retried');
+    }
+
+    public function test_service_disabled_is_handled_safely(): void
+    {
+        config(['question_bank.enabled' => false]);
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $this->generate($assessment)
+            ->assertStatus(503)
+            ->assertJsonPath('errors.reason', 'disabled');
+        Http::assertNothingSent();
+    }
+
+    public function test_upstream_5xx_never_leaks_the_fastapi_body(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        Http::fake([
+            '*/api/question-bank/generate' => Http::response(
+                ['detail' => "Traceback (most recent call last): RuntimeError: Question Bank generation failed: boom"],
+                500,
+            ),
+        ]);
+
+        $response = $this->generate($assessment)
+            ->assertStatus(502)
+            ->assertJsonPath('errors.reason', 'bad_response');
+
+        $this->assertStringNotContainsStringIgnoringCase('traceback', $response->getContent());
+        $this->assertStringNotContainsStringIgnoringCase('runtimeerror', $response->getContent());
+        Http::assertSentCount(1);
+    }
+
+    public function test_unreadable_response_body_is_handled_safely(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        Http::fake(['*/api/question-bank/generate' => Http::response(['status' => 'success'], 200)]); // no `questions`
+
+        $this->generate($assessment)
+            ->assertStatus(502)
+            ->assertJsonPath('errors.reason', 'invalid_payload');
+    }
+
+    public function test_post_generation_is_not_retried(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        Http::fake(['*/api/question-bank/generate' => Http::response(['detail' => 'err'], 500)]);
+
+        $this->generate($assessment)->assertStatus(502);
+        Http::assertSentCount(1);
+    }
+
+    public function test_response_shape_is_laravel_owned_and_stable(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([
+            $this->qbQuestion(['id' => 'qb-1', 'answer' => 'Alpha']),
+            $this->qbQuestion(['id' => 'qb-bad', 'difficulty' => 'nope']),
+        ]);
+
+        $this->generate($assessment)
+            ->assertStatus(201)
+            ->assertJsonStructure([
+                'success',
+                'message',
+                'data' => [
+                    'total_requested',
+                    'total_generated',
+                    'total_imported',
+                    'total_skipped',
+                    'skipped',
+                    'questions' => [['id', 'ai_question_id', 'text', 'type', 'difficulty', 'status', 'source']],
+                ],
+            ])
+            ->assertJsonPath('data.questions.0.source', 'ai')
+            ->assertJsonPath('data.questions.0.status', 'in_review')
+            ->assertJsonMissing(['traceback'])
+            ->assertJsonPath('data.total_requested', 4);
+    }
+}

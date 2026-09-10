@@ -21,6 +21,8 @@ use App\Http\Controllers\Api\Student\SmartGroupController as StudentSmartGroupCo
 use App\Http\Controllers\Api\AcademicStructureController;
 use App\Http\Controllers\Api\AcademicGroupController;
 use App\Http\Controllers\Api\AcademicModuleController;
+use App\Http\Controllers\Api\AiQuestionGenerationController;
+use App\Http\Controllers\Api\DirectQuestionGenerationController;
 use App\Http\Controllers\Api\AssessmentAssemblyController;
 use App\Http\Controllers\Api\AssessmentBlueprintController;
 use App\Http\Controllers\Api\AssessmentManagementController;
@@ -226,6 +228,7 @@ Route::middleware(['auth:sanctum', 'role:'.$academicStaffRoles])->group(function
     Route::get('assessments/{assessment}/forms', [AssessmentAssemblyController::class, 'index']);
     Route::post('assessments/{assessment}/assemble', [AssessmentAssemblyController::class, 'assemble']);
     Route::post('assessments/{assessment}/forms/assemble', [AssessmentAssemblyController::class, 'assemble']);
+    Route::post('assessments/{assessment}/generate-questions', [AiQuestionGenerationController::class, 'generate']);
     Route::get('bank/readiness', [AssessmentAssemblyController::class, 'readiness']);
 
     Route::get('work-placements', [WorkPlacementController::class, 'index']);
@@ -261,6 +264,7 @@ Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
 
 Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::get('questions', [QuestionController::class, 'index']);
+    Route::post('questions/generate', [DirectQuestionGenerationController::class, 'generate']);
     Route::post('questions', [QuestionController::class, 'store']);
     Route::put('questions/{question}', [QuestionController::class, 'update']);
     Route::delete('questions/{question}', [QuestionController::class, 'destroy']);

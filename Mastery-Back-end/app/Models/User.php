@@ -43,6 +43,14 @@ class User extends Authenticatable
         'password',
         'remember_token',
         'mfa_secret',
+        // Non-authoritative compatibility columns read only by the external AI
+        // Question Bank service (see migration 2026_09_10_000003). Hidden so they
+        // can never leak into an API payload or be mistaken for the source of
+        // truth — Spatie roles and academic scope assignments remain canonical.
+        'full_name',
+        'role',
+        'diploma_id',
+        'group_id',
     ];
 
     protected $casts = [

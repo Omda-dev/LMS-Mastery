@@ -37,5 +37,7 @@
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
         <env name="CHATBOT_BASE_URL" value="http://127.0.0.1:8001"/>
+        <env name="QUESTION_BANK_ENABLED" value="false"/>
+        <env name="QUESTION_BANK_BASE_URL" value="http://127.0.0.1:8002"/>
     </php>
 </phpunit>

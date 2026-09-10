@@ -1,0 +1,131 @@
+<?php
+
+namespace App\Services\AI;
+
+use App\Exceptions\QuestionBankMappingException;
+use App\Models\Question;
+use App\Models\User;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
+/**
+ * Imports the questions returned inline by POST /api/question-bank/generate
+ * straight into canonical `questions` — no GET, no QB approval, no second button.
+ *
+ * Per generated item:
+ *   - not matched to a requested module     -> skip (unmatched_module)
+ *   - unsupported type (coding, ...)         -> skip (unsupported_type)
+ *   - mapping failure                        -> skip (mapper's reason)
+ *   - same id twice in this one response     -> skip (duplicate_in_response)
+ *   - an ai_question_id row already exists   -> skip (already_imported) — never
+ *        touched; Laravel + QuestionReview own that row from then on
+ *   - otherwise -> Question::create (source = ai, status = in_review)
+ *
+ * The unique constraint on questions.ai_question_id makes the "already exists"
+ * check race-safe: a concurrent insert surfaces as UniqueConstraintViolationException
+ * and is also reported as already_imported, never as a new import.
+ *
+ * No approve/reject call is made anywhere; review-state transitions stay the sole
+ * responsibility of QuestionReview.
+ */
+class QuestionBankImporter
+{
+    public function __construct(private readonly QuestionBankQuestionMapper $mapper)
+    {
+    }
+
+    public function import(array $aiResponse, QuestionBankGenerationPlan $plan, User $user): QuestionBankImportResult
+    {
+        /** @var list<mixed> $items */
+        $items = is_array($aiResponse['questions'] ?? null) ? $aiResponse['questions'] : [];
+
+        $imported = new Collection();
+        $skipped = [];
+        $seen = [];
+
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                $skipped[] = ['reason' => 'invalid_item'];
+                continue;
+            }
+
+            $aiQuestionId = isset($item['id']) ? (string) $item['id'] : null;
+            $moduleId = (string) ($item['module_id'] ?? '');
+            $topic = $plan->rowTargets[$moduleId] ?? null;
+
+            if (! $topic) {
+                $skipped[] = ['ai_question_id' => $aiQuestionId, 'reason' => 'unmatched_module', 'detail' => "module {$moduleId}"];
+                continue;
+            }
+
+            if (! $this->mapper->supports($item)) {
+                $skipped[] = ['ai_question_id' => $aiQuestionId, 'reason' => 'unsupported_type', 'detail' => $item['type'] ?? null];
+                continue;
+            }
+
+            try {
+                $attrs = $this->mapper->toAttributes($item, $topic, (int) $user->id);
+            } catch (QuestionBankMappingException $e) {
+                $skipped[] = ['ai_question_id' => $aiQuestionId, 'reason' => $e->reason, 'detail' => $e->getMessage()];
+                continue;
+            }
+
+            $key = $attrs['ai_question_id'];
+
+            // Same id twice in this one response.
+            if (isset($seen[$key])) {
+                $skipped[] = ['ai_question_id' => $key, 'reason' => 'duplicate_in_response'];
+                continue;
+            }
+            $seen[$key] = true;
+
+            // Already imported by an earlier generation. Laravel + QuestionReview
+            // are authoritative for that row now — regeneration must not touch its
+            // content, status, options, difficulty, marks or topic.
+            $existing = Question::query()->where('ai_question_id', $key)->first(['id', 'status']);
+            if ($existing) {
+                $skipped[] = [
+                    'ai_question_id' => $key,
+                    'reason' => 'already_imported',
+                    'question_id' => $existing->id,
+                    'status' => $existing->status?->value,
+                ];
+                continue;
+            }
+
+            try {
+                $question = DB::transaction(fn () => Question::create($attrs));
+            } catch (UniqueConstraintViolationException) {
+                // Race: another request created the same ai_question_id between our
+                // check and this insert. The unique constraint is the guard.
+                $race = Question::query()->where('ai_question_id', $key)->first(['id', 'status']);
+                $skipped[] = [
+                    'ai_question_id' => $key,
+                    'reason' => 'already_imported',
+                    'question_id' => $race?->id,
+                    'status' => $race?->status?->value,
+                ];
+                continue;
+            } catch (Throwable $e) {
+                Log::warning('[QuestionBank] failed to persist an imported question', [
+                    'ai_question_id' => $key,
+                    'error' => $e->getMessage(),
+                ]);
+                $skipped[] = ['ai_question_id' => $key, 'reason' => 'persist_failed'];
+                continue;
+            }
+
+            $imported->push($question->fresh(['topic']));
+        }
+
+        return new QuestionBankImportResult(
+            requested: $plan->totalRequested,
+            generated: count($items),
+            imported: $imported,
+            skipped: $skipped,
+        );
+    }
+}
