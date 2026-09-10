@@ -2,6 +2,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { createAcademicGroup, notifyAcademicStructureChanged, updateAcademicGroup, updateAcademicNode } from '../../api/portal'
 import { unwrapData } from '../../api/unwrap'
+import { firstInvalidTitle, TITLE_RULE_MESSAGE } from '../../utils/academicOptions'
 import { Modal } from '../ui'
 
 const trimmed = (values) => values.map((item) => item.trim()).filter(Boolean)
@@ -63,6 +64,13 @@ export function EditAcademicNodeForm({
     }
     if (names.some((name) => name.length > 25)) {
       setError('Names cannot exceed 25 characters.')
+      return
+    }
+    // Only course and session titles reach the AI service, so the charset rule
+    // applies to those; groups and diplomas keep their existing freedom.
+    const invalidTitle = ['session', 'course'].includes(fieldLabel) ? firstInvalidTitle(names) : null
+    if (invalidTitle) {
+      setError(`“${invalidTitle}” — ${TITLE_RULE_MESSAGE}`)
       return
     }
     const repeated = adding ? firstDuplicate(entries) : null
