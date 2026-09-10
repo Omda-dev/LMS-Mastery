@@ -116,9 +116,28 @@
   transition: transform 160ms ease, background 160ms ease;
 }
 
-.login-submit:hover:not(:disabled) {
+.login-fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+
+.login-field input:disabled,
+.login-field input:read-only {
+  background: #f5f5f4;
+  color: #78716c;
+  cursor: not-allowed;
+}
+
+.login-submit:hover:not(:disabled):not([aria-busy="true"]) {
   transform: translateY(-1px);
   background: #6f0b10;
+}
+
+.login-submit[aria-busy="true"] {
+  pointer-events: none;
+  cursor: wait;
 }
 
 .login-submit:disabled {
@@ -141,6 +160,11 @@
   color: #8f0c26;
   font-weight: 800;
   cursor: pointer;
+}
+
+.login-switch button:disabled {
+  cursor: not-allowed;
+  color: #a8a29e;
 }
 
 @media (max-width: 480px) {

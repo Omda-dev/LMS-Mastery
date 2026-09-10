@@ -62,11 +62,13 @@ export default function Login({ onSuccess, onGoToRegister, notice, defaultEmail 
       if (result?.mfaRequired) {
         setMfa(result)
         setMfaCode(result.demoMode ? result.demoCode : '')
+        setSubmitting(false)
         return
       }
       if (!result) throw new Error('Sign in failed. Check your email and password.')
       onSuccess(result)
     } catch (error) {
+      setSubmitting(false)
       if (error.status === 429 || error.code === 'login_locked') {
         setLockout({ email: submittedEmail, seconds: Math.max(1, error.retryAfter || 300) })
         setFormError('')
@@ -77,12 +79,12 @@ export default function Login({ onSuccess, onGoToRegister, notice, defaultEmail 
       }
     } finally {
       setPassword('')
-      setSubmitting(false)
     }
   }
 
   const submitMfa = async (event) => {
     event.preventDefault()
+    if (submitting) return
     if (!/^\d{6}$/.test(mfaCode)) {
       setFormError('Enter the current 6-digit code.')
       return
@@ -95,7 +97,6 @@ export default function Login({ onSuccess, onGoToRegister, notice, defaultEmail 
       onSuccess(user)
     } catch (error) {
       setFormError(error.message || 'Invalid MFA code.')
-    } finally {
       setSubmitting(false)
     }
   }
@@ -122,7 +123,7 @@ export default function Login({ onSuccess, onGoToRegister, notice, defaultEmail 
         ) : (
           <CredentialsForm email={email} password={password} errors={errors} formError={formError} notice={notice} submitting={submitting} lockoutSeconds={lockoutSeconds} onEmailChange={setEmail} onPasswordChange={setPassword} onSubmit={submitCredentials} />
         )}
-        {!mfa && <p className="login-switch">New student?{' '}<button type="button" onClick={onGoToRegister}>Create an account</button></p>}
+        {!mfa && <p className="login-switch">New student?{' '}<button type="button" onClick={onGoToRegister} disabled={submitting}>Create an account</button></p>}
         </div>
       </section>
     </main>

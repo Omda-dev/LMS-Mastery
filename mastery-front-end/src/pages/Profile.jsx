@@ -15,9 +15,12 @@ const SCOPE_ROLES = [ROLE_IDS.STUDENT, ROLE_IDS.INSTRUCTOR]
 
 export default function Profile({ onNavigate }) {
   const { profile, updateProfile, activeRole } = useUser()
-  const canEditProfile = PROFILE_EDITORS.includes(normalizeRoleId(activeRole))
-  const showsAcademicScope = SCOPE_ROLES.includes(normalizeRoleId(activeRole))
-  const showsLocation = normalizeRoleId(activeRole) !== ROLE_IDS.CONTENT_REVIEWER
+  const roleId = normalizeRoleId(activeRole)
+  const canEditProfile = PROFILE_EDITORS.includes(roleId)
+  const showsAcademicScope = SCOPE_ROLES.includes(roleId)
+  const isSystemAdmin = roleId === ROLE_IDS.SYSTEM_ADMINISTRATOR
+  const showsContactFields = !isSystemAdmin
+  const showsLocation = roleId !== ROLE_IDS.CONTENT_REVIEWER && !isSystemAdmin
   const photoRef = useRef(null)
   const [form, setForm] = useState({
     name: profile.name,
@@ -70,10 +73,12 @@ export default function Profile({ onNavigate }) {
     try {
       await updateProfile?.({
         name: form.name,
-        phone: form.phone,
-        countryCode: form.countryCode,
-        location: form.location,
         avatarUrl: form.avatarUrl,
+        ...(isSystemAdmin ? {} : {
+          phone: form.phone,
+          countryCode: form.countryCode,
+          location: form.location,
+        }),
         ...patch,
       })
       setSaved(true)
@@ -129,7 +134,7 @@ export default function Profile({ onNavigate }) {
               </div>
               <h2 className="mt-3 font-bold text-ink-950">{profile.name || 'Account'}</h2>
               <p className="mt-1 text-xs text-slate-500">{profile.email}</p>
-              {profile.phone && <p className="mt-1 text-xs text-slate-500">{profile.phone}</p>}
+              {showsContactFields && profile.phone && <p className="mt-1 text-xs text-slate-500">{profile.phone}</p>}
               <div className="mt-3"><Pill tone="mint">{profile.roleLabel}{profile.level ? ` · ${profile.level}` : ''}</Pill></div>
               {photoError && <p className="mt-2 text-[11px] font-semibold text-rose-600">{photoError}</p>}
             </div>
@@ -150,13 +155,17 @@ export default function Profile({ onNavigate }) {
             <div className="grid gap-5 p-5 sm:grid-cols-2 sm:p-6">
               <Field icon={UserRound} label="Full name" value={form.name} onChange={(value) => update('name', value)} readOnly={!canEditProfile} />
               <Field icon={Mail} label="Email address" value={form.email} onChange={() => {}} type="email" readOnly />
-              <label>
-                <span className="mb-2 block text-xs font-bold text-slate-600">Country code</span>
-                <select value={form.countryCode} disabled={!canEditProfile} onChange={(event) => update('countryCode', event.target.value)} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-mint-400 disabled:bg-slate-50 disabled:text-slate-500">
-                  {COUNTRY_CODES.map((country) => <option key={country.code} value={country.code}>{country.flag} {country.name} {country.code}</option>)}
-                </select>
-              </label>
-              <Field icon={Phone} label="Phone number" value={form.phone} onChange={(value) => update('phone', digitsOnly(value).slice(0, 12))} type="tel" readOnly={!canEditProfile} />
+              {showsContactFields && (
+                <>
+                  <label>
+                    <span className="mb-2 block text-xs font-bold text-slate-600">Country code</span>
+                    <select value={form.countryCode} disabled={!canEditProfile} onChange={(event) => update('countryCode', event.target.value)} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-mint-400 disabled:bg-slate-50 disabled:text-slate-500">
+                      {COUNTRY_CODES.map((country) => <option key={country.code} value={country.code}>{country.flag} {country.name} {country.code}</option>)}
+                    </select>
+                  </label>
+                  <Field icon={Phone} label="Phone number" value={form.phone} onChange={(value) => update('phone', digitsOnly(value).slice(0, 12))} type="tel" readOnly={!canEditProfile} />
+                </>
+              )}
               {showsLocation && (
                 <label>
                   <span className="mb-2 block text-xs font-bold text-slate-600">Location</span>

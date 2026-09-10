@@ -49,13 +49,11 @@
 
 html {
   background: #f7f7f5;
-  /* Edge on Windows keeps overscroll history-navigation + scroll chaining on by
-     default (Chrome does not). Without this, a horizontal two-finger swipe on the
-     document triggers back/forward instead of scrolling, and vertical overscroll
-     bounces out of the page. `clip` instead of `hidden` so the body does not turn
-     into a scroll container and break the sticky Topbar. */
-    overflow-x: clip;
-    overscroll-behavior: none;
+  /* Clip horizontal overflow without making html/body a nested scrollport
+     (overflow-x: hidden would break sticky Topbar). Block only the Edge
+     back/forward swipe; keep vertical wheel chaining to the document. */
+  overflow-x: clip;
+  overscroll-behavior-x: none;
 }
 
 body {
@@ -67,15 +65,20 @@ body {
   font-family: "Inter", "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-x: clip;
-  overscroll-behavior: none;
+  overscroll-behavior-x: none;
 }
 
-/* Keep swipes inside horizontally scrollable panes (tables, tab strips) from
-   chaining out to the document -> Edge's back/forward gesture. */
-.overflow-x-auto,
-.overflow-auto,
-.overflow-y-auto {
-  overscroll-behavior: contain;
+/* Horizontal panes (tables) compute overflow-y to auto as well. Containing
+   both axes trapped the mouse wheel and froze page scroll over those tables.
+   Contain X only so Edge swipe-nav stays blocked and vertical scroll reaches
+   the document. True inner vertical lists still contain Y. */
+.overflow-x-auto {
+  overscroll-behavior-x: contain;
+}
+
+.overflow-y-auto,
+.overflow-auto {
+  overscroll-behavior-y: contain;
 }
 
 button,

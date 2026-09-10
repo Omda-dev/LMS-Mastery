@@ -6,7 +6,6 @@ import { UserProvider } from '../../context/UserContext'
 import { homePageForRole, isPageAllowed } from '../../context/roleNavigation'
 import { resolveRole } from '../../context/roles'
 import { Modal } from '../ui'
-import { MobileSearch } from './MobileSearch'
 import { RolePageSync } from './RolePageSync'
 import { Sidebar } from './Sidebar'
 import { Topbar } from './Topbar'
@@ -14,7 +13,6 @@ import { Topbar } from './Topbar'
 export function PortalLayout({ user, activePage, pageParams, onNavigate, onLogout }) {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [search, setSearch] = useState('')
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
 
@@ -48,22 +46,22 @@ export function PortalLayout({ user, activePage, pageParams, onNavigate, onLogou
     document.title = `AMIT Mastery | ${roleText}`
   }, [userRole])
 
+  const isChatPage = safePage === 'assistant'
+
   useEffect(() => {
+    if (isChatPage) return
     window.scrollTo({ top: 0, behavior: 'smooth' })
-    setSearch('')
-  }, [activePage])
+  }, [activePage, isChatPage])
 
   return (
     <UserProvider user={user}>
       <NotificationsProvider>
       <RolePageSync activePage={safePage} onNavigate={onNavigate} />
-      <div className="min-h-screen">
+      <div className={isChatPage ? 'h-screen overflow-hidden' : 'min-h-screen'}>
         <Sidebar active={safePage} onNavigate={onNavigate} collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)} mobileOpen={mobileOpen} onMobileClose={() => setMobileOpen(false)} onLogout={requestLogout} />
-        <div className={`min-h-screen transition-[margin] duration-500 ease-in-out ${collapsed ? 'lg:ml-[84px]' : 'lg:ml-[260px]'}`}>
-          <Topbar onMenu={() => setMobileOpen(true)} onNavigate={onNavigate} search={search} onSearchChange={setSearch} onLogout={requestLogout} />
-          <main className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-            <MobileSearch value={search} onChange={setSearch} />
-            {search && <div className="mb-5 flex items-center justify-between rounded-xl border border-teal-100 bg-teal-50 px-4 py-3 text-xs text-teal-800"><span>Searching the portal for <strong>“{search}”</strong></span><button onClick={() => setSearch('')} className="font-bold">Clear</button></div>}
+        <div className={`${isChatPage ? 'flex h-full flex-col' : 'min-h-screen'} transition-[margin] duration-500 ease-in-out ${collapsed ? 'lg:ml-[84px]' : 'lg:ml-[260px]'}`}>
+          <Topbar onMenu={() => setMobileOpen(true)} onNavigate={onNavigate} onLogout={requestLogout} />
+          <main className={isChatPage ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'mx-auto max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8'}>
             <Suspense fallback={<div className="min-h-[420px] animate-pulse rounded-2xl border border-slate-200 bg-white/70" aria-label="Loading page" />}>
               <ActivePage onNavigate={onNavigate} pageParams={pageParams} />
             </Suspense>

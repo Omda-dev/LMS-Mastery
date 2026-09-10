@@ -103,7 +103,6 @@ class RolesAndPermissionsSeeder extends Seeder
                 'question.submit_review',
                 'material.upload',
                 'material.update',
-                'material.delete',
                 'placement.manage',
                 'assignment.create',
                 'assessment.create',

@@ -98,7 +98,8 @@ const formatReviewUploadTime = (value) => {
 }
 
 const SEARCH_LIMIT = 80
-const materialPending = (item) => ['processing', 'pending', 'in_review', ''].includes(String(item.status || '').toLowerCase())
+const isReviewed = (item) => Boolean(item.reviewed_at || item.reviewer?.name || item.reviewer_name)
+const needsReview = (item) => !isReviewed(item)
 const labelOf = (value) => {
   if (value && typeof value === 'object') return String(value.name || value.title || '').trim()
   return String(value || '').trim()
@@ -191,9 +192,9 @@ export const ReviewerMaterials = () => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {paged.map((item, index) => {
-                  const pending = materialPending(item)
+                  const pending = needsReview(item)
                   const busy = busyId === item.id
-                  const approvedName = String(item.status || '').toLowerCase() === 'indexed' ? (item.reviewer?.name || item.reviewer_name || '—') : '—'
+                  const approvedName = isReviewed(item) ? (item.reviewer?.name || item.reviewer_name || '—') : '—'
                   return (
                     <tr key={item.id || item.name} className="align-top">
                       <td className="py-3.5 pr-3 text-xs font-bold text-slate-400">{index + 1}</td>
@@ -229,7 +230,7 @@ export const ReviewerMaterials = () => {
                             </div>
                           )}
                           <div className="flex items-center gap-2">
-                            {!pending && <span className="text-[10px] font-semibold text-slate-400">{String(item.status).toLowerCase() === 'indexed' ? 'Approved' : 'Rejected'}</span>}
+                            {!pending && <span className="text-[10px] font-semibold text-slate-400">{String(item.status).toLowerCase() === 'failed' ? 'Rejected' : 'Approved'}</span>}
                             {canDelete && <button type="button" disabled={busy} onClick={() => remove(item)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-[10px] font-bold text-rose-700 disabled:opacity-50"><Trash2 size={13} />{busy ? 'Saving…' : 'Delete'}</button>}
                           </div>
                         </div>

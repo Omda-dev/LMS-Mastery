@@ -1,4 +1,4 @@
-import { ChevronsDown, Plus } from 'lucide-react'
+import { ChevronsDown } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { sendChatMessage } from '../api/chat'
 import { ChatComposer, ChatHeader, ChatMessage, ConversationSidebar, TypingIndicator } from '../components/assistant'
@@ -18,7 +18,7 @@ export default function Assistant() {
   const { profile, activeRole } = useUser()
   if (!canUseAssistant(activeRole, profile)) {
     return (
-      <div className="animate-in">
+      <div className="animate-in px-4 py-6 sm:px-6 lg:px-8">
         <PageIntro
           eyebrow="Diploma Assistant"
           title="Assignment required"
@@ -165,14 +165,13 @@ export default function Assistant() {
   const canStartChat = threads.every(threadHasMessages)
 
   return (
-    <div className="animate-in flex h-[calc(100vh-136px)] flex-col overflow-hidden">
-      <PageIntro eyebrow="Grounded learning support" title="Diploma Assistant" description={profile.diploma || profile.group ? `Answers stay inside ${[profile.diploma, profile.group].filter(Boolean).join(' · ')}.` : 'Ask questions about released learning materials for your assigned diploma and group.'} action={<button type="button" disabled={!canStartChat} onClick={startConversation} title={canStartChat ? 'Start a new chat' : 'Send a message in the empty chat first'} className="flex items-center gap-2 rounded-xl bg-mint-500 px-4 py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"><Plus size={15} />New chat</button>} />
-      <Panel className="grid min-h-0 flex-1 overflow-hidden lg:grid-cols-[250px_minmax(0,1fr)]">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      <Panel className="grid min-h-0 flex-1 overflow-hidden rounded-none border-0 shadow-none max-lg:grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[250px_minmax(0,1fr)]">
         <ConversationSidebar canCreate={canStartChat} threads={threads} activeThreadId={activeThreadId} onCreate={startConversation} onSelect={selectThread} onDelete={requestDeleteThread} onReorder={reorderThreads} />
-        <section className="flex min-h-0 min-w-0 flex-col">
+        <section className="flex min-h-0 min-w-0 flex-col overflow-hidden">
           <ChatHeader title={activeThread?.title} diploma={profile.diploma} group={profile.group} onDelete={activeThread ? () => requestDeleteThread(activeThread.id) : undefined} />
-          <div className="relative min-h-0 flex-1">
-            <div ref={scrollRef} onScroll={handleScroll} className="h-full overflow-y-auto bg-slate-50/45 px-4 py-6 sm:px-7">
+          <div className="relative min-h-0 flex-1 overflow-hidden">
+            <div ref={scrollRef} onScroll={handleScroll} className="absolute inset-0 overflow-y-auto overscroll-y-contain bg-slate-50/45 px-4 py-6 sm:px-7">
               <div className="mx-auto max-w-3xl space-y-6">
                 {activeThread?.messages.map((message) => <ChatMessage key={message.id} message={message} />)}
                 {typing && <TypingIndicator />}

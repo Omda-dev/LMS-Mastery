@@ -10,6 +10,8 @@ import { useCollection } from '../../hooks/useCollection'
 
 export const SystemOverview = ({ onNavigate }) => {
   const { items: health, loading, error, reload } = useCollection(portalPaths.systemHealth)
+  const { items: settings } = useCollection(portalPaths.platformSettings)
+  const crmConnected = [true, 1, '1'].includes(settings.find((item) => item.key === 'crm_connected')?.value)
 
   return (
     <div className="animate-in">
@@ -23,7 +25,9 @@ export const SystemOverview = ({ onNavigate }) => {
       {loading ? <StatGridSkeleton count={3} className="mb-6 xl:grid-cols-3" /> : <div className="mb-6 grid gap-4 sm:grid-cols-3">
         <StatCard icon={HeartPulse} label="Services reported" value={loading ? '…' : String(health.length)} hint="Health API" />
         <StatCard icon={Shield} label="Role model" value="5" hint="Student to system admin" tone="violet" />
-        <StatCard icon={Settings2} label="CRM" value="Off" hint="Intentional isolation" tone="amber" />
+        <button type="button" onClick={() => onNavigate('system-settings')} className="w-full text-left">
+          <StatCard icon={Settings2} label="CRM" value={crmConnected ? 'On' : 'Off'} hint="Intentional isolation" tone="amber" />
+        </button>
       </div>}
       <Panel>
         <SectionHeader title="Failure behaviour" subtitle="Keep login and academic tools usable if AI is down." />
@@ -112,11 +116,22 @@ const inactiveDays = (item) => {
   return Math.max(0, Math.floor((Date.now() - timestamp) / 86_400_000))
 }
 
+const formatLastLogin = (value) => {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date).replace(/\b(am|pm)\b/i, (period) => period.toUpperCase())
+}
+
 const lastLoginLabel = (item) => {
-  const days = inactiveDays(item)
-  if (days === null) return 'Never signed in'
-  if (days === 0) return 'Signed in today'
-  return `Last signed in ${days} day${days === 1 ? '' : 's'} ago`
+  if (!item.last_login_at) return 'Never signed in'
+  return formatLastLogin(item.last_login_at) || 'Never signed in'
 }
 
 const matchesActivityFilter = (item, filter) => {

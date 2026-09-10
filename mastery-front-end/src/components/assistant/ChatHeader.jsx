@@ -3,7 +3,7 @@ import { Bot, ShieldCheck, Trash2 } from 'lucide-react'
 export function ChatHeader({ title, diploma, group, onDelete }) {
   const scope = [diploma, group].filter(Boolean).join(' · ')
   return (
-    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-4 sm:px-5">
+    <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-4 sm:px-5">
       <div className="flex min-w-0 items-center gap-3">
         <div className="relative grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-mint-500 text-white"><Bot size={20} /><span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white bg-emerald-400" /></div>
         <div className="min-w-0">

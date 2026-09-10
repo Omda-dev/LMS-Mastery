@@ -271,7 +271,7 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
                   const permissions = item.permissions || {}
                   const busy = busyId === item.id
                   const allowEdit = isAcademic || isSystem || itemAllows(permissions.update, CAPABILITY.MATERIAL_UPDATE, can)
-                  const allowDelete = canModerate || itemAllows(permissions.delete, CAPABILITY.MATERIAL_DELETE, can)
+                  const allowDelete = canModerate
                   const allowReview = canModerate || itemAllows(permissions.review_deletion, CAPABILITY.MATERIAL_REVIEW, can)
                   const allowApprove = canModerate || itemAllows(permissions.approve, CAPABILITY.MATERIAL_REVIEW, can)
                   return (

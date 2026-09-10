@@ -30,6 +30,8 @@ class SecurityController extends Controller
             'mfa_enrolled' => $privileged->whereNotNull('mfa_confirmed_at')->count(),
             'authentication_events_24h' => AuditEvent::where('event_type', 'authentication')->where('occurred_at', '>=', now()->subDay())->count(),
             'denied_events_24h' => AuditEvent::where('event_type', 'authorization_denied')->where('occurred_at', '>=', now()->subDay())->count(),
+            'administrative_actions_24h' => AuditEvent::where('event_type', 'administrative_action')->where('occurred_at', '>=', now()->subDay())->count(),
+            'failed_events_24h' => AuditEvent::whereIn('outcome', ['failed', 'blocked', 'expired', 'inactive'])->where('occurred_at', '>=', now()->subDay())->count(),
             'audit_min_date' => $firstEvent ? date('Y-m-d', strtotime((string) $firstEvent)) : null,
             'audit_max_date' => $lastEvent ? date('Y-m-d', strtotime((string) $lastEvent)) : null,
         ], 'Security overview retrieved successfully');
