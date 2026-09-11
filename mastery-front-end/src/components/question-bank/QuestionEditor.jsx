@@ -1,68 +1,339 @@
+import { Plus, X } from 'lucide-react'
 import { useState } from 'react'
 import { createQuestion, updateQuestion } from '../../api/assessmentCore'
-import { QUESTION_DIFFICULTY, QUESTION_SOURCE, QUESTION_TYPE } from '../../domain/assessment'
-import { Modal } from '../ui'
-import { createAnswerPayload, createQuestionForm, TYPE_LABELS } from './questionForm'
+import { QUESTION_DIFFICULTY, QUESTION_TYPE } from '../../domain/assessment'
+import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure } from '../../domain/formErrors'
+import { FieldError, Modal } from '../ui'
+import {
+  availableTypeOptions,
+  createAnswerPayload,
+  createEmptyQuestionForm,
+  createQuestionForm,
+  TYPE_LABELS,
+  validateQuestionClientSide,
+} from './questionForm'
 
 const inputClass = 'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5'
 const labelClass = 'text-xs font-bold text-slate-700'
+const sectionLabelClass = 'text-[11px] font-bold uppercase tracking-wider text-slate-400'
+
+// Phase QB-UX-1/2, product decision 6: manual authoring never shows a Marks
+// field — the backend still requires a positive `marks` value (Marks
+// architecture waits for M-2), so this fixed, invisible placeholder is what
+// actually gets submitted. It is never shown, described, or editable, and it
+// is not the question's real final assessment mark — that remains a
+// separate, Assessment/Form-specific concern entirely untouched here.
+const MARKS_PLACEHOLDER = 1
 
 export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
   const editing = Boolean(question)
   const [form, setForm] = useState(() => createQuestionForm(question))
   const [error, setError] = useState('')
-  const updateField = (key) => (event) => setForm((current) => ({ ...current, [key]: event.target.value }))
+  // Inline field errors — client-side "immediately knowable" checks merged
+  // with Laravel's mapped 422 response. Kept separate from `error`, which
+  // stays reserved for network/500/unexpected-failure banners (same pattern
+  // established for the Assessment editor).
+  const [fieldErrors, setFieldErrors] = useState({})
+
+  const clearFieldError = (...keys) => setFieldErrors((current) => {
+    if (!keys.some((key) => current[key])) return current
+    const next = { ...current }
+    keys.forEach((key) => delete next[key])
+    return next
+  })
+
+  const set = (key) => (event) => {
+    const value = event.target.value
+    setForm((current) => ({ ...current, [key]: value }))
+    clearFieldError(key)
+  }
+
+  const changeType = (event) => {
+    const type = event.target.value
+    setForm((current) => ({
+      ...current,
+      type,
+      // A clean slate per type avoids stale answer data from a previous
+      // selection quietly resurfacing if the user switches back and forth.
+      options: ['', ''],
+      correctOption: '',
+      correctOptions: [],
+      correctText: '',
+      starterCode: '',
+      rubric: '',
+    }))
+    clearFieldError('type', 'answer', 'answer.options', 'answer.correct', 'answer.model_answer', 'answer.rubric')
+  }
+
+  const addOption = () => setForm((current) => ({ ...current, options: [...current.options, ''] }))
+
+  const updateOption = (index, value) => {
+    setForm((current) => {
+      const oldValue = current.options[index]
+      return {
+        ...current,
+        options: current.options.map((option, i) => (i === index ? value : option)),
+        correctOption: current.correctOption === oldValue ? value : current.correctOption,
+        correctOptions: current.correctOptions.map((option) => (option === oldValue ? value : option)),
+      }
+    })
+    clearFieldError('answer.options', 'answer.correct', 'answer')
+  }
+
+  const removeOption = (index) => {
+    setForm((current) => {
+      if (current.options.length <= 2) return current
+      const removedValue = current.options[index]
+      return {
+        ...current,
+        options: current.options.filter((_, i) => i !== index),
+        correctOption: current.correctOption === removedValue ? '' : current.correctOption,
+        correctOptions: current.correctOptions.filter((option) => option !== removedValue),
+      }
+    })
+    clearFieldError('answer.options', 'answer.correct', 'answer')
+  }
+
+  const setCorrectOption = (value) => {
+    setForm((current) => ({ ...current, correctOption: value }))
+    clearFieldError('answer.correct', 'answer')
+  }
+
+  const toggleCorrectOption = (value) => {
+    setForm((current) => ({
+      ...current,
+      correctOptions: current.correctOptions.includes(value)
+        ? current.correctOptions.filter((option) => option !== value)
+        : [...current.correctOptions, value],
+    }))
+    clearFieldError('answer.correct', 'answer')
+  }
 
   const submit = async (event) => {
     event.preventDefault()
     setError('')
+
+    const clientErrors = validateQuestionClientSide(form)
+    if (Object.keys(clientErrors).length > 0) {
+      setFieldErrors(clientErrors)
+      focusFirstError(clientErrors)
+      return
+    }
+
+    setFieldErrors({})
     const payload = {
-      text: form.text,
+      text: form.text.trim(),
       type: form.type,
       topic_id: form.topic_id,
       difficulty: form.difficulty,
-      marks: Number(form.marks),
       language: form.language,
-      explanation: form.explanation || null,
+      explanation: form.explanation.trim() || null,
       answer: createAnswerPayload(form),
-      ...(editing ? {} : { source: form.source, generation_brief: form.source === QUESTION_SOURCE.AI ? form.generation_brief : null }),
+      // Internal compatibility placeholder — see MARKS_PLACEHOLDER above.
+      marks: MARKS_PLACEHOLDER,
     }
 
     try {
       const saved = editing ? await updateQuestion(question.id, payload) : await createQuestion(payload)
       onSaved(saved)
     } catch (failure) {
-      setError(failure.message)
+      if (isValidationFailure(failure)) {
+        const mapped = fieldErrorsFromFailure(failure)
+        setFieldErrors(mapped)
+        focusFirstError(mapped)
+      } else {
+        setError(failure.message)
+      }
     }
   }
 
-  const needsOptions = [QUESTION_TYPE.SINGLE_CHOICE, QUESTION_TYPE.MULTIPLE_RESPONSE].includes(form.type)
+  const cls = (name) => `${inputClass}${errorRingClass(Boolean(fieldErrors[name]))}`
+  const describedBy = (name) => (fieldErrors[name] ? `field-${name}-error` : undefined)
+  const answerSectionError = typeof fieldErrors.answer === 'string' ? fieldErrors.answer : undefined
 
   return (
-    <Modal title={editing ? 'Edit question' : 'Create question'} onClose={onClose}>
-      <form onSubmit={submit} className="space-y-4">
+    <Modal title={editing ? 'Edit question' : 'Create question'} onClose={onClose} size="2xl">
+      <form onSubmit={submit} className="space-y-6" noValidate>
         {error && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
-        {!topics.length && <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">Create the Topic Taxonomy first; a question must belong to exactly one topic.</p>}
-        <label className={labelClass}>Question text<textarea required value={form.text} onChange={updateField('text')} rows={3} className={inputClass} /></label>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className={labelClass}>Type<select value={form.type} onChange={updateField('type')} className={inputClass}>{Object.values(QUESTION_TYPE).map((type) => <option key={type} value={type}>{TYPE_LABELS[type]}</option>)}</select></label>
-          <label className={labelClass}>Topic<select required value={form.topic_id} onChange={updateField('topic_id')} className={inputClass}><option value="">Select topic</option>{topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}</select></label>
-          <label className={labelClass}>Difficulty<select value={form.difficulty} onChange={updateField('difficulty')} className={inputClass}>{Object.values(QUESTION_DIFFICULTY).map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <label className={labelClass}>Marks<input required min="0.01" step="0.01" type="number" value={form.marks} onChange={updateField('marks')} className={inputClass} /></label>
-          <label className={labelClass}>Language<select value={form.language} onChange={updateField('language')} className={inputClass}><option value="en">English</option><option value="ar">Arabic</option></select></label>
-          <label className={labelClass}>Source<select disabled={editing} value={form.source} onChange={updateField('source')} className={`${inputClass} disabled:bg-slate-100`}><option value="human">Human-authored</option><option value="ai">AI-generated</option></select></label>
-        </div>
-        {form.source === QUESTION_SOURCE.AI && <label className={labelClass}>Generation brief<textarea required={!editing} disabled={editing} value={form.generation_brief} onChange={updateField('generation_brief')} rows={2} className={`${inputClass} disabled:bg-slate-100`} /></label>}
-        {needsOptions && <label className={labelClass}>Options — one per line<textarea required value={form.optionsText} onChange={updateField('optionsText')} rows={4} className={inputClass} /></label>}
-        {form.type === QUESTION_TYPE.TRUE_FALSE ? (
-          <label className={labelClass}>Correct answer<select value={form.correctText} onChange={updateField('correctText')} required className={inputClass}><option value="">Select</option><option value="true">True</option><option value="false">False</option></select></label>
-        ) : form.type === QUESTION_TYPE.CODE ? (
-          <><label className={labelClass}>Starter code<textarea value={form.starterCode} onChange={updateField('starterCode')} rows={3} className={inputClass} /></label><label className={labelClass}>Grading rubric<textarea required value={form.rubric} onChange={updateField('rubric')} rows={3} className={inputClass} /></label></>
-        ) : (
-          <label className={labelClass}>{form.type === QUESTION_TYPE.MULTIPLE_RESPONSE ? 'Correct options — comma separated' : [QUESTION_TYPE.SHORT_ANSWER, QUESTION_TYPE.OPEN_RESPONSE].includes(form.type) ? 'Model answer' : 'Correct answer'}<input required value={form.correctText} onChange={updateField('correctText')} type={form.type === QUESTION_TYPE.NUMERIC ? 'number' : 'text'} className={inputClass} /></label>
+        {Object.keys(fieldErrors).length > 0 && (
+          <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">Please correct the highlighted fields.</p>
         )}
-        <label className={labelClass}>Optional explanation<textarea value={form.explanation} onChange={updateField('explanation')} rows={2} className={inputClass} /></label>
-        <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600">Cancel</button><button disabled={busy || !topics.length} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{busy ? 'Saving…' : editing ? 'Save changes' : 'Save draft'}</button></div>
+        {!topics.length && <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">Create the Topic Taxonomy first; a question must belong to exactly one topic.</p>}
+
+        <section className="space-y-3">
+          <p className={sectionLabelClass}>Question Details</p>
+          <div className="mb-3">
+            <label htmlFor="field-text" className={labelClass}>Question text</label>
+            <textarea
+              id="field-text" required value={form.text} onChange={set('text')} rows={3} className={cls('text')}
+              aria-invalid={Boolean(fieldErrors.text) || undefined} aria-describedby={describedBy('text')}
+            />
+            <FieldError id="field-text-error" message={fieldErrors.text} />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className={labelClass} htmlFor="field-topic_id">Topic
+              <select
+                id="field-topic_id" required value={form.topic_id} onChange={set('topic_id')} className={cls('topic_id')}
+                aria-invalid={Boolean(fieldErrors.topic_id) || undefined} aria-describedby={describedBy('topic_id')}
+              >
+                <option value="">Select topic</option>
+                {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
+              </select>
+              <FieldError id="field-topic_id-error" message={fieldErrors.topic_id} />
+            </label>
+            <label className={labelClass} htmlFor="field-type">Type
+              <select id="field-type" value={form.type} onChange={changeType} className={cls('type')}>
+                {availableTypeOptions(form.type).map((type) => <option key={type} value={type}>{TYPE_LABELS[type]}</option>)}
+              </select>
+              {form.type === QUESTION_TYPE.CODE && (
+                <span className="mt-1 block text-[10px] font-medium text-amber-600">Code authoring is V2 — this existing question can still be corrected here, but Code cannot be newly selected.</span>
+              )}
+              <FieldError id="field-type-error" message={fieldErrors.type} />
+            </label>
+            <label className={labelClass} htmlFor="field-difficulty">Difficulty
+              <select id="field-difficulty" value={form.difficulty} onChange={set('difficulty')} className={cls('difficulty')}>
+                {Object.values(QUESTION_DIFFICULTY).map((value) => <option key={value} value={value} className="capitalize">{value}</option>)}
+              </select>
+              <FieldError id="field-difficulty-error" message={fieldErrors.difficulty} />
+            </label>
+            <label className={labelClass} htmlFor="field-language">Language
+              <select id="field-language" value={form.language} onChange={set('language')} className={cls('language')}>
+                <option value="en">English</option>
+                <option value="ar">Arabic</option>
+              </select>
+              <FieldError id="field-language-error" message={fieldErrors.language} />
+            </label>
+          </div>
+        </section>
+
+        <section id="field-answer" tabIndex={-1} className="space-y-3 border-t border-slate-100 pt-5">
+          <p className={sectionLabelClass}>Answer Configuration</p>
+          {answerSectionError && <FieldError id="field-answer-error" message={answerSectionError} />}
+
+          {(form.type === QUESTION_TYPE.SINGLE_CHOICE || form.type === QUESTION_TYPE.MULTIPLE_RESPONSE) && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className={labelClass}>
+                  Options — {form.type === QUESTION_TYPE.SINGLE_CHOICE ? 'select the one correct answer' : 'check every correct answer'}
+                </span>
+                <button type="button" onClick={addOption} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:border-mint-400">
+                  <Plus size={12} /> Add option
+                </button>
+              </div>
+              <div id="field-answer.options" tabIndex={-1} className="space-y-2">
+                {form.options.map((option, index) => (
+                  <div key={index} className="flex items-center gap-2">
+                    {form.type === QUESTION_TYPE.SINGLE_CHOICE ? (
+                      <input
+                        type="radio" name="correct-option" checked={form.correctOption === option && option !== ''}
+                        onChange={() => setCorrectOption(option)} className="h-4 w-4 shrink-0 accent-ink-900"
+                        aria-label={`Mark option ${index + 1} as correct`}
+                      />
+                    ) : (
+                      <input
+                        type="checkbox" checked={form.correctOptions.includes(option) && option !== ''}
+                        onChange={() => toggleCorrectOption(option)} className="h-4 w-4 shrink-0 accent-ink-900"
+                        aria-label={`Mark option ${index + 1} as correct`}
+                      />
+                    )}
+                    <input
+                      value={option} onChange={(event) => updateOption(index, event.target.value)}
+                      placeholder={`Option ${index + 1}`}
+                      className={`${inputClass} mt-0${errorRingClass(Boolean(fieldErrors['answer.options']))}`}
+                    />
+                    <button
+                      type="button" onClick={() => removeOption(index)} disabled={form.options.length <= 2}
+                      title={form.options.length <= 2 ? 'At least two options are required' : 'Remove option'}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <FieldError id="field-answer.options-error" message={fieldErrors['answer.options']} />
+              <FieldError id="field-answer.correct-error" message={fieldErrors['answer.correct']} />
+            </div>
+          )}
+
+          {form.type === QUESTION_TYPE.TRUE_FALSE && (
+            <label className={labelClass} htmlFor="field-answer.correct">Correct answer
+              <select
+                id="field-answer.correct" required value={form.correctText}
+                onChange={(event) => { setForm((c) => ({ ...c, correctText: event.target.value })); clearFieldError('answer.correct', 'answer') }}
+                className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.correct']))}`}
+              >
+                <option value="">Select</option>
+                <option value="true">True</option>
+                <option value="false">False</option>
+              </select>
+              <FieldError id="field-answer.correct-error" message={fieldErrors['answer.correct']} />
+            </label>
+          )}
+
+          {form.type === QUESTION_TYPE.NUMERIC && (
+            <label className={labelClass} htmlFor="field-answer.correct">Correct numeric answer
+              <input
+                id="field-answer.correct" required type="number" step="any" value={form.correctText}
+                onChange={(event) => { setForm((c) => ({ ...c, correctText: event.target.value })); clearFieldError('answer.correct', 'answer') }}
+                className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.correct']))}`}
+              />
+              <FieldError id="field-answer.correct-error" message={fieldErrors['answer.correct']} />
+            </label>
+          )}
+
+          {form.type === QUESTION_TYPE.SHORT_ANSWER && (
+            <label className={labelClass} htmlFor="field-answer.model_answer">Expected / accepted answer
+              <input
+                id="field-answer.model_answer" required value={form.correctText}
+                onChange={(event) => { setForm((c) => ({ ...c, correctText: event.target.value })); clearFieldError('answer.model_answer', 'answer') }}
+                className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.model_answer']))}`}
+              />
+              <span className="mt-1 block text-[10px] font-medium text-slate-400">Graded by similarity to this answer, not an exact match.</span>
+              <FieldError id="field-answer.model_answer-error" message={fieldErrors['answer.model_answer']} />
+            </label>
+          )}
+
+          {form.type === QUESTION_TYPE.OPEN_RESPONSE && (
+            <label className={labelClass} htmlFor="field-answer.model_answer">Model answer / grading guidance
+              <textarea
+                id="field-answer.model_answer" required rows={3} value={form.correctText}
+                onChange={(event) => { setForm((c) => ({ ...c, correctText: event.target.value })); clearFieldError('answer.model_answer', 'answer') }}
+                className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.model_answer']))}`}
+              />
+              <span className="mt-1 block text-[10px] font-medium text-slate-400">Guidance for the human reviewer — Open Response is always manually reviewed, never auto-graded.</span>
+              <FieldError id="field-answer.model_answer-error" message={fieldErrors['answer.model_answer']} />
+            </label>
+          )}
+
+          {form.type === QUESTION_TYPE.CODE && (
+            <div className="space-y-3">
+              <label className={labelClass} htmlFor="field-starter-code">Starter code (optional)
+                <textarea id="field-starter-code" rows={3} value={form.starterCode} onChange={set('starterCode')} className={inputClass} />
+              </label>
+              <label className={labelClass} htmlFor="field-answer.rubric">Grading rubric
+                <textarea
+                  id="field-answer.rubric" required rows={3} value={form.rubric}
+                  onChange={(event) => { setForm((c) => ({ ...c, rubric: event.target.value })); clearFieldError('answer.rubric', 'answer') }}
+                  className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.rubric']))}`}
+                />
+                <FieldError id="field-answer.rubric-error" message={fieldErrors['answer.rubric']} />
+              </label>
+            </div>
+          )}
+        </section>
+
+        <section className="space-y-2 border-t border-slate-100 pt-5">
+          <p className={sectionLabelClass}>Explanation <span className="normal-case text-slate-300">(optional)</span></p>
+          <textarea value={form.explanation} onChange={set('explanation')} rows={2} className={inputClass} placeholder="Shown to students/reviewers alongside the answer key." />
+        </section>
+
+        <div className="sticky bottom-0 -mx-5 -mb-5 flex justify-end gap-2 border-t border-slate-100 bg-white px-5 py-4">
+          <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600">Cancel</button>
+          <button disabled={busy || !topics.length} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">
+            {busy ? 'Saving…' : editing ? 'Save changes' : 'Save draft'}
+          </button>
+        </div>
       </form>
     </Modal>
   )

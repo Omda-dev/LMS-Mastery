@@ -59,6 +59,18 @@ export const reopenQuestion = async (questionId) =>
 export const archiveQuestion = async (questionId) =>
   asRecord(`/api/questions/${questionId}`, { method: 'DELETE' })
 
+// Phase QB-UX-1/2: the real user-facing "delete" — status = retired, never a
+// hard delete. Distinct from archiveQuestion() above (destroy()/archived),
+// which stays in place for the Review queue's existing "Archive" action.
+export const retireQuestion = async (questionId) =>
+  asRecord(`/api/questions/${questionId}/retire`, { method: 'POST' })
+
+export const bulkRetireQuestions = async (questionIds) =>
+  unwrapData(await apiRequest('/api/questions/bulk-retire', {
+    method: 'POST',
+    body: { question_ids: questionIds },
+  }))
+
 export const listManagedAssessments = async () =>
   asCollection('/api/assessments')
 
