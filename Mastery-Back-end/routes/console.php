@@ -14,3 +14,4 @@ Schedule::job(new EvaluateSmartGroupsDaily)->daily();
 Schedule::job(new RecordQueueWorkerHeartbeat)->everyMinute();
 
 Schedule::command('results:release-scheduled')->everyMinute();
+Schedule::command('assessments:expire-attempts')->everyMinute();

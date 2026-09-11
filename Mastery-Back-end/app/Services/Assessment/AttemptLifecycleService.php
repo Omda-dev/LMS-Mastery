@@ -101,6 +101,34 @@ class AttemptLifecycleService
         });
     }
 
+    /**
+     * Phase T-1: the concurrency-safe entry point for the scheduled sweep
+     * (or any other caller acting on an attempt id rather than an
+     * already-loaded, already-locked model). Wraps the existing, UNCHANGED
+     * expireIfNeeded() in the same lock-then-re-check pattern submit()/
+     * startOrResume() already use elsewhere in this class, so an overlapping
+     * sweep run and a concurrent student request (submit/answer/show, all of
+     * which either lock the row themselves or call expireIfNeeded() on a
+     * freshly-refreshed model) can never both finalize the same attempt —
+     * whichever transaction acquires the row lock first wins; the other's
+     * expireIfNeeded() guard clause (`! $attempt->isInProgress()`) is then a
+     * no-op once it re-reads the already-updated row. Returns false (not an
+     * error) when the attempt no longer exists, is no longer in progress, or
+     * has not actually reached its deadline by the time the lock lands.
+     */
+    public function expireAttemptIfDue(string $attemptId): bool
+    {
+        return DB::transaction(function () use ($attemptId): bool {
+            $attempt = Attempt::query()->lockForUpdate()->find($attemptId);
+
+            if (! $attempt) {
+                return false;
+            }
+
+            return $this->expireIfNeeded($attempt);
+        });
+    }
+
     public function expireIfNeeded(Attempt $attempt): bool
     {
         $attempt->refresh();
