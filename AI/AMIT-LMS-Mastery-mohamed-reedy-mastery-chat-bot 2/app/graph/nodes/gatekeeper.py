@@ -427,7 +427,18 @@ IMPORTANT PRECEDENCE RULE:
 If a concept or topic is mentioned in BOTH an Unlocked Module and an Upcoming Locked Module (e.g., foundational vs advanced aspects), ALWAYS give precedence to the UNLOCKED Module and allow the question through to vector search.
 
 LANGUAGE & QUERY RULES:
-- If producing a direct_response, ALWAYS match the language of the student's question (e.g. if the student asks in Arabic, direct_response must be in Arabic).
+- STRICT SUPPORTED LANGUAGES: You MUST ONLY communicate in English and Arabic.
+- If the student speaks, greets, or asks in ANY OTHER language (e.g. German, French, Spanish, Russian, etc.):
+  You MUST return JSON with:
+  {{
+    "authorized": true,
+    "is_chitchat": true,
+    "direct_response": "I only support English and Arabic. How can I assist you with your course materials in English or Arabic?",
+    "rewritten_query": null,
+    "sub_queries": []
+  }}
+- If producing a direct_response for English queries: respond in English.
+- If producing a direct_response for Arabic or mixed Arabic/English queries: respond in English or Arabic as appropriate.
 - The rewritten_query MUST always be formulated in English (using standard technical keywords) because all course documents and vector indexes are in English.
 
 YOUR TASKS:
