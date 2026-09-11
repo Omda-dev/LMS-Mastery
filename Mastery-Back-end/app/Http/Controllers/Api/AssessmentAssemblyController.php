@@ -9,6 +9,7 @@ use App\Http\Requests\Api\Assessment\AssembleFormsRequest;
 use App\Http\Resources\AssessmentFormResource;
 use App\Models\Assessment;
 use App\Models\Question;
+use App\Services\Assessment\AssemblySeedResolver;
 use App\Services\Assessment\DeterministicAssemblyService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Gate;
@@ -26,12 +27,27 @@ class AssessmentAssemblyController extends Controller
     public function assemble(
         AssembleFormsRequest $request,
         Assessment $assessment,
-        DeterministicAssemblyService $service
+        DeterministicAssemblyService $service,
+        AssemblySeedResolver $seedResolver
     ): JsonResponse {
         Gate::authorize('assemble', $assessment);
 
+        // Phase S-1: seed is backend-owned. The normal Academic request omits
+        // it entirely; the resolver reuses the persisted base seed for this
+        // (assessment, delivery scope) if one already exists, or generates a
+        // fresh one. An explicit seed (still accepted for backward
+        // compatibility) always wins. DeterministicAssemblyService itself is
+        // unchanged — it still just receives a plain positive int in
+        // $options['seed'], exactly as before.
+        $options = $request->validated();
+        $options['seed'] = $seedResolver->resolve(
+            $assessment,
+            $options['audience_key'],
+            isset($options['seed']) ? (int) $options['seed'] : null,
+        );
+
         try {
-            $result = $service->assemble($assessment, $request->user(), $request->validated());
+            $result = $service->assemble($assessment, $request->user(), $options);
         } catch (BankGapException $exception) {
             return response()->json([
                 'success' => false,
