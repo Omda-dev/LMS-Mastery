@@ -33,6 +33,8 @@ class StoreAssessmentRequest extends FormRequest
             'randomize_item_order' => ['required', 'boolean'],
             'randomize_option_order' => ['required', 'boolean'],
             'duration_minutes' => ['nullable', 'integer', 'min:1', 'max:1440'],
+            'available_from' => ['nullable', 'date'],
+            'last_allowed_start' => ['nullable', 'date'],
             'attempt_limit' => ['required', 'integer', 'min:1', 'max:100'],
             'result_selection_rule' => ['required', Rule::in(['highest', 'latest', 'first'])],
             'result_release_mode' => ['required', Rule::in(['manual', 'immediate', 'scheduled'])],
@@ -48,6 +50,22 @@ class StoreAssessmentRequest extends FormRequest
             $type = AssessmentType::tryFrom($this->string('type')->value());
             if ($type?->isGraded() && $this->boolean('personalization_enabled')) {
                 $validator->errors()->add('personalization_enabled', 'Graded assessments cannot use per-Student content personalization.');
+            // Phase O-1: either boundary may be null; when both are present,
+            // last_allowed_start >= available_from (equal is valid — only a
+            // last_allowed_start strictly BEFORE available_from is rejected).
+            $availableFrom = null;
+            $lastAllowedStart = null;
+            try {
+                $availableFrom = $this->date('available_from');
+            } catch (\Throwable) {
+                // Already flagged by the `date` rule above; nothing more to add.
+            }
+            try {
+                $lastAllowedStart = $this->date('last_allowed_start');
+            } catch (\Throwable) {
+            }
+            if ($availableFrom && $lastAllowedStart && $lastAllowedStart->lt($availableFrom)) {
+                $validator->errors()->add('last_allowed_start', 'Last allowed start must be at or after Available From.');
             }
 
             $user = $this->user();

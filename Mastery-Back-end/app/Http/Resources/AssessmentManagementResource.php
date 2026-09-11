@@ -21,6 +21,8 @@ class AssessmentManagementResource extends JsonResource
             'randomize_item_order' => $this->randomize_item_order,
             'randomize_option_order' => $this->randomize_option_order,
             'duration_minutes' => $this->duration_minutes,
+            'available_from' => $this->available_from?->toISOString(),
+            'last_allowed_start' => $this->last_allowed_start?->toISOString(),
             'attempt_limit' => $this->attempt_limit,
             'result_selection_rule' => $this->result_selection_rule,
             'result_release_mode' => $this->result_release_mode,

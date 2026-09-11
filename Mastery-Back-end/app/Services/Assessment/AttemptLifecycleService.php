@@ -41,6 +41,17 @@ class AttemptLifecycleService
                 }
             }
 
+            // Phase O-1: a genuinely NEW attempt requires the CURRENT
+            // availability window. Checked first among the new-attempt gates
+            // (same generic message as every other rejection below, so the
+            // response never reveals which specific rule stopped the start).
+            // Pure temporal check — Assessment::isBeforeAvailabilityWindow()/
+            // isPastLastAllowedStart() never consider publish status, group
+            // eligibility, or attempt limits.
+            if ($assessment->isBeforeAvailabilityWindow() || $assessment->isPastLastAllowedStart()) {
+                throw new RuntimeException('This assessment is not available.');
+            }
+
             if ($assessment->status !== AssessmentStatus::PUBLISHED) {
                 throw new RuntimeException('This assessment is not available.');
             }
