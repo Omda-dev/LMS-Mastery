@@ -9,6 +9,15 @@ import {
 } from '../api/assessmentCore'
 import { EmptyState, ListSkeleton, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
 
+// Phase O-1: formats a backend ISO datetime for display only. The backend
+// (`availability_status` / `can_start_new_attempt`) — not this — is what
+// decides whether a start is actually allowed; this only labels the UI.
+const formatWhen = (iso) => {
+  if (!iso) return ''
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
 export default function Assessments({ onNavigate, pageParams }) {
   const [items, setItems] = useState([])
   const [attempts, setAttempts] = useState([])
@@ -71,18 +80,41 @@ export default function Assessments({ onNavigate, pageParams }) {
       <Panel>
         <SectionHeader title="Your assessments" subtitle="Opening the same active attempt resumes it without resetting time." />
         {loadingAssessments ? <ListSkeleton rows={4} /> : !items.length ? <EmptyState icon={FileQuestion} title="No published assessments" description="Published session quizzes and exams will appear here when they become available to your account." /> : <div className="divide-y divide-slate-100 px-5 pb-3 pt-4 sm:px-6">
-          {items.map((item) => (
-            <div key={item.id} className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center">
-              <div className="grid h-11 w-11 place-items-center rounded-xl bg-teal-50 text-teal-600"><ShieldCheck size={20} /></div>
-              <div className="flex-1">
-                <div className="flex items-center gap-2"><h3 className="text-sm font-bold text-ink-950">{item.title}</h3><Pill tone="mint">{item.status || 'Available'}</Pill></div>
-                <p className="mt-1 text-xs text-slate-500">{String(item.type || 'assessment').replaceAll('_', ' ')} · {item.duration_minutes || 'Untimed'} min · limit {item.attempt_limit ?? '—'}</p>
+          {items.map((item) => {
+            // Phase O-1: availability_status/can_start_new_attempt come from
+            // the backend (Assessment::availabilityStatus()) — the frontend
+            // only labels the UI with them, it never recomputes the window
+            // itself from `new Date()`. An active_attempt_id always keeps
+            // Resume available regardless of the window, matching the backend
+            // (AttemptLifecycleService::startOrResume() never blocks resuming
+            // an attempt the student already legitimately started).
+            const hasActiveAttempt = Boolean(item.active_attempt_id)
+            const isUpcoming = item.availability_status === 'upcoming'
+            const isClosed = item.availability_status === 'closed'
+            const canAct = hasActiveAttempt || item.availability_status == null || item.availability_status === 'available'
+            const disabled = busy === item.id || !canAct
+
+            return (
+              <div key={item.id} className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center">
+                <div className="grid h-11 w-11 place-items-center rounded-xl bg-teal-50 text-teal-600"><ShieldCheck size={20} /></div>
+                <div className="flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-ink-950">{item.title}</h3>
+                    <Pill tone="mint">{item.status || 'Available'}</Pill>
+                    {isUpcoming && <Pill tone="amber">Upcoming</Pill>}
+                    {isClosed && <Pill tone="slate">Closed for new attempts</Pill>}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">{String(item.type || 'assessment').replaceAll('_', ' ')} · {item.duration_minutes || 'Untimed'} min · limit {item.attempt_limit ?? '—'}</p>
+                  {isUpcoming && item.available_from && <p className="mt-1 text-xs font-semibold text-amber-700">Available from {formatWhen(item.available_from)}</p>}
+                  {!isUpcoming && !isClosed && item.last_allowed_start && <p className="mt-1 text-xs text-slate-400">Start by {formatWhen(item.last_allowed_start)}</p>}
+                  {isClosed && !hasActiveAttempt && <p className="mt-1 text-xs text-slate-400">New attempts closed {item.last_allowed_start ? `as of ${formatWhen(item.last_allowed_start)}` : ''}</p>}
+                </div>
+                <button disabled={disabled} title={!canAct ? (isUpcoming ? 'Not open yet' : 'Closed for new attempts') : undefined} onClick={() => start(item)} className="flex items-center justify-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">
+                  {busy === item.id ? 'Opening…' : hasActiveAttempt ? 'Resume' : item.attempts_count ? 'Resume / Start next' : 'Start exam'}<ArrowRight size={13} />
+                </button>
               </div>
-              <button disabled={busy === item.id} onClick={() => start(item)} className="flex items-center justify-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">
-                {busy === item.id ? 'Opening…' : item.active_attempt_id || item.attempts_count ? 'Resume / Start next' : 'Start exam'}<ArrowRight size={13} />
-              </button>
-            </div>
-          ))}
+            )
+          })}
         </div>}
       </Panel>
       {!loadingAttempts && !!attempts.length && (
