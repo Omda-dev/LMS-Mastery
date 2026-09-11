@@ -19,7 +19,17 @@ class AssessmentAssemblyController extends Controller
     public function index(Assessment $assessment): JsonResponse
     {
         Gate::authorize('viewAny', Assessment::class);
-        $forms = $assessment->forms()->with(['deliveryScope', 'formQuestions'])->orderByDesc('created_at')->get();
+        $forms = $assessment->forms()
+            ->with([
+                'deliveryScope',
+                'assessment',
+                // Frozen snapshot drives the preview; the question relation only
+                // supplies immutable display metadata (topic name, source).
+                'formQuestions.question:id,topic_id,source,type',
+                'formQuestions.question.topic:id,name',
+            ])
+            ->orderByDesc('created_at')
+            ->get();
 
         return $this->success(['items' => AssessmentFormResource::collection($forms)], 'Forms retrieved successfully');
     }
@@ -56,6 +66,13 @@ class AssessmentAssemblyController extends Controller
                 'details' => $exception->details,
             ], 409);
         }
+
+        // Additive: give the enriched resource the immutable display metadata it
+        // needs without changing the assembler's own eager-loads. `$result['forms']`
+        // may be a base Collection, so load per model rather than on the collection.
+        $result['forms']->each(fn ($form) => $form->loadMissing([
+            'deliveryScope', 'assessment', 'formQuestions.question.topic',
+        ]));
 
         return $this->success([
             'forms' => AssessmentFormResource::collection($result['forms']),
