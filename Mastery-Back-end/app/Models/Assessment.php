@@ -5,12 +5,14 @@ namespace App\Models;
 use App\Enums\AssessmentStatus;
 use App\Enums\AssessmentType;
 use App\Enums\ReleaseMode;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 
 class Assessment extends Model
 {
@@ -28,7 +30,8 @@ class Assessment extends Model
         'max_attempts',
         'result_selection',
         'due_at',
-        'personalization_enabled',
+        'available_from',
+        'last_allowed_start',
         'form_count',
         'randomize_item_order',
         'randomize_option_order',
@@ -48,12 +51,13 @@ class Assessment extends Model
             'status' => AssessmentStatus::class,
             'release_mode' => ReleaseMode::class,
             'is_graded' => 'boolean',
-            'personalization_enabled' => 'boolean',
             'randomize_item_order' => 'boolean',
             'randomize_option_order' => 'boolean',
             'scheduled_release_at' => 'datetime',
             'reviewed_at' => 'datetime',
             'due_at' => 'datetime',
+            'available_from' => 'datetime',
+            'last_allowed_start' => 'datetime',
         ];
     }
 
@@ -64,6 +68,53 @@ class Assessment extends Model
         }
 
         return (bool) $this->is_graded;
+    }
+
+    /**
+     * Phase O-1: pure temporal availability-window checks — deliberately
+     * separate from publish status, Assigned Groups (G-1) eligibility, and
+     * attempt-limit eligibility, which are enforced independently elsewhere
+     * (AssessmentManagementController::publish(), Assessment::isVisibleToStudent(),
+     * AttemptLifecycleService::startOrResume()). Both boundaries are inclusive:
+     * `now == available_from` and `now == last_allowed_start` are both allowed —
+     * only strictly before/after the window blocks.
+     */
+    public function isBeforeAvailabilityWindow(?Carbon $at = null): bool
+    {
+        $at ??= now();
+
+        return $this->available_from !== null && $at->lt($this->available_from);
+    }
+
+    public function isPastLastAllowedStart(?Carbon $at = null): bool
+    {
+        $at ??= now();
+
+        return $this->last_allowed_start !== null && $at->gt($this->last_allowed_start);
+    }
+
+    /**
+     * Whether a brand-new attempt may start at $at, purely on the temporal
+     * window. Does not consider publish status, group eligibility, or
+     * attempt limits — callers combine this with those independently.
+     */
+    public function canStartNewAttemptAt(?Carbon $at = null): bool
+    {
+        return ! $this->isBeforeAvailabilityWindow($at) && ! $this->isPastLastAllowedStart($at);
+    }
+
+    /** @return 'upcoming'|'available'|'closed' */
+    public function availabilityStatus(?Carbon $at = null): string
+    {
+        if ($this->isBeforeAvailabilityWindow($at)) {
+            return 'upcoming';
+        }
+
+        if ($this->isPastLastAllowedStart($at)) {
+            return 'closed';
+        }
+
+        return 'available';
     }
 
     public function specification(): BelongsTo
@@ -119,5 +170,41 @@ class Assessment extends Model
     public function groups(): BelongsToMany
     {
         return $this->belongsToMany(Group::class, 'assessment_group');
+    }
+
+    /**
+     * G-1 (Assigned Groups access control): an assessment with zero assigned
+     * groups stays visible to every eligible student (backward-compatible
+     * default — unchanged). An assessment with one or more assigned groups
+     * is visible only to a student with an ACTIVE enrollment in at least one
+     * of those groups. Enforced as a single database query (EXISTS/NOT
+     * EXISTS subqueries) — never by loading rows and filtering in PHP.
+     *
+     * Membership is the project's existing canonical architecture:
+     * Student -[enrollments (status)]-> Group, i.e. Group::students()/
+     * Student::groups() via the `enrollments` pivot, the same relation
+     * Student\GroupController already uses (`wherePivot('status', 'active')`).
+     */
+    public function scopeVisibleToStudent(Builder $query, Student $student): Builder
+    {
+        return $query->where(function (Builder $scope) use ($student) {
+            $scope->doesntHave('groups')
+                ->orWhereHas('groups', function (Builder $groupQuery) use ($student) {
+                    $groupQuery->whereHas('students', function (Builder $studentQuery) use ($student) {
+                        $studentQuery->where('students.id', $student->id)
+                            ->where('enrollments.status', 'active');
+                    });
+                });
+        });
+    }
+
+    /**
+     * Single-model convenience wrapper around scopeVisibleToStudent(), used
+     * where an Assessment instance is already resolved (route-model binding)
+     * and only an eligibility check — not a list query — is needed.
+     */
+    public function isVisibleToStudent(Student $student): bool
+    {
+        return static::query()->whereKey($this->getKey())->visibleToStudent($student)->exists();
     }
 }

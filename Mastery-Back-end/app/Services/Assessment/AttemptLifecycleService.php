@@ -27,6 +27,12 @@ class AttemptLifecycleService
                 ->first();
 
             if ($active) {
+                // Assigned Groups (G-1): eligibility controls DISCOVERY and
+                // NEW attempt starts only. A legitimate in-progress attempt
+                // the student already owns stays resumable on its own
+                // expires_at/submit lifecycle even if the student's group
+                // membership (or the assessment's assigned groups) changed
+                // after it started — only ownership + normal expiry apply.
                 $this->expireIfNeeded($active);
                 $active->refresh();
 
@@ -36,6 +42,14 @@ class AttemptLifecycleService
             }
 
             if ($assessment->status !== AssessmentStatus::PUBLISHED) {
+                throw new RuntimeException('This assessment is not available.');
+            }
+
+            // A genuinely NEW attempt requires CURRENT group eligibility.
+            // Zero assigned groups keeps the historical "open to everyone"
+            // default; one or more assigned groups requires an active
+            // enrollment in at least one of them (Assessment::isVisibleToStudent()).
+            if (! $assessment->isVisibleToStudent($student)) {
                 throw new RuntimeException('This assessment is not available.');
             }
 

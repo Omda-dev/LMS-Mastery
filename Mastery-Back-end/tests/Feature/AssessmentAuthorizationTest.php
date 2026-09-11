@@ -100,7 +100,6 @@ class AssessmentAuthorizationTest extends TestCase
         $assessment = Assessment::query()->create([
             ...$this->assessmentPayload(),
             'type' => 'course_exam',
-            'personalization_enabled' => false,
             'created_by' => $instructor->id,
             'is_graded' => true,
             'status' => 'draft',
@@ -210,7 +209,6 @@ class AssessmentAuthorizationTest extends TestCase
         return [
             'title' => 'SQL Practice Quiz',
             'type' => 'practice_quiz',
-            'personalization_enabled' => true,
             'form_count' => 1,
             'randomize_item_order' => true,
             'randomize_option_order' => true,
