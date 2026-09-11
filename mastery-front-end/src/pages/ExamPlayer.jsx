@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, Circle, Flag, Send, ShieldCheck, Timer } f
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { attemptState, getAttempt, saveAttemptAnswer, submitAttempt } from '../api/assessmentCore'
 import { PageIntro, Panel, Pill, ProgressBar } from '../components/ui'
+import { applyOptionOrder } from '../domain/assessment'
 
 const OPEN_STATES = new Set(['in_progress', 'in-progress', 'active', 'started', ''])
 
@@ -122,16 +123,10 @@ export default function ExamPlayer({ onNavigate }) {
 
   const question = questions[current]
   const selected = answers[itemAnswerKey(question)] || answers[question?.form_item_id] || []
-  const optionValues = useMemo(() => {
-    const options = question?.options || []
-    if (!question?.option_order?.length) return options
-    return question.option_order.map((entry) => {
-      if (typeof entry === 'number' || (typeof entry === 'string' && /^\d+$/.test(entry))) {
-        return options[Number(entry)]
-      }
-      return options.includes(entry) ? entry : options.find((option) => optionValue(option) === String(entry)) || entry
-    }).filter((option) => option !== undefined && option !== null && option !== '')
-  }, [question])
+  const optionValues = useMemo(
+    () => applyOptionOrder(question?.options, question?.option_order),
+    [question],
+  )
 
   const save = async (value) => {
     if (!question || locked) return

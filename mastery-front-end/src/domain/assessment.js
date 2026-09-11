@@ -52,3 +52,42 @@ const GRADED_ASSESSMENT_TYPES = new Set([
 export const isGradedAssessmentType = (type) => GRADED_ASSESSMENT_TYPES.has(type)
 
 export const isGradedEligibleQuestion = (status) => status === QUESTION_STATUS.APPROVED
+
+// Teacher-facing canonical labels. `medium` difficulty presents as "Normal".
+export const QUESTION_TYPE_LABELS = Object.freeze({
+  single_choice: 'Single Choice',
+  multiple_response: 'Multiple Response',
+  true_false: 'True / False',
+  short_answer: 'Short Answer',
+  open_response: 'Open Response',
+  numeric: 'Numeric',
+  code: 'Code',
+})
+
+export const DIFFICULTY_LABELS = Object.freeze({ easy: 'Easy', medium: 'Normal', hard: 'Hard' })
+
+/**
+ * Reorders an options array by `option_order` — a permutation of option indices
+ * (numbers or numeric strings) produced by DeterministicAssemblyService and
+ * stored on assessment_form_questions. The stored options array is never mutated.
+ *
+ * This is the single source of truth for option display order; ExamPlayer
+ * (student delivery) and the Form Assembly preview both call it so the preview
+ * matches exactly what the student receives.
+ */
+export function applyOptionOrder(options, optionOrder) {
+  const list = Array.isArray(options) ? options : []
+  if (!Array.isArray(optionOrder) || optionOrder.length === 0) return list
+  return optionOrder
+    .map((entry) => {
+      if (typeof entry === 'number' || (typeof entry === 'string' && /^\d+$/.test(entry))) {
+        return list[Number(entry)]
+      }
+      if (list.includes(entry)) return entry
+      const asValue = (option) => (option && typeof option === 'object'
+        ? String(option.value ?? option.id ?? option.key ?? option.label ?? option.text ?? '')
+        : String(option))
+      return list.find((option) => asValue(option) === String(entry)) ?? entry
+    })
+    .filter((option) => option !== undefined && option !== null && option !== '')
+}
