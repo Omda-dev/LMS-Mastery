@@ -36,15 +36,17 @@ def normalize_diploma_id(raw_diploma: Optional[str]) -> str:
 
     Examples:
         'ai_mastery' -> 'ai'
-        'testing_diploma' -> 'ai'
+        'testing_diploma' -> 'testing'
+        'testing' -> 'testing'
         'Ai' -> 'ai'
-        '01a080b1-bd22-7027-9c48-c47781b47603' -> 'ai'
     """
     if not raw_diploma:
         return "ai"
     d = str(raw_diploma).strip().lower()
-    if d.startswith("ai") or "test" in d or d == "01a080b1-bd22-7027-9c48-c47781b47603":
+    if d in ("ai", "ai_mastery", "01a080b1-bd22-7027-9c48-c47781b47603") or d.startswith("ai_"):
         return "ai"
+    if d in ("testing", "testing_diploma", "testing-diploma") or "test" in d:
+        return "testing"
     return d
 
 
@@ -139,7 +141,7 @@ async def get_student_progress(
                             return StudentProgress(
                                 id=f"auto_{student_id}",
                                 student_id=student_id,
-                                diploma_id="ai",
+                                diploma_id=normalize_diploma_id(diploma_id) if diploma_id else "ai",
                                 group_id=str(enr_row[2] or group_id),
                                 current_module=1,
                                 current_session=1,

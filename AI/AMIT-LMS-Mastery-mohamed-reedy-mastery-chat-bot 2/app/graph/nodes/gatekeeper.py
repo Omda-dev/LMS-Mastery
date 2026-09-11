@@ -330,7 +330,7 @@ async def _llm_classify_and_rewrite(
     llm = _get_llm()
 
     diploma_id = progress_info.get('diploma_id', 'Course') if progress_info else 'Course'
-    diploma_title = diploma_id.replace('_', ' ').replace('-', ' ').title()
+    diploma_title = progress_info.get('diploma_name') or diploma_id.replace('_', ' ').replace('-', ' ').title()
     max_mod = progress_info.get('current_module', 1) if progress_info else 1
     max_sess = progress_info.get('current_session', 1) if progress_info else 1
 
@@ -394,6 +394,10 @@ Current Unlocked Progress: Module {max_mod}, Session {max_sess}
 IMPORTANT PRECEDENCE RULE:
 If a concept or topic is mentioned in BOTH an Unlocked Module and an Upcoming Locked Module (e.g., foundational vs advanced aspects), ALWAYS give precedence to the UNLOCKED Module and allow the question through to vector search.
 
+LANGUAGE & QUERY RULES:
+- If producing a direct_response, ALWAYS match the language of the student's question (e.g. if the student asks in Arabic, direct_response must be in Arabic).
+- The rewritten_query MUST always be formulated in English (using standard technical keywords) because all course documents and vector indexes are in English.
+
 YOUR TASKS:
 1. QUERY CLASSIFICATION:
    - CONVERSATIONAL / IDENTITY / SYSTEM PROBING:
@@ -419,7 +423,7 @@ YOUR TASKS:
      }}
 
    - OUT OF DIPLOMA CURRICULUM:
-     If the question is completely outside the {diploma_title} diploma curriculum (e.g. asking about ISTQB/manual software testing when enrolled in AI Mastery, or asking about cooking/entertainment/sports):
+     If the question is completely outside the {diploma_title} diploma curriculum (e.g. asking about cooking/entertainment/sports, or topics completely unrelated to {diploma_title}):
      Return JSON with:
      {{
        "authorized": true,

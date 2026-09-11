@@ -25,8 +25,8 @@ class ChatRequest(BaseModel):
         description="Group ID/Course Group student is asking about",
     )
     diploma_id: Optional[str] = Field(
-        default="testing",
-        description="Diploma ID (defaults to testing)",
+        default=None,
+        description="Diploma string identifier or slug",
     )
     group_name: Optional[str] = Field(
         default=None,

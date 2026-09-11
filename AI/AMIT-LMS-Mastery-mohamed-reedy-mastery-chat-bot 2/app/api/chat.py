@@ -41,14 +41,16 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
     ).strip()
     group_id = raw_group if (raw_group and raw_group != "string") else "group_001"
 
-    raw_diploma = (
-        body.diploma_name
-        or body.diploma
-        or body.diploma_id
-        or ""
-    ).strip()
+    valid_id = body.diploma_id.strip() if (body.diploma_id and body.diploma_id.strip() and body.diploma_id.strip() != "string") else None
+    valid_name = (
+        body.diploma_name.strip() if (body.diploma_name and body.diploma_name.strip() and body.diploma_name.strip() != "string")
+        else body.diploma.strip() if (body.diploma and body.diploma.strip() and body.diploma.strip() != "string")
+        else None
+    )
+    raw_diploma = valid_id or valid_name or "ai"
     from app.database.student_progress import normalize_diploma_id
-    diploma_id = normalize_diploma_id(raw_diploma if (raw_diploma and raw_diploma != "string") else "ai")
+    diploma_id = normalize_diploma_id(raw_diploma)
+    diploma_name = valid_name or diploma_id.replace('_', ' ').replace('-', ' ').title()
 
     # Automatically fetch or provision student progress
     try:
@@ -65,6 +67,7 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
             'id': str(progress.id),
             'student_id': progress.student_id,
             'diploma_id': norm_diploma,
+            'diploma_name': diploma_name,
             'group_id': progress.group_id,
             'course_id': progress.group_id,
             'current_module': progress.current_module,
@@ -82,6 +85,7 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
             'id': f"auto_{student_id}",
             'student_id': student_id,
             'diploma_id': norm_diploma,
+            'diploma_name': diploma_name,
             'group_id': group_id,
             'course_id': group_id,
             'current_module': 1,
@@ -96,6 +100,7 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
         'thread_id': thread_id,
         'group_id': group_id,
         'diploma_id': student_progress_dict['diploma_id'],
+        'diploma_name': student_progress_dict.get('diploma_name', diploma_name),
         'course_id': group_id,
         'question': body.message,
         'student_progress': student_progress_dict,
