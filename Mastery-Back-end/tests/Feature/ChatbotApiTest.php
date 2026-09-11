@@ -43,6 +43,7 @@ class ChatbotApiTest extends TestCase
             'session_id' => 'thread-123',
             'group_id' => 'group-1',
             'diploma_id' => 'diploma-1',
+            'module_id' => 1,
             'session_name' => 'Private Thread',
         ]);
 

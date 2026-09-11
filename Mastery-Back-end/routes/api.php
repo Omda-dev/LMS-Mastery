@@ -24,6 +24,7 @@ use App\Http\Controllers\Api\AcademicModuleController;
 use App\Http\Controllers\Api\AssessmentAssemblyController;
 use App\Http\Controllers\Api\AssessmentBlueprintController;
 use App\Http\Controllers\Api\AssessmentManagementController;
+use App\Http\Controllers\Api\Instructor\AssignmentManagementController;
 use App\Http\Controllers\Api\LearningMaterialController;
 use App\Http\Controllers\Api\QuestionController;
 use App\Http\Controllers\Api\QuestionReviewController;
@@ -36,7 +37,9 @@ use App\Http\Controllers\Api\PlatformSettingController;
 use App\Http\Controllers\Api\ProfileController as AccountProfileController;
 use App\Http\Controllers\Api\Student\PracticeQuestionController;
 use App\Http\Controllers\Api\Admin\UserController as AdminUserController;
-use App\Http\Controllers\Api\Instructor\AssignmentManagementController;
+use App\Http\Controllers\Api\Instructor\InstructorGroupSessionController;
+use App\Http\Controllers\Api\Student\StudentLearningPathController;
+use App\Http\Controllers\Api\PlaylistController;
 use App\Http\Controllers\ChatController;
 use App\Enums\RoleEnum;
 
@@ -99,6 +102,13 @@ Route::middleware([
 
     Route::get('/groups', [GroupController::class, 'index'])->name('groups.index');
     Route::get('/groups/{group}', [GroupController::class, 'show'])->name('groups.show');
+    Route::get('/groups/{group}/learning-path', [StudentLearningPathController::class, 'learningPath'])->name('groups.learning-path');
+    Route::get('/groups/{group}/current-position', [StudentLearningPathController::class, 'currentPosition'])->name('groups.current-position');
+    Route::get('/groups/{group}/sessions/{session}', [StudentLearningPathController::class, 'showSession'])->name('groups.sessions.show');
+    Route::get('/groups/{group}/sessions/{session}/video', [StudentLearningPathController::class, 'video'])->name('groups.sessions.video');
+    Route::post('/groups/{group}/sessions/{session}/progress', [StudentLearningPathController::class, 'updateProgress'])->name('groups.sessions.progress');
+    Route::post('/groups/{group}/sessions/{session}/complete', [StudentLearningPathController::class, 'completeSession'])->name('groups.sessions.complete');
+    Route::post('/groups/{group}/sessions/{session}/ai/ask', [StudentLearningPathController::class, 'askAi'])->name('groups.sessions.ai.ask');
     Route::get('/smart-groups', [StudentSmartGroupController::class, 'index'])->name('smart-groups.index');
 
     Route::get('/mastery', [StudentMasteryController::class, 'index'])->name('mastery.index');
@@ -174,6 +184,10 @@ Route::middleware('auth:sanctum')
         Route::get('assignments/{assignment}/submissions', [AssignmentManagementController::class, 'submissions']);
         Route::post('submissions/{submission}/grade', [AssignmentManagementController::class, 'grade']);
 
+        Route::get('groups', [InstructorGroupSessionController::class, 'groups']);
+        Route::get('groups/{group}/sessions', [InstructorGroupSessionController::class, 'index']);
+        Route::post('groups/{group}/sessions/{session}/end', [InstructorGroupSessionController::class, 'endSession']);
+
         Route::get('smart-groups', [SmartGroupController::class, 'index']);
         Route::post('smart-groups', [SmartGroupController::class, 'store']);
         Route::get('smart-groups/students', [SmartGroupController::class, 'scopeStudents']);
@@ -198,6 +212,7 @@ Route::middleware(['auth:sanctum', 'role:'.$academicStaffRoles])->group(function
     Route::post('academic/groups', [AcademicGroupController::class, 'store']);
     Route::patch('academic/groups/{group}', [AcademicGroupController::class, 'update']);
     Route::get('academic/modules', [AcademicModuleController::class, 'index']);
+    Route::post('academic/playlists/sync', [PlaylistController::class, 'sync']);
 
     Route::get('assessments', [AssessmentManagementController::class, 'index']);
     Route::get('assessments/manage', [AssessmentManagementController::class, 'index']);

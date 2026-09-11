@@ -1,0 +1,809 @@
+{
+	"info": {
+		"_postman_id": "mastery-learning-path-collection-2026",
+		"name": "Mastery - Group Isolated Learning Path & Session Release API",
+		"description": "Complete E2E API collection for testing Group-Isolated Learning Path, Progressive Release, Student Progress, Video, Checkpoints, Assessments, and Session AI.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "01 - Authentication",
+			"item": [
+				{
+					"name": "Instructor Login",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.token) { pm.environment.set('instructor_token', jsonData.token); }",
+									"if (jsonData.user && jsonData.user.id) { pm.environment.set('instructor_id', jsonData.user.id); }"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"instructor@example.com\",\n  \"password\": \"password\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/auth/login",
+							"host": ["{{base_url}}"],
+							"path": ["api", "auth", "login"]
+						}
+					}
+				},
+				{
+					"name": "Student A Login",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.token) { pm.environment.set('student_token', jsonData.token); }",
+									"if (jsonData.user && jsonData.user.id) { pm.environment.set('student_id', jsonData.user.id); }"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"student_a@example.com\",\n  \"password\": \"password\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/auth/login",
+							"host": ["{{base_url}}"],
+							"path": ["api", "auth", "login"]
+						}
+					}
+				},
+				{
+					"name": "Student B Login",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.token) { pm.environment.set('student_b_token', jsonData.token); }",
+									"if (jsonData.user && jsonData.user.id) { pm.environment.set('student_b_id', jsonData.user.id); }"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"student_b@example.com\",\n  \"password\": \"password\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/auth/login",
+							"host": ["{{base_url}}"],
+							"path": ["api", "auth", "login"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "02 - Instructor Groups",
+			"item": [
+				{
+					"name": "Get Instructor Groups",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.data && jsonData.data.length > 0) {",
+									"    pm.environment.set('group_id', jsonData.data[0].id);",
+									"    if (jsonData.data.length > 1) { pm.environment.set('group_2_id', jsonData.data[1].id); }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{instructor_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/instructor/groups",
+							"host": ["{{base_url}}"],
+							"path": ["api", "instructor", "groups"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "03 - Instructor Learning Path",
+			"item": [
+				{
+					"name": "Get Group Learning Path",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.data && jsonData.data.sessions && jsonData.data.sessions.length > 0) {",
+									"    pm.environment.set('session_id', jsonData.data.sessions[0].id);",
+									"    if (jsonData.data.sessions.length > 1) { pm.environment.set('session_2_id', jsonData.data.sessions[1].id); }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{instructor_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/instructor/groups/{{group_id}}/sessions",
+							"host": ["{{base_url}}"],
+							"path": ["api", "instructor", "groups", "{{group_id}}", "sessions"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "04 - Instructor Session Release",
+			"item": [
+				{
+					"name": "End Group Session 1",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"pm.test('Instructor status is ENDED', function () { pm.expect(jsonData.data.instructor_status).to.eql('ended'); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{instructor_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/instructor/groups/{{group_id}}/sessions/{{session_id}}/end",
+							"host": ["{{base_url}}"],
+							"path": ["api", "instructor", "groups", "{{group_id}}", "sessions", "{{session_id}}", "end"]
+						}
+					}
+				},
+				{
+					"name": "Repeat End Group Session 1 (Idempotent)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200 (Idempotent)', function () { pm.response.to.have.status(200); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{instructor_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/instructor/groups/{{group_id}}/sessions/{{session_id}}/end",
+							"host": ["{{base_url}}"],
+							"path": ["api", "instructor", "groups", "{{group_id}}", "sessions", "{{session_id}}", "end"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "05 - Student My Learning",
+			"item": [
+				{
+					"name": "Get Student Learning Path",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/learning-path",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "learning-path"]
+						}
+					}
+				},
+				{
+					"name": "Get Student Current Position",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.data && jsonData.data.current_module) { pm.environment.set('current_module_id', jsonData.data.current_module.id); }",
+									"if (jsonData.data && jsonData.data.current_session) { pm.environment.set('current_session_id', jsonData.data.current_session.id); }"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/current-position",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "current-position"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "06 - Student Session Access",
+			"item": [
+				{
+					"name": "Show Released Session 1 (200 OK)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"pm.test('Session is available', function () { pm.expect(jsonData.data.id).to.eql(pm.environment.get('session_id')); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_id}}",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_id}}"]
+						}
+					}
+				},
+				{
+					"name": "Show Locked Session 2 (403 Forbidden)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 403 Forbidden', function () { pm.response.to.have.status(403); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_2_id}}",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_2_id}}"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "07 - Student Video Access",
+			"item": [
+				{
+					"name": "Stream Released Session 1 Video (200 OK)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.data && jsonData.data.video_id) { pm.environment.set('video_id', jsonData.data.video_id); }",
+									"if (jsonData.data && jsonData.data.id) { pm.environment.set('playlist_item_id', jsonData.data.id); }"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_id}}/video",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_id}}", "video"]
+						}
+					}
+				},
+				{
+					"name": "Stream Locked Session 2 Video (403 Forbidden)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 403 Forbidden', function () { pm.response.to.have.status(403); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_2_id}}/video",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_2_id}}", "video"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "08 - Student Progress",
+			"item": [
+				{
+					"name": "Update Watch Position",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"pm.test('Progress status is in_progress', function () { pm.expect(jsonData.data.status).to.eql('in_progress'); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"status\": \"in_progress\",\n  \"last_watched_position\": 120\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_id}}/progress",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_id}}", "progress"]
+						}
+					}
+				},
+				{
+					"name": "Complete Session 1",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"pm.test('Progress status is completed', function () { pm.expect(jsonData.data.status).to.eql('completed'); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_id}}/complete",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_id}}", "complete"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "09 - Playlist",
+			"item": [
+				{
+					"name": "Sync Playlist Metadata",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.data && jsonData.data.id) { pm.environment.set('playlist_id', jsonData.data.id); }"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{instructor_token}}" },
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"title\": \"Web Dev Playlist\",\n  \"external_id\": \"pl-e2e-1\",\n  \"provider\": \"youtube\",\n  \"items\": [\n    {\n      \"video_id\": \"vid_001\",\n      \"title\": \"Session 1 Video\",\n      \"sequence\": 1,\n      \"course_session_id\": \"{{session_id}}\"\n    }\n  ]\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/academic/playlists/sync",
+							"host": ["{{base_url}}"],
+							"path": ["api", "academic", "playlists", "sync"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "10 - Checkpoints",
+			"item": [
+				{
+					"name": "Get Checkpoint Status",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/learning-path",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "learning-path"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "11 - Assessments",
+			"item": [
+				{
+					"name": "List Available Assessments",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.data && jsonData.data.items && jsonData.data.items.length > 0) { pm.environment.set('assessment_id', jsonData.data.items[0].id); }"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/assessments",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "assessments"]
+						}
+					}
+				},
+				{
+					"name": "Start Quiz Attempt",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 201 or 200', function () { pm.expect(pm.response.code).to.be.oneOf([200, 201]); });",
+									"var jsonData = pm.response.json();",
+									"if (jsonData.data && jsonData.data.id) { pm.environment.set('attempt_id', jsonData.data.id); }"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/assessments/{{assessment_id}}/attempts",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "assessments", "{{assessment_id}}", "attempts"]
+						}
+					}
+				},
+				{
+					"name": "Submit Quiz Attempt",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"answers\": []\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/student/attempts/{{attempt_id}}/submit",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "attempts", "{{attempt_id}}", "submit"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "12 - Session AI",
+			"item": [
+				{
+					"name": "Ask AI on Released Session 1 (200 OK)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+									"var jsonData = pm.response.json();",
+									"pm.test('Learning context contains session_id', function () { pm.expect(jsonData.data.learning_context.course_session_id).to.eql(pm.environment.get('session_id')); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"message\": \"Summarize the key topics of Session 1.\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_id}}/ai/ask",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_id}}", "ai", "ask"]
+						}
+					}
+				},
+				{
+					"name": "Ask AI on Locked Session 2 (403 Forbidden)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 403 Forbidden', function () { pm.response.to.have.status(403); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"message\": \"Give me spoilers for Session 2.\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_2_id}}/ai/ask",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_2_id}}", "ai", "ask"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "13 - Security Negative Tests",
+			"item": [
+				{
+					"name": "Student A Accessing Group 2 (403 Forbidden)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 403 Forbidden', function () { pm.response.to.have.status(403); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_2_id}}/learning-path",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_2_id}}", "learning-path"]
+						}
+					}
+				},
+				{
+					"name": "Student B Accessing Group 1 Released Video (403 Forbidden)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 403 Forbidden', function () { pm.response.to.have.status(403); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_b_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/sessions/{{session_id}}/video",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "sessions", "{{session_id}}", "video"]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "14 - End-to-End Scenarios",
+			"item": [
+				{
+					"name": "Complete E2E Learning Release and Progress Flow",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{student_token}}" },
+							{ "key": "Accept", "value": "application/json" }
+						],
+						"url": {
+							"raw": "{{base_url}}/api/student/groups/{{group_id}}/learning-path",
+							"host": ["{{base_url}}"],
+							"path": ["api", "student", "groups", "{{group_id}}", "learning-path"]
+						}
+					}
+				}
+			]
+		}
+	]
+}

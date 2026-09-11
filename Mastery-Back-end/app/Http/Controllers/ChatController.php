@@ -41,29 +41,61 @@ class ChatController extends Controller
         $diplomaSlug = Str::slug($placement['diploma_name'] ?? '', '_');
         $groupName = $placement['group_name'] ?? 'group_001';
 
+        $targetGroupId = (string) ($placement['group_id'] ?? '');
+        $targetGroupName = $placement['group_name'] ?? $targetGroupId;
+
         if ($diplomaSlug !== '') {
-            StudentProgress::query()->updateOrCreate(
-                ['student_id' => (string) $studentId],
-                [
-                    'diploma_id' => $diplomaSlug,
-                    'group_id' => $groupName,
-                    'current_module' => 10,
-                    'current_session' => 10,
-                    'status' => 'enrolled',
-                ]
-            );
+            $syncProgress = function (string $stId, string $grpId) use ($diplomaSlug) {
+                $stId = trim($stId);
+                $grpId = trim($grpId);
+                if ($stId === '' || $grpId === '') {
+                    return;
+                }
+                $existingProgress = StudentProgress::query()
+                    ->where('student_id', $stId)
+                    ->where('group_id', $grpId)
+                    ->first();
+                try {
+                    StudentProgress::query()->updateOrCreate(
+                        ['student_id' => $stId, 'group_id' => $grpId],
+                        [
+                            'diploma_id' => $diplomaSlug,
+                            'current_module' => $existingProgress?->current_module ?? 1,
+                            'current_session' => $existingProgress?->current_session ?? 1,
+                            'status' => $existingProgress?->status ?? 'enrolled',
+                        ]
+                    );
+                } catch (\Illuminate\Database\QueryException $e) {
+                    if ($e->getCode() === '23505' || str_contains($e->getMessage(), '23505') || str_contains($e->getMessage(), 'unique constraint')) {
+                        StudentProgress::query()
+                            ->where('student_id', $stId)
+                            ->where('group_id', $grpId)
+                            ->update([
+                                'diploma_id' => $diplomaSlug,
+                            ]);
+                    } else {
+                        throw $e;
+                    }
+                }
+            };
+
+            if ($targetGroupId !== '') {
+                $syncProgress((string) $studentId, $targetGroupId);
+            }
+            if ($targetGroupName !== '' && $targetGroupName !== $targetGroupId) {
+                $syncProgress((string) $studentId, $targetGroupName);
+            }
 
             if ($student->external_id) {
-                StudentProgress::query()->updateOrCreate(
-                    ['student_id' => (string) $student->external_id],
-                    [
-                        'diploma_id' => $diplomaSlug,
-                        'group_id' => $groupName,
-                        'current_module' => 10,
-                        'current_session' => 10,
-                        'status' => 'enrolled',
-                    ]
-                );
+                $extId = trim((string) $student->external_id);
+                if ($extId !== '' && strtolower($extId) !== strtolower(trim((string) $studentId))) {
+                    if ($targetGroupId !== '') {
+                        $syncProgress($extId, $targetGroupId);
+                    }
+                    if ($targetGroupName !== '' && $targetGroupName !== $targetGroupId) {
+                        $syncProgress($extId, $targetGroupName);
+                    }
+                }
             }
         }
 

@@ -1,0 +1,282 @@
+<?php
+
+namespace App\Services;
+
+use App\Enums\InstructorSessionStatus;
+use App\Enums\StudentSessionStatus;
+use App\Models\AcademicNode;
+use App\Models\Assessment;
+use App\Models\Attempt;
+use App\Models\Course;
+use App\Models\CourseSession;
+use App\Models\Group;
+use App\Models\GroupSession;
+use App\Models\LearningCheckpoint;
+use App\Models\PlaylistItem;
+use App\Models\Student;
+use App\Models\StudentProgress;
+use App\Models\StudentSessionProgress;
+use Illuminate\Support\Collection;
+
+class LearningPathService
+{
+    public function isStudentInGroup(Student $student, Group $group): bool
+    {
+        return $student->enrollments()
+            ->where('group_id', $group->id)
+            ->where(function ($q) {
+                $q->where('status', 'active')
+                  ->orWhereNull('status');
+            })
+            ->exists();
+    }
+
+    public function getGroupCourse(Group $group): ?Course
+    {
+        if ($group->academic_node_id) {
+            $course = Course::query()->where('academic_node_id', $group->academic_node_id)->first();
+            if ($course) {
+                return $course;
+            }
+
+            $node = AcademicNode::query()->find($group->academic_node_id);
+            if ($node) {
+                $nodeIds = $this->getNodeFamilyIds($node);
+                return Course::query()->whereIn('academic_node_id', $nodeIds)->first();
+            }
+        }
+
+        return Course::query()->first();
+    }
+
+    public function getCourseSessions(Group $group): Collection
+    {
+        $course = $this->getGroupCourse($group);
+        if (! $course) {
+            return CourseSession::query()->orderBy('sequence')->get();
+        }
+
+        return CourseSession::query()
+            ->where('course_id', $course->id)
+            ->where('is_active', true)
+            ->orderBy('sequence')
+            ->get();
+    }
+
+    public function canAccessSession(Student $student, Group $group, CourseSession $session): bool
+    {
+        if (! $this->isStudentInGroup($student, $group)) {
+            return false;
+        }
+
+        $groupSession = GroupSession::query()
+            ->where('group_id', $group->id)
+            ->where('course_session_id', $session->id)
+            ->first();
+
+        if (! $groupSession || $groupSession->instructor_status !== InstructorSessionStatus::ENDED) {
+            return false;
+        }
+
+        $checkpoints = LearningCheckpoint::query()
+            ->where('unlocks_session_id', $session->id)
+            ->get();
+
+        foreach ($checkpoints as $checkpoint) {
+            if ($checkpoint->is_required) {
+                if (! $this->hasPassedCheckpoint($student, $checkpoint)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    public function hasPassedCheckpoint(Student $student, LearningCheckpoint $checkpoint): bool
+    {
+        $attempts = Attempt::query()
+            ->where('student_id', $student->id)
+            ->where('assessment_id', $checkpoint->assessment_id)
+            ->whereIn('state', ['submitted', 'graded'])
+            ->get();
+
+        if ($attempts->isEmpty()) {
+            return false;
+        }
+
+        foreach ($attempts as $attempt) {
+            $score = (float) ($attempt->score ?? 0);
+            if ($score >= (float) $checkpoint->pass_percentage) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function getStudentLearningPath(Student $student, Group $group): array
+    {
+        $sessions = $this->getCourseSessions($group);
+        $groupSessions = GroupSession::query()
+            ->where('group_id', $group->id)
+            ->get()
+            ->keyBy('course_session_id');
+
+        $progresses = StudentSessionProgress::query()
+            ->where('student_id', $student->id)
+            ->where('group_id', $group->id)
+            ->get()
+            ->keyBy('course_session_id');
+
+        $playlistItems = PlaylistItem::query()
+            ->whereIn('course_session_id', $sessions->pluck('id'))
+            ->get()
+            ->keyBy('course_session_id');
+
+        $checkpointsMap = LearningCheckpoint::query()
+            ->whereIn('trigger_session_id', $sessions->pluck('id'))
+            ->get()
+            ->groupBy('trigger_session_id');
+
+        $items = [];
+        $completedCount = 0;
+        $releasedCount = 0;
+
+        foreach ($sessions as $index => $session) {
+            $gSession = $groupSessions->get($session->id);
+            $isReleased = $gSession && $gSession->instructor_status === InstructorSessionStatus::ENDED;
+            if ($isReleased) {
+                $releasedCount++;
+            }
+
+            $accessible = $this->canAccessSession($student, $group, $session);
+            $sProgress = $progresses->get($session->id);
+
+            $progressStatus = $sProgress ? $sProgress->status->value : ($accessible ? 'available' : 'locked');
+            if ($sProgress && $sProgress->status === StudentSessionStatus::COMPLETED) {
+                $completedCount++;
+            }
+
+            $videoData = null;
+            if ($accessible) {
+                $pItem = $playlistItems->get($session->id);
+                if ($pItem) {
+                    $videoData = [
+                        'id' => $pItem->id,
+                        'provider' => $pItem->provider,
+                        'video_id' => $pItem->video_id,
+                        'url' => $pItem->url,
+                        'title' => $pItem->title,
+                        'duration_seconds' => $pItem->duration_seconds,
+                    ];
+                }
+            }
+
+            $checkpointData = null;
+            $cps = $checkpointsMap->get($session->id);
+            if ($cps && $cps->isNotEmpty()) {
+                $cp = $cps->first();
+                $passed = $this->hasPassedCheckpoint($student, $cp);
+                $checkpointData = [
+                    'id' => $cp->id,
+                    'assessment_id' => $cp->assessment_id,
+                    'title' => $cp->title,
+                    'is_required' => $cp->is_required,
+                    'pass_percentage' => (float) $cp->pass_percentage,
+                    'status' => $passed ? 'passed' : ($accessible ? 'available' : 'locked'),
+                ];
+            }
+
+            $items[] = [
+                'id' => $session->id,
+                'sequence' => $session->sequence,
+                'availability' => $accessible ? 'available' : 'locked',
+                'instructor_status' => $gSession ? $gSession->instructor_status->value : 'not_started',
+                'progress_status' => $progressStatus,
+                'last_watched_position' => $sProgress?->last_watched_position ?? 0,
+                'video' => $videoData,
+                'checkpoint' => $checkpointData,
+            ];
+        }
+
+        $totalSessions = count($sessions);
+        $percentage = $totalSessions > 0 ? round(($completedCount / $totalSessions) * 100, 2) : 0.0;
+
+        $this->updateSummaryProgress($student, $group, $items);
+
+        return [
+            'group_id' => $group->id,
+            'total_sessions' => $totalSessions,
+            'released_sessions' => $releasedCount,
+            'completed_sessions' => $completedCount,
+            'progress_percentage' => $percentage,
+            'sessions' => $items,
+        ];
+    }
+
+    public function getStudentCurrentPosition(Student $student, Group $group): array
+    {
+        $path = $this->getStudentLearningPath($student, $group);
+        $sessions = $path['sessions'];
+
+        $currentSessionSeq = 1;
+        $currentModuleId = 1;
+        $currentSessionObj = null;
+
+        foreach ($sessions as $s) {
+            if ($s['availability'] === 'available') {
+                $currentSessionSeq = $s['sequence'];
+                $currentSessionObj = $s;
+                if ($s['progress_status'] !== 'completed') {
+                    break;
+                }
+            }
+        }
+
+        $moduleNumber = (int) ceil($currentSessionSeq / 5);
+
+        return [
+            'group_id' => $group->id,
+            'current_module' => $moduleNumber,
+            'current_session' => $currentSessionSeq,
+            'current_session_id' => $currentSessionObj['id'] ?? null,
+            'completed_sessions' => $path['completed_sessions'],
+            'total_sessions' => $path['total_sessions'],
+            'progress_percentage' => $path['progress_percentage'],
+        ];
+    }
+
+    public function updateSummaryProgress(Student $student, Group $group, array $sessionItems): void
+    {
+        $currentSessionSeq = 1;
+        foreach ($sessionItems as $s) {
+            if ($s['availability'] === 'available') {
+                $currentSessionSeq = $s['sequence'];
+                if ($s['progress_status'] !== 'completed') {
+                    break;
+                }
+            }
+        }
+        $moduleNumber = (int) ceil($currentSessionSeq / 5);
+
+        StudentProgress::query()->updateOrCreate(
+            ['student_id' => (string) $student->id, 'group_id' => (string) $group->id],
+            [
+                'diploma_id' => (string) ($group->academic_node_id ?? 'default'),
+                'current_module' => $moduleNumber,
+                'current_session' => $currentSessionSeq,
+                'status' => 'active',
+            ]
+        );
+    }
+
+    private function getNodeFamilyIds(AcademicNode $node): array
+    {
+        $ids = [$node->id];
+        foreach ($node->children as $child) {
+            $ids = array_merge($ids, $this->getNodeFamilyIds($child));
+        }
+        return array_unique($ids);
+    }
+}

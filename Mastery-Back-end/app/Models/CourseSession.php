@@ -73,4 +73,19 @@ class CourseSession extends Model
     {
         return $this->hasMany(Material::class, 'course_session_id');
     }
+
+    public function groupSessions(): HasMany
+    {
+        return $this->hasMany(GroupSession::class, 'course_session_id');
+    }
+
+    public function playlistItems(): HasMany
+    {
+        return $this->hasMany(PlaylistItem::class, 'course_session_id');
+    }
+
+    public function triggerCheckpoints(): HasMany
+    {
+        return $this->hasMany(LearningCheckpoint::class, 'trigger_session_id');
+    }
 }

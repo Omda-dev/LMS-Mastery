@@ -194,13 +194,21 @@ class UserCsvImportService
             return;
         }
 
-        AcademicScopeAssignment::query()->updateOrCreate(
-            ['user_id' => $user->id],
-            ['diploma_node_id' => $group->academic_node_id, 'group_id' => $group->id],
-        );
+        AcademicScopeAssignment::query()->where('user_id', $user->id)->delete();
+        AcademicScopeAssignment::query()->create([
+            'user_id' => $user->id,
+            'diploma_node_id' => $group->academic_node_id,
+            'group_id' => $group->id,
+        ]);
 
         if ($user->hasRole(RoleEnum::STUDENT->value)) {
             $student = $user->ensureStudentProfile();
+            Enrollment::query()
+                ->where('student_id', $student->id)
+                ->where('group_id', '!=', $group->id)
+                ->where('status', 'active')
+                ->update(['status' => 'transferred', 'completed_at' => now()]);
+
             Enrollment::query()->updateOrCreate(
                 ['student_id' => $student->id, 'group_id' => $group->id],
                 ['status' => 'active', 'enrolled_at' => now(), 'completed_at' => null],
@@ -208,31 +216,54 @@ class UserCsvImportService
 
             $diploma = AcademicNode::query()->find($group->academic_node_id);
             if ($diploma) {
+                $targetGroupId = (string) $group->id;
+                $targetGroupName = $group->name ?? $targetGroupId;
                 $diplomaSlug = Str::slug($diploma->title, '_');
-                $groupName = $group->name ?? 'group_001';
 
-                StudentProgress::query()->updateOrCreate(
-                    ['student_id' => (string) $student->id],
-                    [
-                        'diploma_id' => $diplomaSlug,
-                        'group_id' => $groupName,
-                        'current_module' => 10,
-                        'current_session' => 10,
-                        'status' => 'enrolled',
-                    ]
-                );
+                $syncProgress = function (string $stId, string $grpId) use ($diplomaSlug) {
+                    $stId = trim($stId);
+                    $grpId = trim($grpId);
+                    if ($stId === '' || $grpId === '') {
+                        return;
+                    }
+                    try {
+                        StudentProgress::query()->updateOrCreate(
+                            ['student_id' => $stId, 'group_id' => $grpId],
+                            [
+                                'diploma_id' => $diplomaSlug,
+                                'current_module' => 1,
+                                'current_session' => 1,
+                                'status' => 'enrolled',
+                            ]
+                        );
+                    } catch (\Illuminate\Database\QueryException $e) {
+                        if ($e->getCode() === '23505' || str_contains($e->getMessage(), '23505') || str_contains($e->getMessage(), 'unique constraint')) {
+                            StudentProgress::query()
+                                ->where('student_id', $stId)
+                                ->where('group_id', $grpId)
+                                ->update([
+                                    'diploma_id' => $diplomaSlug,
+                                    'status' => 'enrolled',
+                                ]);
+                        } else {
+                            throw $e;
+                        }
+                    }
+                };
+
+                $syncProgress((string) $student->id, $targetGroupId);
+                if ($targetGroupName !== $targetGroupId) {
+                    $syncProgress((string) $student->id, $targetGroupName);
+                }
 
                 if ($student->external_id) {
-                    StudentProgress::query()->updateOrCreate(
-                        ['student_id' => (string) $student->external_id],
-                        [
-                            'diploma_id' => $diplomaSlug,
-                            'group_id' => $groupName,
-                            'current_module' => 10,
-                            'current_session' => 10,
-                            'status' => 'enrolled',
-                        ]
-                    );
+                    $extId = trim((string) $student->external_id);
+                    if ($extId !== '' && strtolower($extId) !== strtolower(trim((string) $student->id))) {
+                        $syncProgress($extId, $targetGroupId);
+                        if ($targetGroupName !== $targetGroupId) {
+                            $syncProgress($extId, $targetGroupName);
+                        }
+                    }
                 }
             }
         }

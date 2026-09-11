@@ -17,6 +17,8 @@ class ChatMessage extends Model
         'student_id',
         'thread_id',
         'group_id',
+        'role',
+        'content',
         'messages',
     ];
 

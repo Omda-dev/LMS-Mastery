@@ -293,8 +293,12 @@ class LearningMaterialController extends Controller
             ])
             ->get();
 
+        $payload = (! $request->hasFile('files') && $freshMaterials->count() === 1)
+            ? LearningMaterialResource::make($freshMaterials->first())
+            : LearningMaterialResource::collection($freshMaterials);
+
         return $this->success(
-            LearningMaterialResource::collection($freshMaterials),
+            $payload,
             'Learning material uploaded and processed successfully',
             201
         );

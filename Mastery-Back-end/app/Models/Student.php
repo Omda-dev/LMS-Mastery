@@ -259,4 +259,8 @@ class Student extends Model
         );
     }
 
+    public function sessionProgresses(): HasMany
+    {
+        return $this->hasMany(StudentSessionProgress::class);
+    }
 }

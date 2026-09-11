@@ -1,0 +1,183 @@
+<?php
+
+namespace App\Http\Controllers\Api\Student;
+
+use App\Actions\AI\EvaluateSessionAiAccess;
+use App\Actions\Student\UpdateStudentSessionProgress;
+use App\Http\Controllers\Controller;
+use App\Models\CourseSession;
+use App\Models\Group;
+use App\Models\PlaylistItem;
+use App\Services\Chatbot\ChatbotService;
+use App\Services\LearningPathService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+
+class StudentLearningPathController extends Controller
+{
+    public function __construct(
+        private readonly LearningPathService $learningPathService,
+        private readonly ChatbotService $chatbotService,
+    ) {
+    }
+
+    public function learningPath(Request $request, Group $group): JsonResponse
+    {
+        $student = $request->user()->resolveStudentProfile();
+        if (! $this->learningPathService->isStudentInGroup($student, $group)) {
+            return $this->error('Forbidden. You do not belong to this group.', 403);
+        }
+
+        $path = $this->learningPathService->getStudentLearningPath($student, $group);
+
+        return $this->success($path, 'Student learning path retrieved successfully');
+    }
+
+    public function currentPosition(Request $request, Group $group): JsonResponse
+    {
+        $student = $request->user()->resolveStudentProfile();
+        if (! $this->learningPathService->isStudentInGroup($student, $group)) {
+            return $this->error('Forbidden. You do not belong to this group.', 403);
+        }
+
+        $position = $this->learningPathService->getStudentCurrentPosition($student, $group);
+
+        return $this->success($position, 'Student current position retrieved successfully');
+    }
+
+    public function showSession(Request $request, Group $group, CourseSession $session): JsonResponse
+    {
+        $student = $request->user()->resolveStudentProfile();
+        if (! $this->learningPathService->canAccessSession($student, $group, $session)) {
+            return $this->error('Forbidden. This session is locked or unreleased for your group.', 403);
+        }
+
+        $playlistItem = PlaylistItem::query()->where('course_session_id', $session->id)->first();
+
+        return $this->success([
+            'id' => $session->id,
+            'sequence' => $session->sequence,
+            'official_start_at' => $session->official_start_at,
+            'official_end_at' => $session->official_end_at,
+            'video' => $playlistItem ? [
+                'id' => $playlistItem->id,
+                'provider' => $playlistItem->provider,
+                'video_id' => $playlistItem->video_id,
+                'url' => $playlistItem->url,
+                'title' => $playlistItem->title,
+                'duration_seconds' => $playlistItem->duration_seconds,
+            ] : null,
+        ], 'Session details retrieved successfully');
+    }
+
+    public function video(Request $request, Group $group, CourseSession $session): JsonResponse
+    {
+        $student = $request->user()->resolveStudentProfile();
+        if (! $this->learningPathService->canAccessSession($student, $group, $session)) {
+            return $this->error('Forbidden. Access denied to locked session video.', 403);
+        }
+
+        $playlistItem = PlaylistItem::query()->where('course_session_id', $session->id)->first();
+        if (! $playlistItem) {
+            return $this->error('No video available for this session.', 404);
+        }
+
+        return $this->success([
+            'id' => $playlistItem->id,
+            'provider' => $playlistItem->provider,
+            'video_id' => $playlistItem->video_id,
+            'url' => $playlistItem->url,
+            'title' => $playlistItem->title,
+            'duration_seconds' => $playlistItem->duration_seconds,
+        ], 'Session video retrieved successfully');
+    }
+
+    public function updateProgress(
+        Request $request,
+        Group $group,
+        CourseSession $session,
+        UpdateStudentSessionProgress $action
+    ): JsonResponse {
+        $student = $request->user()->resolveStudentProfile();
+        $validated = $request->validate([
+            'status' => 'nullable|string|in:available,in_progress,completed',
+            'last_watched_position' => 'nullable|integer|min:0',
+        ]);
+
+        $progress = $action->handle(
+            $student,
+            $group,
+            $session,
+            $validated['status'] ?? 'in_progress',
+            (int) ($validated['last_watched_position'] ?? 0)
+        );
+
+        return $this->success([
+            'status' => $progress->status->value,
+            'last_watched_position' => $progress->last_watched_position,
+            'completed_at' => $progress->completed_at?->toISOString(),
+        ], 'Session progress updated successfully');
+    }
+
+    public function completeSession(
+        Request $request,
+        Group $group,
+        CourseSession $session,
+        UpdateStudentSessionProgress $action
+    ): JsonResponse {
+        $student = $request->user()->resolveStudentProfile();
+        $progress = $action->handle(
+            $student,
+            $group,
+            $session,
+            'completed'
+        );
+
+        return $this->success([
+            'status' => $progress->status->value,
+            'completed_at' => $progress->completed_at?->toISOString(),
+        ], 'Session marked as completed');
+    }
+
+    public function askAi(
+        Request $request,
+        Group $group,
+        CourseSession $session,
+        EvaluateSessionAiAccess $aiAccessAction
+    ): JsonResponse {
+        $student = $request->user()->resolveStudentProfile();
+        $aiAccessAction->handle($student, $group, $session);
+
+        $request->validate([
+            'message' => 'required|string|max:1000',
+            'thread_id' => 'nullable|string',
+        ]);
+
+        $message = $request->input('message');
+        $threadId = $request->input('thread_id') ?? (string) str()->uuid();
+
+        $thread = $this->chatbotService->threadFor($request->user(), $threadId);
+        if (! $thread) {
+            $thread = $this->chatbotService->createThread($request->user(), [
+                'session_id' => $threadId,
+                'diploma_id' => (string) ($group->academic_node_id ?? 'default_diploma'),
+                'module_id' => (int) ceil($session->sequence / 5),
+                'group_id' => $group->id,
+                'session_name' => 'Session '.$session->sequence.' Assistant',
+            ]);
+        }
+
+        $result = $this->chatbotService->ask($request->user(), $threadId, $message);
+
+        return $this->success([
+            'learning_context' => [
+                'group_id' => $group->id,
+                'course_session_id' => $session->id,
+                'sequence' => $session->sequence,
+            ],
+            'answer' => $result['answer'] ?? $result['reply'] ?? '',
+            'citations' => $result['citations'] ?? [],
+            'refused' => $result['refused'] ?? false,
+        ], 'Session AI response generated successfully');
+    }
+}

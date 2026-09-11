@@ -61,4 +61,14 @@ class Group extends Model
             'assessment_group'
         );
     }
+
+    public function groupSessions(): HasMany
+    {
+        return $this->hasMany(GroupSession::class);
+    }
+
+    public function studentSessionProgresses(): HasMany
+    {
+        return $this->hasMany(StudentSessionProgress::class);
+    }
 }

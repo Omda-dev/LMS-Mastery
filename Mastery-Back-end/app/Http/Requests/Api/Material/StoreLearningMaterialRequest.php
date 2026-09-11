@@ -27,7 +27,7 @@ class StoreLearningMaterialRequest extends FormRequest
 
     public function rules(): array
     {
-        $allowedExtensions = 'pdf,doc,docx,ppt,pptx,xls,xlsx,csv,tsv,json,yaml,yml,xml,ipynb,md,markdown,txt,rst,py,java,cpp,c,cs,js,ts,jsx,tsx,go,rs,sh,kt,swift,php,rb,sql,html,css';
+        $allowedExtensions = 'pdf,doc,docx,ppt,pptx,xls,xlsx,csv,tsv,json,yaml,yml,xml,ipynb,md,markdown,txt,rst,sql,html,css';
 
         return [
             'file' => [

@@ -43,6 +43,11 @@ class LearningMaterialResource extends JsonResource
                 'id' => $this->deletionRequester->id,
                 'name' => $this->deletionRequester->name,
             ] : null),
+            'permissions' => [
+                'update' => $request->user()?->can('update', $this->resource) ?? false,
+                'delete' => $request->user()?->can('delete', $this->resource) ?? false,
+                'approve' => $request->user()?->can('approve', $this->resource) ?? false,
+            ],
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];

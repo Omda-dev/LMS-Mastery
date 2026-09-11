@@ -45,7 +45,9 @@ class AuthController extends Controller
 
         // SPA cookie auth: log user in via web guard instead of issuing a token
         Auth::guard('web')->login($user);
-        $request->session()->regenerate();
+        if ($request->hasSession()) {
+            $request->session()->regenerate();
+        }
 
         return response()->json([
             'message' => 'Registration successful',
@@ -134,7 +136,9 @@ class AuthController extends Controller
 
         // SPA cookie auth: establish web session instead of issuing a bearer token
         Auth::guard('web')->login($user, $request->boolean('remember'));
-        $request->session()->regenerate();
+        if ($request->hasSession()) {
+            $request->session()->regenerate();
+        }
         $user->forceFill(['last_login_at' => now()])->save();
         $audit->record($request, 'authentication', 'login', 'success', $user);
 
@@ -174,7 +178,9 @@ class AuthController extends Controller
 
         // SPA cookie auth: establish web session after successful MFA
         Auth::guard('web')->login($user);
-        $request->session()->regenerate();
+        if ($request->hasSession()) {
+            $request->session()->regenerate();
+        }
         $user->forceFill(['last_login_at' => now()])->save();
         $audit->record($request, 'authentication', 'mfa_challenge', 'success', $user);
 
@@ -190,14 +196,20 @@ class AuthController extends Controller
 
         // SPA cookie auth: invalidate the web session
         // Only delete token if it's a real PersonalAccessToken (not a TransientToken from session auth)
-        $token = $request->user()?->currentAccessToken();
-        if ($token instanceof PersonalAccessToken) {
-            $token->delete();
+        $user = $request->user();
+        if ($user) {
+            $token = $user->currentAccessToken();
+            if ($token instanceof PersonalAccessToken) {
+                $token->delete();
+            }
         }
 
         Auth::guard('web')->logout();
-        $request->session()->invalidate();
-        $request->session()->regenerateToken();
+        Auth::guard('sanctum')->forgetUser();
+        if ($request->hasSession()) {
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+        }
 
         return response()->json([
             'message' => 'Logout successful',
@@ -278,6 +290,7 @@ class AuthController extends Controller
         $user->loadMissing('roles');
 
         return [
+            'token' => $user->createToken('auth_token')->plainTextToken,
             'user' => UserResource::make($user)->resolve(),
             'roles' => $user->getRoleNames()->values()->all(),
             'role' => $user->getPrimaryRoleName(),

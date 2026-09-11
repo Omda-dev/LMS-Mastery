@@ -27,7 +27,8 @@ class ChatbotService
         return ChatbotSession::query()->create([
             'student_id' => $student->id,
             'session_id' => $data['session_id'] ?? (string) str()->uuid(),
-            'diploma_id' => $data['diploma_id'] ?? null,
+            'diploma_id' => $data['diploma_id'] ?? 'default_diploma',
+            'module_id' => (int) ($data['module_id'] ?? 1),
             'group_id' => $data['group_id'] ?? null,
             'session_name' => $data['session_name'] ?? 'New Chat',
             'metadata' => $data['metadata'] ?? [],
@@ -151,8 +152,6 @@ class ChatbotService
             'k_retrieval' => count($context),
             'whether_cited' => ! empty($citations),
             'cited_material_ids' => $citations,
-            'question' => $message,
-            'response' => $answer,
         ]);
 
         return [
@@ -183,10 +182,9 @@ class ChatbotService
         try {
             \App\Models\BreakLog::query()->create([
                 'student_id' => $studentId,
-                'thread_id' => $threadId,
                 'refusal_category' => $category,
                 'question' => $question,
-                'context' => $context,
+                'context' => is_array($context) ? json_encode($context) : (string) $context,
                 'result' => 'refused',
             ]);
         } catch (\Throwable $e) {

@@ -34,12 +34,14 @@ return new class extends Migration
             $table->integer('session_num')->nullable();
         });
 
-        DB::statement('CREATE EXTENSION IF NOT EXISTS vector');
+        if ($this->vectorExtensionIsAvailable()) {
+            DB::statement('CREATE EXTENSION IF NOT EXISTS vector');
 
-        if (! Schema::hasColumn('documents', 'embedding')) {
-            DB::statement(
-                'ALTER TABLE documents ADD COLUMN embedding vector(1024)'
-            );
+            if (! Schema::hasColumn('documents', 'embedding')) {
+                DB::statement(
+                    'ALTER TABLE documents ADD COLUMN embedding vector(1024)'
+                );
+            }
         }
     }
 

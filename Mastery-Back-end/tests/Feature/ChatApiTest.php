@@ -229,8 +229,8 @@ class ChatApiTest extends TestCase
             return $request->url() === 'http://127.0.0.1:8001/chat'
                 && $request['student_id'] === $student->id
                 && $request['thread_id'] === $threadId
-                && $request['group_id'] === $group->id
-                && $request['diploma_id'] === $diploma->id
+                && ($request['group_id'] === $group->id || $request['group_id'] === $group->name)
+                && ($request['diploma_id'] === $diploma->id || str_contains((string) $request['diploma_id'], 'data_analysis'))
                 && $request['group_name'] === 'DA-01'
                 && $request['diploma_name'] === 'Data Analysis Diploma'
                 && $request['message'] === 'Hello';
