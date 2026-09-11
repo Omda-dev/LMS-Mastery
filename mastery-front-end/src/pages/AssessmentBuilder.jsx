@@ -1,18 +1,23 @@
-import { BookOpen, Calendar, CircleAlert, ClipboardCheck, Edit3, Plus, Save, Send, Trash2, Users } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { BookOpen, Boxes, Calendar, CircleAlert, ClipboardCheck, Database, Edit3, Info, Plus, Save, Send, Sparkles, Trash2, Users } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  createManagedAssessment, getBlueprint, listManagedAssessments, listTopics, listAcademicModules,
+  createManagedAssessment, getBankReadiness, getBlueprint, listManagedAssessments, listTopics, listAcademicModules,
   publishManagedAssessment, saveBlueprint, updateManagedAssessment, submitAssessmentForReview, decideAssessmentReview,
 } from '../api/assessmentCore'
 import { releaseAssessmentResults } from '../api/instructor'
 import { fetchCollection, listAcademicGroups, portalPaths } from '../api/portal'
-import { DetailSkeleton, EmptyState, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
+import { AssessmentGenerateModal } from '../components/assessment/AssessmentGenerateModal'
+import { DetailSkeleton, EmptyState, FieldError, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
+import { isPageAllowed } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
-import { ASSESSMENT_TYPE, isGradedAssessmentType, QUESTION_TYPE } from '../domain/assessment'
+import { ASSESSMENT_TYPE, QUESTION_TYPE } from '../domain/assessment'
+import { computePoolCoverage } from '../domain/assessmentCoverage'
+import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, rowFieldError, typeCountFieldError } from '../domain/formErrors'
 
 const inputClass = 'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5'
 const labelClass = 'text-xs font-bold text-slate-700'
+const sectionLabelClass = 'text-[11px] font-bold uppercase tracking-wider text-slate-400'
 const TYPE_LABELS = {
   diagnostic_placement: 'Diagnostic Placement', practice_quiz: 'Practice Quiz', session_quiz: 'Session Quiz',
   course_exam: 'Course Exam', diploma_final_exam: 'Diploma Final Exam',
@@ -21,16 +26,124 @@ const QUESTION_LABELS = {
   single_choice: 'Single Choice', multiple_response: 'Multiple Response', true_false: 'True / False',
   short_answer: 'Short Answer', open_response: 'Open Response', numeric: 'Numeric', code: 'Code',
 }
+
+// Blueprint session ids must be the AI-ready sessions_chatbot ids ("1_0", "1_1")
+// carried on module.sessions from /api/academic/modules — never academic_nodes
+// UUIDs from the academic-structure tree.
+const sessionKey = (session) => String(session?.session_id ?? session?.id ?? '')
+
+// Canonical types the assessment AI generation path can actually produce today
+// (QuestionBankGenerationRequestBuilder maps these to mcq / true_false / essay;
+// every other type either hard-fails validation or imports as the wrong type).
+// The blueprint still supports all 7 canonical types for MANUAL approved-bank use.
+const AI_SUPPORTED_TYPES = new Set(['single_choice', 'true_false', 'open_response'])
+const DIFFICULTY_LABELS = { easy: 'Easy', medium: 'Normal', hard: 'Hard' }
+
+// Stable serialization of a blueprint's assembly-relevant shape, so "does the
+// screen still match what was last saved?" is a string compare.
+const blueprintFingerprint = (bp) => {
+  if (!bp) return ''
+  const rows = [...(bp.rows || [])]
+    .map((r) => ({
+      t: String(r.topic_id ?? ''),
+      e: Number(r.easy_count) || 0,
+      m: Number(r.medium_count) || 0,
+      h: Number(r.hard_count) || 0,
+      s: [...(r.session_ids || [])].map(String).sort(),
+    }))
+    .sort((a, b) => a.t.localeCompare(b.t))
+  const types = [...(bp.type_counts || [])]
+    .map((c) => ({ q: String(c.question_type ?? ''), n: Number(c.item_count) || 0 }))
+    .sort((a, b) => a.q.localeCompare(b.q))
+  return JSON.stringify({ marks: Number(bp.total_marks) || 0, rows, types })
+}
+
+// The blueprint shape from GET /api/assessments/{id}/blueprint (or a blank one).
+const blueprintFromServer = (data) => {
+  if (data && Array.isArray(data.rows) && data.rows.length > 0) {
+    return {
+      total_marks: data.total_marks || '',
+      rows: data.rows.map((r) => ({ ...r, session_ids: Array.isArray(r.session_ids) ? r.session_ids : [] })),
+      type_counts: Array.isArray(data.type_counts) && data.type_counts.length > 0
+        ? data.type_counts
+        : blankBlueprint().type_counts,
+    }
+  }
+  return blankBlueprint()
+}
+// TZ-1: `<input type="datetime-local">` always holds the browser's LOCAL
+// wall-clock time as a bare string with no timezone marker — the backend
+// stores and compares UTC instants (Assessment::isBeforeAvailabilityWindow()/
+// isPastLastAllowedStart() compare against server now()). These two helpers
+// are the ONLY place that conversion happens: what the user types and sees
+// is always their own local clock time; what actually leaves the browser is
+// a fully timezone-qualified UTC instant. Previously the bare local string
+// was sent as-is and reinterpreted as UTC on arrival, silently shifting the
+// time by the viewer's UTC offset — that bug is fixed here, on the frontend
+// only; backend storage/comparison (already UTC, already authoritative) is
+// unchanged.
+const isoToLocalInput = (iso) => {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+const localInputToIso = (value) => {
+  if (!value) return null
+  const date = new Date(value) // datetime-local strings parse as local time
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
 const emptyAssessment = () => ({
-  title: '', type: ASSESSMENT_TYPE.SESSION_QUIZ, personalization_enabled: false, form_count: 1,
+  title: '', type: ASSESSMENT_TYPE.SESSION_QUIZ, form_count: 1,
   randomize_item_order: true, randomize_option_order: true, duration_minutes: 45, attempt_limit: 1,
   result_selection_rule: 'highest', result_release_mode: 'manual', scheduled_release_at: '',
+  available_from: '', last_allowed_start: '',
 })
+
+// UX-2F: the "immediately knowable" rules mirrored from the backend, checked
+// before ever hitting the network. Never invents a stricter rule than
+// Laravel's own (StoreAssessmentRequest) — only front-loads the same ones.
+const validateAssessmentClientSide = (form) => {
+  const errors = {}
+  if (!String(form.title || '').trim()) {
+    errors.title = 'Assessment title is required.'
+  }
+  if (form.available_from && form.last_allowed_start) {
+    const from = new Date(form.available_from)
+    const until = new Date(form.last_allowed_start)
+    if (!Number.isNaN(from.getTime()) && !Number.isNaN(until.getTime()) && until < from) {
+      errors.last_allowed_start = 'Last allowed start must be after Available From.'
+    }
+  }
+  if (form.result_release_mode === 'scheduled' && !form.scheduled_release_at) {
+    errors.scheduled_release_at = 'Scheduled release time is required for scheduled release.'
+  }
+  return errors
+}
 
 function AssessmentEditor({ assessment, onClose, onSaved }) {
   const { user, activeRole } = useUser()
-  const [form, setForm] = useState(assessment || emptyAssessment())
+  // Verified from actual application state (the assessment prop this modal
+  // was opened with), never inferred from any button label.
+  const isEditing = Boolean(assessment)
+  // TZ-1: convert the three server-supplied UTC ISO datetimes into the
+  // browser's local datetime-local shape exactly once, on load.
+  const [form, setForm] = useState(() => {
+    const base = assessment || emptyAssessment()
+    return {
+      ...base,
+      scheduled_release_at: isoToLocalInput(base.scheduled_release_at),
+      available_from: isoToLocalInput(base.available_from),
+      last_allowed_start: isoToLocalInput(base.last_allowed_start),
+    }
+  })
   const [error, setError] = useState('')
+  // UX-2F: inline field errors — client-side "immediately knowable" checks
+  // merged with Laravel's mapped 422 response. Kept separate from `error`,
+  // which stays reserved for network/500/unexpected-failure banners.
+  const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
   const [remoteGroups, setRemoteGroups] = useState([])
   const [selectedGroups, setSelectedGroups] = useState(() => {
@@ -110,51 +223,153 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
     setSelectedGroups((current) => current.filter((g) => String(g.id) !== String(groupId)))
   }
 
-  const set = (key) => (event) => setForm((current) => ({ ...current, [key]: event.target.type === 'checkbox' ? event.target.checked : event.target.value }))
-  const graded = isGradedAssessmentType(form.type)
-
-  useEffect(() => {
-    if (graded && form.personalization_enabled) setForm((current) => ({ ...current, personalization_enabled: false }))
-  }, [graded, form.personalization_enabled])
+  const set = (key) => (event) => {
+    const value = event.target.type === 'checkbox' ? event.target.checked : event.target.value
+    setForm((current) => ({ ...current, [key]: value }))
+    // Clear a field's inline error as soon as the user changes it — a stale
+    // error must not linger once they've acted on it.
+    setFieldErrors((current) => {
+      if (!current[key]) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }
 
   const submit = async (event) => {
-    event.preventDefault(); setBusy(true); setError('')
+    event.preventDefault()
+    setError('')
+
+    const clientErrors = validateAssessmentClientSide(form)
+    if (Object.keys(clientErrors).length > 0) {
+      setFieldErrors(clientErrors)
+      focusFirstError(clientErrors)
+      return
+    }
+
+    setBusy(true)
+    setFieldErrors({})
     const payload = {
       ...form,
       form_count: Number(form.form_count),
       duration_minutes: form.duration_minutes ? Number(form.duration_minutes) : null,
       attempt_limit: Number(form.attempt_limit),
-      personalization_enabled: Boolean(form.personalization_enabled),
       group_ids: selectedGroups.map((g) => g.id),
+      // TZ-1: convert the local datetime-local values back to UTC instants.
+      scheduled_release_at: localInputToIso(form.scheduled_release_at),
+      available_from: localInputToIso(form.available_from),
+      last_allowed_start: localInputToIso(form.last_allowed_start),
     }
-    try { await (assessment ? updateManagedAssessment(assessment.id, payload) : createManagedAssessment(payload)); onSaved() }
-    catch (failure) { setError(failure.message) } finally { setBusy(false) }
+    try {
+      await (assessment ? updateManagedAssessment(assessment.id, payload) : createManagedAssessment(payload))
+      onSaved()
+    } catch (failure) {
+      if (isValidationFailure(failure)) {
+        const mapped = fieldErrorsFromFailure(failure)
+        setFieldErrors(mapped)
+        focusFirstError(mapped)
+      } else {
+        setError(failure.message)
+      }
+    } finally {
+      setBusy(false)
+    }
   }
 
-  return <Modal title={assessment ? 'Assessment settings' : 'Create assessment'} onClose={onClose}>
-    <form onSubmit={submit} className="space-y-4">
+  const cls = (name) => `${inputClass}${errorRingClass(Boolean(fieldErrors[name]))}`
+  const describedBy = (name) => (fieldErrors[name] ? `field-${name}-error` : undefined)
+
+  return <Modal title={isEditing ? 'Assessment settings' : 'Create assessment'} onClose={onClose} size="xl">
+    <form onSubmit={submit} className="space-y-6" noValidate>
       {error && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
-      <label className={labelClass}>Title<input required value={form.title} onChange={set('title')} className={inputClass} /></label>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className={labelClass}>Assessment type<select value={form.type} onChange={set('type')} className={inputClass}>{Object.values(ASSESSMENT_TYPE).map((type) => <option key={type} value={type}>{TYPE_LABELS[type]}</option>)}</select></label>
-        <label className={labelClass}>Equivalent forms<input min="1" max="10" type="number" value={form.form_count} onChange={set('form_count')} className={inputClass} /></label>
-        <label className={labelClass}>Timer — duration (minutes)<input min="1" type="number" placeholder="Leave empty for untimed" value={form.duration_minutes || ''} onChange={set('duration_minutes')} className={inputClass} /><span className="mt-1 block text-[10px] font-medium text-slate-400">Counts down for every student in this assessment. Empty = no time limit.</span></label>
-        <label className={labelClass}>Attempt limit<input min="1" type="number" value={form.attempt_limit} onChange={set('attempt_limit')} className={inputClass} /></label>
-        <label className={labelClass}>Result rule<select value={form.result_selection_rule} onChange={set('result_selection_rule')} className={inputClass}><option value="highest">Highest</option><option value="latest">Latest</option><option value="first">First</option></select></label>
-        <label className={labelClass}>Release mode<select value={form.result_release_mode} onChange={set('result_release_mode')} className={inputClass}><option value="manual">Manual</option><option value="immediate">Immediate</option><option value="scheduled">Scheduled</option></select></label>
-        {form.result_release_mode === 'scheduled' && <label className={labelClass}>Scheduled release<input required type="datetime-local" value={String(form.scheduled_release_at || '').slice(0, 16)} onChange={set('scheduled_release_at')} className={inputClass} /></label>}
-      </div>
-      <div className="space-y-2">
-        <label className={labelClass}>Assigned Groups (Choose 1 or more)</label>
+      {Object.keys(fieldErrors).length > 0 && (
+        <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">Please correct the highlighted fields.</p>
+      )}
+
+      <section className="space-y-3">
+        <p className={sectionLabelClass}>Assessment</p>
+        <div className="mb-3">
+          <label htmlFor="field-title" className={labelClass}>Title</label>
+          <input
+            id="field-title" required value={form.title} onChange={set('title')} className={cls('title')}
+            aria-invalid={Boolean(fieldErrors.title) || undefined} aria-describedby={describedBy('title')}
+          />
+          <FieldError id="field-title-error" message={fieldErrors.title} />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className={labelClass}>Assessment type
+            <select id="field-type" value={form.type} onChange={set('type')} className={cls('type')} aria-invalid={Boolean(fieldErrors.type) || undefined} aria-describedby={describedBy('type')}>{Object.values(ASSESSMENT_TYPE).map((type) => <option key={type} value={type}>{TYPE_LABELS[type]}</option>)}</select>
+            <FieldError id="field-type-error" message={fieldErrors.type} />
+          </label>
+          <label className={labelClass}>Equivalent forms
+            <input id="field-form_count" min="1" max="10" type="number" value={form.form_count} onChange={set('form_count')} className={cls('form_count')} aria-invalid={Boolean(fieldErrors.form_count) || undefined} aria-describedby={describedBy('form_count')} />
+            <FieldError id="field-form_count-error" message={fieldErrors.form_count} />
+          </label>
+        </div>
+      </section>
+
+      <section className="space-y-3 border-t border-slate-100 pt-5">
+        <p className={sectionLabelClass}>Attempt &amp; Results</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className={labelClass}>Duration (minutes)
+            <input id="field-duration_minutes" min="1" type="number" placeholder="Untimed" value={form.duration_minutes || ''} onChange={set('duration_minutes')} className={cls('duration_minutes')} aria-invalid={Boolean(fieldErrors.duration_minutes) || undefined} aria-describedby={describedBy('duration_minutes')} />
+            <span className="mt-1 block text-[10px] font-medium text-slate-400">Time starts when the student begins.</span>
+            <FieldError id="field-duration_minutes-error" message={fieldErrors.duration_minutes} />
+          </label>
+          <label className={labelClass}>Attempt limit
+            <input id="field-attempt_limit" min="1" type="number" value={form.attempt_limit} onChange={set('attempt_limit')} className={cls('attempt_limit')} aria-invalid={Boolean(fieldErrors.attempt_limit) || undefined} aria-describedby={describedBy('attempt_limit')} />
+            <FieldError id="field-attempt_limit-error" message={fieldErrors.attempt_limit} />
+          </label>
+          <label className={labelClass}>Result rule
+            <select id="field-result_selection_rule" value={form.result_selection_rule} onChange={set('result_selection_rule')} className={cls('result_selection_rule')} aria-invalid={Boolean(fieldErrors.result_selection_rule) || undefined} aria-describedby={describedBy('result_selection_rule')}><option value="highest">Highest</option><option value="latest">Latest</option><option value="first">First</option></select>
+            <FieldError id="field-result_selection_rule-error" message={fieldErrors.result_selection_rule} />
+          </label>
+          <label className={labelClass}>Release mode
+            <select id="field-result_release_mode" value={form.result_release_mode} onChange={set('result_release_mode')} className={cls('result_release_mode')} aria-invalid={Boolean(fieldErrors.result_release_mode) || undefined} aria-describedby={describedBy('result_release_mode')}><option value="manual">Manual</option><option value="immediate">Immediate</option><option value="scheduled">Scheduled</option></select>
+            <FieldError id="field-result_release_mode-error" message={fieldErrors.result_release_mode} />
+          </label>
+          {form.result_release_mode === 'scheduled' && (
+            <label className={labelClass}>Scheduled release
+              <input id="field-scheduled_release_at" required type="datetime-local" value={form.scheduled_release_at} onChange={set('scheduled_release_at')} className={cls('scheduled_release_at')} aria-invalid={Boolean(fieldErrors.scheduled_release_at) || undefined} aria-describedby={describedBy('scheduled_release_at')} />
+              <FieldError id="field-scheduled_release_at-error" message={fieldErrors.scheduled_release_at} />
+            </label>
+          )}
+        </div>
+      </section>
+
+      <section className="space-y-3 border-t border-slate-100 pt-5">
+        <p className={sectionLabelClass}>Availability</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className={labelClass}>Available From
+            <input id="field-available_from" type="datetime-local" value={form.available_from} onChange={set('available_from')} className={cls('available_from')} aria-invalid={Boolean(fieldErrors.available_from) || undefined} aria-describedby={describedBy('available_from')} />
+            <span className="mt-1 block text-[10px] font-medium text-slate-400">Earliest time students can start.</span>
+            <FieldError id="field-available_from-error" message={fieldErrors.available_from} />
+          </label>
+          <label className={labelClass}>
+            <span className="inline-flex items-center gap-1">
+              Last Allowed Start
+              <span tabIndex={0} title="Existing attempts continue until their timer expires." className="inline-flex cursor-help text-slate-400 outline-none hover:text-slate-600 focus:text-slate-600">
+                <Info size={12} />
+              </span>
+            </span>
+            <input id="field-last_allowed_start" type="datetime-local" value={form.last_allowed_start} onChange={set('last_allowed_start')} className={cls('last_allowed_start')} aria-invalid={Boolean(fieldErrors.last_allowed_start) || undefined} aria-describedby={describedBy('last_allowed_start')} />
+            <span className="mt-1 block text-[10px] font-medium text-slate-400">Latest time a new attempt can start.</span>
+            <FieldError id="field-last_allowed_start-error" message={fieldErrors.last_allowed_start} />
+          </label>
+        </div>
+      </section>
+
+      <section className="space-y-2 border-t border-slate-100 pt-5">
+        <p className={sectionLabelClass}>Assigned Groups</p>
+        <p className="text-[10px] text-slate-400">Choose one or more groups. Leave empty to keep this assessment open to every eligible student.</p>
         <select
-          value=""
-          onChange={handleAssignGroup}
-          className={inputClass}
+          id="field-group_ids" value="" onChange={handleAssignGroup} className={cls('group_ids')}
+          aria-invalid={Boolean(fieldErrors.group_ids) || undefined} aria-describedby={describedBy('group_ids')}
         >
           <option value="" disabled>
             {selectableGroups.length === 0 && selectedGroups.length > 0
               ? '-- All available groups assigned --'
-              : '-- Choose a group to assign --'}
+              : '-- Add a group --'}
           </option>
           {selectableGroups.map((group) => {
             const displayName = group.name?.startsWith('Group') ? group.name : `Group ${group.name}`
@@ -165,6 +380,7 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
             )
           })}
         </select>
+        <FieldError id="field-group_ids-error" message={fieldErrors.group_ids} />
         {selectedGroups.length > 0 && (
           <div className="flex flex-wrap gap-2 pt-1">
             {selectedGroups.map((group) => {
@@ -189,14 +405,28 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
             })}
           </div>
         )}
+      </section>
+
+      <section className="space-y-2 border-t border-slate-100 pt-5">
+        <p className={sectionLabelClass}>Randomization</p>
+        <div className="grid gap-2 rounded-xl bg-slate-50 p-3 text-xs font-semibold text-slate-700 sm:grid-cols-2">
+          <label className="flex gap-2">
+            <input type="checkbox" checked={form.randomize_item_order} onChange={set('randomize_item_order')} />
+            <span>Randomize item order<span className="mt-0.5 block text-[10px] font-medium text-slate-400">Shuffle the order of questions in each form.</span></span>
+          </label>
+          <label className="flex gap-2">
+            <input type="checkbox" checked={form.randomize_option_order} onChange={set('randomize_option_order')} />
+            <span>Randomize option order<span className="mt-0.5 block text-[10px] font-medium text-slate-400">Shuffle answer choices for applicable questions.</span></span>
+          </label>
+        </div>
+      </section>
+
+      <div className="flex justify-end gap-2 border-t border-slate-100 pt-5">
+        <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold">Cancel</button>
+        <button disabled={busy} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">
+          {isEditing ? (busy ? 'Saving…' : 'Save Changes') : (busy ? 'Creating…' : 'Create Assessment')}
+        </button>
       </div>
-      <div className="grid gap-2 rounded-xl bg-slate-50 p-3 text-xs font-semibold text-slate-700 sm:grid-cols-3">
-        <label className="flex gap-2"><input type="checkbox" checked={form.personalization_enabled} disabled={graded} onChange={set('personalization_enabled')} />Personalize per Student</label>
-        <label className="flex gap-2"><input type="checkbox" checked={form.randomize_item_order} onChange={set('randomize_item_order')} />Randomize item order</label>
-        <label className="flex gap-2"><input type="checkbox" checked={form.randomize_option_order} onChange={set('randomize_option_order')} />Randomize option order</label>
-      </div>
-      {graded && <p className="text-xs text-slate-500">Graded work rejects per-Student personalization. Equivalent forms remain allowed under one blueprint.</p>}
-      <div className="flex justify-end gap-2"><button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold">Cancel</button><button disabled={busy} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">{busy ? 'Saving…' : 'Save settings'}</button></div>
     </form>
   </Modal>
 }
@@ -207,57 +437,101 @@ const blankBlueprint = () => ({
   type_counts: Object.values(QUESTION_TYPE).map((question_type) => ({ question_type, item_count: 0 })),
 })
 
-export default function AssessmentBuilder() {
+export default function AssessmentBuilder({ onNavigate, pageParams }) {
   const { user, can, activeRole } = useUser()
   const canRelease = can(CAPABILITY.ASSESSMENT_RELEASE)
   const canCreate = can(CAPABILITY.ASSESSMENT_CREATE)
   const canUpdate = can(CAPABILITY.ASSESSMENT_UPDATE)
   const canPublish = can(CAPABILITY.ASSESSMENT_PUBLISH)
+  const canReachReview = isPageAllowed(activeRole, 'question-review')
+  // Only the assembly authority (Academic Administrator) has this page — Instructor
+  // and System Administrator never see the hand-off, matching the backend policy.
+  const canReachFormAssembly = isPageAllowed(activeRole, 'form-assembly')
   const [assessments, setAssessments] = useState([])
   const [topics, setTopics] = useState([])
   const [modules, setModules] = useState([])
   const [structures, setStructures] = useState([])
-  const [selectedId, setSelectedId] = useState('')
+  // Pre-select an assessment handed over from Form Assembly (page-registry params).
+  const [selectedId, setSelectedId] = useState(() => pageParams?.assessmentId || pageParams?.assessment_id || '')
   const [blueprint, setBlueprint] = useState(blankBlueprint())
+  // Fingerprint of the blueprint as last loaded/saved on the server — used to
+  // block AI generation while the screen shows unsaved changes.
+  const [savedFingerprint, setSavedFingerprint] = useState(() => blueprintFingerprint(blankBlueprint()))
+  // Global approved-pool readiness cells (status = APPROVED only, no source filter)
+  // from /api/bank/readiness — the same rows Form Assembly uses.
+  const [readiness, setReadiness] = useState([])
+  const [generating, setGenerating] = useState(false)
   const [editor, setEditor] = useState(undefined)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  // UX-2F: inline blueprint field errors (total_marks, rows.{i}.*, type_counts.{i}.*),
+  // mapped from Laravel's 422 response — separate from `error`, which stays
+  // reserved for network/500/unexpected-failure banners.
+  const [blueprintErrors, setBlueprintErrors] = useState({})
+
+  const readinessInFlight = useRef(false)
+  const lastReadinessAt = useRef(0)
+
+  const refreshReadiness = useCallback(async (force = false) => {
+    if (readinessInFlight.current) return
+    if (!force && Date.now() - lastReadinessAt.current < 4000) return
+    readinessInFlight.current = true
+    try {
+      const data = await getBankReadiness()
+      setReadiness(Array.isArray(data?.items) ? data.items : [])
+      lastReadinessAt.current = Date.now()
+    } catch { /* keep the stale coverage rather than blanking the panel */ }
+    finally { readinessInFlight.current = false }
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true); setError('')
     try {
-      const [assessmentData, topicData, structureData, moduleData] = await Promise.all([
+      const [assessmentData, topicData, structureData, moduleData, readinessData] = await Promise.all([
         listManagedAssessments(),
         listTopics(),
         fetchCollection(portalPaths.academicStructure).catch(() => []),
         listAcademicModules().catch(() => []),
+        getBankReadiness().catch(() => ({ items: [] })),
       ])
       const items = assessmentData.items || []
       setAssessments(items)
       setTopics(Array.isArray(topicData) ? topicData : topicData.items || [])
       setStructures(Array.isArray(structureData) ? structureData : structureData?.items || [])
       setModules(Array.isArray(moduleData) ? moduleData : moduleData?.items || [])
+      setReadiness(Array.isArray(readinessData?.items) ? readinessData.items : [])
+      lastReadinessAt.current = Date.now()
       setSelectedId((current) => items.some((item) => String(item.id) === String(current)) ? current : items[0]?.id || '')
     } catch (failure) { setError(failure.message) } finally { setLoading(false) }
   }, [])
   useEffect(() => { load() }, [load])
 
+  // Approvals happen on another page — re-check coverage when the tab regains
+  // focus so it can update without a full reload. Throttled inside refreshReadiness.
   useEffect(() => {
-    if (!selectedId) { setBlueprint(blankBlueprint()); return }
+    const onFocus = () => refreshReadiness()
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onFocus)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onFocus)
+    }
+  }, [refreshReadiness])
+
+  useEffect(() => {
+    setBlueprintErrors({})
+    if (!selectedId) {
+      const blank = blankBlueprint()
+      setBlueprint(blank)
+      setSavedFingerprint(blueprintFingerprint(blank))
+      return
+    }
     getBlueprint(selectedId).then((data) => {
-      if (data && Array.isArray(data.rows) && data.rows.length > 0) {
-        setBlueprint({
-          total_marks: data.total_marks || '',
-          rows: data.rows.map((r) => ({ ...r, session_ids: Array.isArray(r.session_ids) ? r.session_ids : [] })),
-          type_counts: Array.isArray(data.type_counts) && data.type_counts.length > 0
-            ? data.type_counts
-            : blankBlueprint().type_counts,
-        })
-      } else {
-        setBlueprint(blankBlueprint())
-      }
+      const next = blueprintFromServer(data)
+      setBlueprint(next)
+      setSavedFingerprint(blueprintFingerprint(next))
     }).catch((failure) => setError(failure.message))
   }, [selectedId])
 
@@ -284,13 +558,6 @@ export default function AssessmentBuilder() {
     }
     return structures[0] || null
   }, [structures, diplomaId])
-
-  const availableSessions = useMemo(() => {
-    if (!availableDiploma) {
-      return structures.flatMap((d) => d.session_nodes || [])
-    }
-    return availableDiploma.session_nodes || []
-  }, [availableDiploma, structures])
 
   const availableModules = useMemo(() => {
     if (!modules.length) {
@@ -338,7 +605,7 @@ export default function AssessmentBuilder() {
         ...current,
         rows: [
           ...current.rows,
-          { topic_id: moduleId, weight_percentage: 0, easy_count: 0, medium_count: 0, hard_count: 0, session_ids: [] },
+          { topic_id: moduleId, easy_count: 0, medium_count: 0, hard_count: 0, session_ids: [] },
         ],
       }))
     }
@@ -383,10 +650,36 @@ export default function AssessmentBuilder() {
 
   const rowItems = blueprint.rows.reduce((sum, row) => sum + Number(row.easy_count) + Number(row.medium_count) + Number(row.hard_count), 0)
   const typeItems = blueprint.type_counts.reduce((sum, row) => sum + Number(row.item_count), 0)
-  const weights = blueprint.rows.reduce((sum, row) => sum + Number(row.weight_percentage), 0)
   const changeRow = (index, key, value) => setBlueprint((current) => ({ ...current, rows: current.rows.map((row, rowIndex) => rowIndex === index ? { ...row, [key]: value } : row) }))
   const changeType = (index, value) => setBlueprint((current) => ({ ...current, type_counts: current.type_counts.map((row, rowIndex) => rowIndex === index ? { ...row, item_count: value } : row) }))
-  const blueprintValid = Boolean(selected) && blueprint.rows.length > 0 && weights === 100 && rowItems > 0 && rowItems === typeItems && Number(blueprint.total_marks) > 0
+  const blueprintValid = Boolean(selected) && blueprint.rows.length > 0 && rowItems > 0 && rowItems === typeItems && Number(blueprint.total_marks) > 0
+
+  // AI generation runs against the SAVED blueprint — never generate from a screen
+  // that shows edits the server hasn't persisted.
+  const blueprintDirty = blueprintFingerprint(blueprint) !== savedFingerprint
+
+  const topicNameFor = useCallback((topicId) => {
+    const key = String(topicId)
+    const cell = readiness.find((c) => String(c.topic_id) === key && c.topic_name)
+    if (cell?.topic_name) return cell.topic_name
+    const mod = modules.find((m) => String(m.id || m.topic_id) === key)
+    if (mod?.name || mod?.title) return mod.name || mod.title
+    const topic = topics.find((t) => String(t.id) === key)
+    return topic?.name || `Module #${topicId}`
+  }, [readiness, modules, topics])
+
+  // Approved-pool coverage for the SAVED graded blueprint. The calculation is the
+  // shared computePoolCoverage helper (also used by Form Assembly) so both pages
+  // report identically. See domain/assessmentCoverage.js for the semantics.
+  const poolCoverage = useMemo(() => {
+    if (!selected?.is_graded || !blueprintValid) return null
+    return computePoolCoverage(blueprint, readiness, { resolveTopicName: topicNameFor })
+  }, [selected, blueprintValid, blueprint, readiness, topicNameFor])
+
+  // Canonical blueprint types the assessment AI path cannot currently produce.
+  const aiUnsupportedTypeLabels = useMemo(() => blueprint.type_counts
+    .filter((tc) => Number(tc.item_count) > 0 && !AI_SUPPORTED_TYPES.has(tc.question_type))
+    .map((tc) => QUESTION_LABELS[tc.question_type] || tc.question_type), [blueprint.type_counts])
 
   // The academic is the approver, so they may still edit an assessment while it
   // is under their review; everyone else edits only Draft/Rejected work.
@@ -395,11 +688,30 @@ export default function AssessmentBuilder() {
     : ['draft', 'rejected']
   const blueprintLocked = !(canUpdate && editableStatuses.includes(selected?.status))
 
+  // Backend re-checks Gate::authorize('update', $assessment) + diploma scope; this
+  // only gates the button. AI can run only from a valid, saved, still-current
+  // blueprint whose non-zero types are all AI-supported.
+  const canGenerateWithAi = canUpdate
+    && Boolean(selected?.is_graded)
+    && editableStatuses.includes(selected?.status)
+    && blueprintValid
+    && !blueprintDirty
+    && aiUnsupportedTypeLabels.length === 0
+
+  const handleGenerated = (generated) => {
+    refreshReadiness(true)
+    if (generated?.benignNoop) {
+      setMessage('No new questions were added — every generated question was already imported and is in review.')
+    } else {
+      const imported = generated?.totalImported ?? 0
+      setMessage(`Generated questions were sent for review${imported ? ` (${imported} imported)` : ''}. They count toward approved coverage once a reviewer approves them.`)
+    }
+  }
+
   const blueprintPayload = () => ({
     total_marks: Number(blueprint.total_marks),
     rows: blueprint.rows.map((row) => ({
       ...row,
-      weight_percentage: Number(row.weight_percentage),
       easy_count: Number(row.easy_count),
       medium_count: Number(row.medium_count),
       hard_count: Number(row.hard_count),
@@ -409,20 +721,23 @@ export default function AssessmentBuilder() {
   })
 
   const save = async () => {
-    if (!selected) return; setBusy(true); setError(''); setMessage('')
+    if (!selected) return; setBusy(true); setError(''); setMessage(''); setBlueprintErrors({})
     try {
       await saveBlueprint(selected.id, blueprintPayload())
       setMessage('Blueprint saved and validated.')
       const freshData = await getBlueprint(selected.id)
-      if (freshData?.rows?.length) {
-        setBlueprint({
-          total_marks: freshData.total_marks || '',
-          rows: freshData.rows.map((r) => ({ ...r, session_ids: Array.isArray(r.session_ids) ? r.session_ids : [] })),
-          type_counts: freshData.type_counts?.length ? freshData.type_counts : blueprint.type_counts,
-        })
-      }
+      const next = blueprintFromServer(freshData)
+      setBlueprint(next)
+      setSavedFingerprint(blueprintFingerprint(next))
+      refreshReadiness(true)
     } catch (failure) {
-      setError(failure.message)
+      if (isValidationFailure(failure)) {
+        const mapped = fieldErrorsFromFailure(failure)
+        setBlueprintErrors(mapped)
+        focusFirstError(mapped)
+      } else {
+        setError(failure.message)
+      }
     } finally {
       setBusy(false)
     }
@@ -430,29 +745,43 @@ export default function AssessmentBuilder() {
   const publish = async () => { if (!selected || !blueprintValid) return; setBusy(true); setError(''); setMessage(''); try { await publishManagedAssessment(selected.id); setMessage('Assessment published.'); await load() } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
   const submitReview = async () => {
     if (!selected || !blueprintValid) return
-    setBusy(true); setError(''); setMessage('')
+    setBusy(true); setError(''); setMessage(''); setBlueprintErrors({})
     try {
       // Persist the blueprint the instructor sees before it reaches the academic.
       await saveBlueprint(selected.id, blueprintPayload())
       await submitAssessmentForReview(selected.id)
       setMessage('Assessment sent for Academic review.')
       await load()
-    } catch (failure) { setError(failure.message) } finally { setBusy(false) }
+    } catch (failure) {
+      if (isValidationFailure(failure)) {
+        const mapped = fieldErrorsFromFailure(failure)
+        setBlueprintErrors(mapped)
+        focusFirstError(mapped)
+      } else {
+        setError(failure.message)
+      }
+    } finally { setBusy(false) }
   }
   const decideReview = async (decision) => { if (!selected) return; const reason = decision === 'reject' ? window.prompt('Reason for rejection:') : ''; if (decision === 'reject' && !reason?.trim()) return; setBusy(true); setError(''); setMessage(''); try { await decideAssessmentReview(selected.id, decision, reason); setMessage(`Assessment ${decision === 'approve' ? 'approved' : 'rejected'}.`); await load() } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
   const release = async () => { if (!selected) return; setBusy(true); setError(''); setMessage(''); try { await releaseAssessmentResults(selected.id); setMessage('Results released.') } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
 
   return <div className="animate-in">
     <PageIntro title="Assessment Builder" description="Configure assessment defaults and one complete blueprint for comparable graded work." action={canCreate ? <button onClick={() => setEditor(null)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"><Plus size={15} /> New assessment</button> : null} />
-    {loading ? <StatGridSkeleton count={3} className="mb-6 xl:grid-cols-3" /> : <div className="mb-6 grid gap-4 sm:grid-cols-3"><StatCard icon={ClipboardCheck} label="Assessments" value={String(assessments.length)} /><StatCard icon={ClipboardCheck} label="Blueprint items" value={String(rowItems)} tone="blue" /><StatCard icon={ClipboardCheck} label="Topic weight" value={`${weights}%`} tone={weights === 100 ? 'mint' : 'amber'} /></div>}
+    {loading ? <StatGridSkeleton count={2} className="mb-6 xl:grid-cols-2" /> : <div className="mb-6 grid gap-4 sm:grid-cols-2"><StatCard icon={ClipboardCheck} label="Assessments" value={String(assessments.length)} /><StatCard icon={ClipboardCheck} label="Blueprint items" value={String(rowItems)} tone="blue" /></div>}
     {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}{message && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{message}</p>}
     {loading ? <DetailSkeleton /> : !assessments.length ? <Panel><EmptyState icon={ClipboardCheck} title="No assessments yet" description="Create an assessment to configure its type defaults and blueprint." /></Panel> : <div className="grid gap-6 xl:grid-cols-[300px_1fr]">
       <Panel className="p-4"><p className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400">Assessments</p><div className="space-y-2">{assessments.map((assessment) => <button key={assessment.id} onClick={() => { setSelectedId(assessment.id); setMessage(''); setError('') }} className={`w-full rounded-2xl border p-4 text-left transition ${String(assessment.id) === String(selectedId) ? 'border-mint-400 bg-teal-50 shadow-sm' : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'}`}><div className="flex justify-between gap-2"><span className="text-sm font-bold text-ink-950">{assessment.title}</span><Pill tone={assessment.status === 'published' ? 'mint' : 'slate'}>{assessment.status}</Pill></div><p className="mt-2 text-[11px] text-slate-500">{TYPE_LABELS[assessment.type] || assessment.type} · {assessment.form_count} form(s)</p>{activeRole === 'academic_administrator' && assessment.creator?.name && <p className="mt-1 text-[10px] font-semibold text-slate-400">Created by: {assessment.creator.name}</p>}</button>)}</div></Panel>
       <Panel><SectionHeader title={selected?.title || 'Blueprint'} subtitle={`Rows: ${rowItems} items · Type allocation: ${typeItems} items`} action={canUpdate ? <button title={editableStatuses.includes(selected?.status) ? 'Edit assessment settings' : 'Assessment is locked after approval or publication'} onClick={() => setEditor(selected)} disabled={!selected || !editableStatuses.includes(selected?.status)} className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 transition hover:border-mint-400 disabled:cursor-not-allowed disabled:opacity-40"><Edit3 size={15} /></button> : null} /><div className="space-y-5 p-5 sm:p-6">
         {selected?.status === 'in_review' && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">{activeRole === 'academic_administrator' ? 'Under your review — adjust the blueprint or settings if needed, then Approve or Reject.' : 'This assessment is awaiting Academic approval.'}</p>}
         {selected?.status === 'rejected' && <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">Rejected: {selected.rejection_reason || 'No reason provided.'} Update it, then submit it again.</p>}
-        <div className="grid gap-2 sm:grid-cols-3"><div className={`rounded-xl border p-3 text-xs font-bold ${weights === 100 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>Topic weights: {weights}% / 100%</div><div className={`rounded-xl border p-3 text-xs font-bold ${rowItems === typeItems && rowItems > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>Item allocation: {rowItems} / {typeItems}</div><div className={`rounded-xl border p-3 text-xs font-bold ${Number(blueprint.total_marks) > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>Total marks: {blueprint.total_marks || 0}</div></div>
-        {!blueprintValid && <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800"><CircleAlert size={16} className="mt-0.5 shrink-0" />Complete the blueprint: topic weights must total 100%, difficulty counts must match question-type counts, and total marks must be greater than zero.</div>}
+        <div className="grid gap-2 sm:grid-cols-2"><div className={`rounded-xl border p-3 text-xs font-bold ${rowItems === typeItems && rowItems > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>Item allocation: {rowItems} / {typeItems}</div><div className={`rounded-xl border p-3 text-xs font-bold ${Number(blueprint.total_marks) > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>Total marks: {blueprint.total_marks || 0}</div></div>
+        {!blueprintValid && <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800"><CircleAlert size={16} className="mt-0.5 shrink-0" />Complete the blueprint: difficulty counts must match question-type counts, and total marks must be greater than zero.</div>}
+        {blueprintErrors.rows && typeof blueprintErrors.rows === 'string' && (
+          <FieldError id="field-blueprint-rows-error" message={blueprintErrors.rows} />
+        )}
+        {blueprintErrors.type_counts && typeof blueprintErrors.type_counts === 'string' && (
+          <FieldError id="field-blueprint-type_counts-error" message={blueprintErrors.type_counts} />
+        )}
         
         <div className="grid gap-4 sm:grid-cols-2 items-start">
           {/* Left: Add modules */}
@@ -501,23 +830,27 @@ export default function AssessmentBuilder() {
 
           {/* Right: Total marks */}
           <div className="space-y-2">
-            <label className={labelClass}>Total marks</label>
+            <label htmlFor="field-total_marks" className={labelClass}>Total marks</label>
             <input
+              id="field-total_marks"
               disabled={blueprintLocked}
               type="number"
               min="0.01"
               step="0.01"
               value={blueprint.total_marks}
               onChange={(event) => setBlueprint((current) => ({ ...current, total_marks: event.target.value }))}
-              className={`${inputClass} disabled:bg-slate-100`}
+              className={`${inputClass}${errorRingClass(Boolean(blueprintErrors.total_marks))} disabled:bg-slate-100`}
               placeholder="e.g. 10"
+              aria-invalid={Boolean(blueprintErrors.total_marks) || undefined}
+              aria-describedby={blueprintErrors.total_marks ? 'field-total_marks-error' : undefined}
             />
+            <FieldError id="field-total_marks-error" message={blueprintErrors.total_marks} />
           </div>
         </div>
 
-        <div>
+        <div id="field-rows" tabIndex={-1}>
           <div className="mb-2">
-            <p className="text-xs font-bold text-slate-700">Topic, weight and difficulty distribution</p>
+            <p className="text-xs font-bold text-slate-700">Topic and difficulty distribution</p>
           </div>
           {blueprint.rows.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 p-6 text-center text-xs text-slate-500">
@@ -528,30 +861,43 @@ export default function AssessmentBuilder() {
               {blueprint.rows.map((row, index) => {
                 const mod = modules.find((m) => String(m.id || m.topic_id) === String(row.topic_id))
                 const topic = mod || topics.find((item) => String(item.id) === String(row.topic_id))
-                const moduleSessions = (mod?.sessions && mod.sessions.length > 0) ? mod.sessions : availableSessions
+                // AI-ready sessions for the selected module only — no academic-structure fallback.
+                const moduleSessions = mod?.sessions || []
                 const rowSessionIds = row.session_ids || []
                 const selectableSessionsForRow = moduleSessions.filter(
-                  (s) => !rowSessionIds.some((id) => String(id) === String(s.id || s.session_id))
+                  (s) => !rowSessionIds.some((id) => String(id) === sessionKey(s))
                 )
+
+                const topicError = rowFieldError(blueprintErrors, index, 'topic_id')
+                const sessionError = rowFieldError(blueprintErrors, index, 'session_ids')
+                const easyError = rowFieldError(blueprintErrors, index, 'easy_count')
+                const mediumError = rowFieldError(blueprintErrors, index, 'medium_count')
+                const hardError = rowFieldError(blueprintErrors, index, 'hard_count')
 
                 return (
                   <div
                     key={`${row.topic_id}-${index}`}
-                    className="grid gap-3 rounded-2xl border border-slate-200 bg-slate-50/50 p-4 lg:grid-cols-[1.8fr_repeat(4,1fr)_auto] items-start"
+                    id={`field-rows.${index}.topic_id`}
+                    tabIndex={-1}
+                    className={`grid gap-3 rounded-2xl border bg-slate-50/50 p-4 lg:grid-cols-[1.8fr_repeat(3,1fr)_auto] items-start ${topicError ? 'border-rose-300' : 'border-slate-200'}`}
                   >
                     {/* Module box with module name on top and session selector */}
                     <div className="space-y-2">
                       <p className="text-xs font-bold text-ink-950 truncate" title={topic?.name || `Module #${row.topic_id}`}>
                         {topic?.name || `Module #${row.topic_id}`}
                       </p>
+                      <FieldError id={`field-rows-${index}-topic_id-error`} message={topicError} />
                       <select
+                        id={`field-rows.${index}.session_ids`}
                         disabled={blueprintLocked}
                         value=""
                         onChange={(event) => {
                           handleAddSessionToRow(index, event.target.value)
                           event.target.value = ''
                         }}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5 disabled:bg-slate-100"
+                        aria-invalid={Boolean(sessionError) || undefined}
+                        aria-describedby={sessionError ? `field-rows-${index}-session_ids-error` : undefined}
+                        className={`w-full rounded-xl border bg-white px-3 py-2 text-xs outline-none focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5 disabled:bg-slate-100 ${sessionError ? 'border-rose-400' : 'border-slate-200'}`}
                       >
                         <option value="" disabled>
                           {moduleSessions.length === 0
@@ -561,7 +907,7 @@ export default function AssessmentBuilder() {
                             : 'Select sessions'}
                         </option>
                         {selectableSessionsForRow.map((session) => (
-                          <option key={session.id || session.session_id} value={session.id || session.session_id}>
+                          <option key={sessionKey(session)} value={sessionKey(session)}>
                             {session.title || session.name}
                           </option>
                         ))}
@@ -570,8 +916,7 @@ export default function AssessmentBuilder() {
                       {rowSessionIds.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-0.5">
                           {rowSessionIds.map((sessionId) => {
-                            const sessionObj = moduleSessions.find((s) => String(s.id || s.session_id) === String(sessionId))
-                              || availableSessions.find((s) => String(s.id) === String(sessionId))
+                            const sessionObj = moduleSessions.find((s) => sessionKey(s) === String(sessionId))
                             const displayName = sessionObj?.title || sessionObj?.name || `Session #${sessionId}`
                             return (
                               <span
@@ -594,58 +939,58 @@ export default function AssessmentBuilder() {
                           })}
                         </div>
                       )}
+                      <FieldError id={`field-rows-${index}-session_ids-error`} message={sessionError} />
                     </div>
-
-                    {/* Weight (%) */}
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      Weight (%)
-                      <input
-                        disabled={blueprintLocked}
-                        type="number"
-                        min="0"
-                        value={row.weight_percentage}
-                        onChange={(event) => changeRow(index, 'weight_percentage', event.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs disabled:bg-slate-100"
-                      />
-                    </label>
 
                     {/* Easy */}
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Easy
                       <input
+                        id={`field-rows.${index}.easy_count`}
                         disabled={blueprintLocked}
                         type="number"
                         min="0"
                         value={row.easy_count}
                         onChange={(event) => changeRow(index, 'easy_count', event.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs disabled:bg-slate-100"
+                        aria-invalid={Boolean(easyError) || undefined}
+                        aria-describedby={easyError ? `field-rows-${index}-easy_count-error` : undefined}
+                        className={`mt-1 w-full rounded-lg border bg-white px-2 py-2 text-xs disabled:bg-slate-100 ${easyError ? 'border-rose-400' : 'border-slate-200'}`}
                       />
+                      <FieldError id={`field-rows-${index}-easy_count-error`} message={easyError} />
                     </label>
 
                     {/* Normal */}
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Normal
                       <input
+                        id={`field-rows.${index}.medium_count`}
                         disabled={blueprintLocked}
                         type="number"
                         min="0"
                         value={row.medium_count}
                         onChange={(event) => changeRow(index, 'medium_count', event.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs disabled:bg-slate-100"
+                        aria-invalid={Boolean(mediumError) || undefined}
+                        aria-describedby={mediumError ? `field-rows-${index}-medium_count-error` : undefined}
+                        className={`mt-1 w-full rounded-lg border bg-white px-2 py-2 text-xs disabled:bg-slate-100 ${mediumError ? 'border-rose-400' : 'border-slate-200'}`}
                       />
+                      <FieldError id={`field-rows-${index}-medium_count-error`} message={mediumError} />
                     </label>
 
                     {/* Hard */}
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Hard
                       <input
+                        id={`field-rows.${index}.hard_count`}
                         disabled={blueprintLocked}
                         type="number"
                         min="0"
                         value={row.hard_count}
                         onChange={(event) => changeRow(index, 'hard_count', event.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs disabled:bg-slate-100"
+                        aria-invalid={Boolean(hardError) || undefined}
+                        aria-describedby={hardError ? `field-rows-${index}-hard_count-error` : undefined}
+                        className={`mt-1 w-full rounded-lg border bg-white px-2 py-2 text-xs disabled:bg-slate-100 ${hardError ? 'border-rose-400' : 'border-slate-200'}`}
                       />
+                      <FieldError id={`field-rows-${index}-hard_count-error`} message={hardError} />
                     </label>
 
                     {/* Remove row */}
@@ -664,10 +1009,139 @@ export default function AssessmentBuilder() {
             </div>
           )}
         </div>
-        <div><p className="mb-2 text-xs font-bold text-slate-700">Item counts per question type</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{blueprint.type_counts.map((row, index) => <label key={row.question_type} className="rounded-xl border border-slate-200 p-3 text-[11px] font-bold text-slate-600">{QUESTION_LABELS[row.question_type] || row.question_type}<input disabled={blueprintLocked} type="number" min="0" value={row.item_count} onChange={(event) => changeType(index, event.target.value)} className="mt-2 w-full rounded-lg border border-slate-200 px-2 py-2 text-sm disabled:bg-slate-100" /></label>)}</div></div>
+        <div id="field-type_counts" tabIndex={-1}><p className="mb-2 text-xs font-bold text-slate-700">Item counts per question type</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{blueprint.type_counts.map((row, index) => {
+          const itemCountError = typeCountFieldError(blueprintErrors, index, 'item_count')
+          return (
+            <label key={row.question_type} className="rounded-xl border border-slate-200 p-3 text-[11px] font-bold text-slate-600">
+              {QUESTION_LABELS[row.question_type] || row.question_type}
+              <input
+                id={`field-type_counts.${index}.item_count`}
+                disabled={blueprintLocked} type="number" min="0" value={row.item_count} onChange={(event) => changeType(index, event.target.value)}
+                aria-invalid={Boolean(itemCountError) || undefined}
+                aria-describedby={itemCountError ? `field-type_counts-${index}-item_count-error` : undefined}
+                className={`mt-2 w-full rounded-lg border px-2 py-2 text-sm disabled:bg-slate-100 ${itemCountError ? 'border-rose-400' : 'border-slate-200'}`}
+              />
+              <FieldError id={`field-type_counts-${index}-item_count-error`} message={itemCountError} />
+            </label>
+          )
+        })}</div></div>
+
+        {selected?.is_graded && (
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Database size={15} className="text-slate-400" />
+                <p className="text-xs font-bold text-slate-700">Approved pool coverage</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {canReachFormAssembly && onNavigate && selected && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('form-assembly', { assessmentId: selected.id })}
+                    title="Open this assessment in Form Assembly"
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:border-slate-300"
+                  >
+                    <Boxes size={14} /> Open in Form Assembly
+                  </button>
+                )}
+                {canUpdate && editableStatuses.includes(selected?.status) && (
+                  <button
+                    type="button"
+                    onClick={() => { setError(''); setMessage(''); setGenerating(true) }}
+                    disabled={!canGenerateWithAi || generating}
+                    title={
+                      blueprintDirty ? 'Save the blueprint before generating with AI'
+                        : !blueprintValid ? 'Complete the blueprint first'
+                          : aiUnsupportedTypeLabels.length ? `Add ${aiUnsupportedTypeLabels.join(', ')} manually — AI covers Single Choice, True / False and Open Response`
+                            : 'Generate questions from the saved blueprint with AI'
+                    }
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Sparkles size={14} /> Generate with AI
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {!blueprintValid ? (
+              <p className="text-[11px] font-semibold text-slate-400">Save a complete blueprint to compare it against the approved Question Bank.</p>
+            ) : blueprintDirty ? (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] font-semibold leading-4 text-amber-800">Unsaved blueprint changes — save to refresh coverage and enable AI generation.</p>
+            ) : poolCoverage && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">Requested: {poolCoverage.totalRequested}</span>
+                  <span className={`rounded-lg border px-2 py-1 font-bold ${poolCoverage.covered ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
+                    {poolCoverage.covered ? 'Approved pool covers every blueprint requirement' : `${poolCoverage.gapCount} coverage gap${poolCoverage.gapCount === 1 ? '' : 's'}`}
+                  </span>
+                </div>
+
+                {poolCoverage.topicDifficultyGaps.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Shortage by topic &amp; difficulty</p>
+                    <table className="w-full min-w-[420px] text-left text-[11px]">
+                      <thead className="text-slate-400"><tr><th className="pb-1 pr-3">Topic</th><th className="pb-1 pr-3">Difficulty</th><th className="pb-1 pr-3 text-right">Requested</th><th className="pb-1 pr-3 text-right">Approved</th><th className="pb-1 text-right">Missing</th></tr></thead>
+                      <tbody>
+                        {poolCoverage.topicDifficultyGaps.map((r) => (
+                          <tr key={`${r.topicId}-${r.difficulty}`} className="border-t border-slate-100">
+                            <td className="py-1 pr-3 font-semibold text-ink-950">{r.topicName}</td>
+                            <td className="py-1 pr-3 text-slate-600">{DIFFICULTY_LABELS[r.difficulty]}</td>
+                            <td className="py-1 pr-3 text-right text-slate-600">{r.requested}</td>
+                            <td className="py-1 pr-3 text-right text-slate-600">{r.available}</td>
+                            <td className="py-1 text-right font-bold text-rose-600">{r.missing}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {poolCoverage.typeGaps.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Shortage by question type</p>
+                    <table className="w-full min-w-[360px] text-left text-[11px]">
+                      <thead className="text-slate-400"><tr><th className="pb-1 pr-3">Question type</th><th className="pb-1 pr-3 text-right">Requested</th><th className="pb-1 pr-3 text-right">Approved</th><th className="pb-1 text-right">Missing</th></tr></thead>
+                      <tbody>
+                        {poolCoverage.typeGaps.map((r) => (
+                          <tr key={r.questionType} className="border-t border-slate-100">
+                            <td className="py-1 pr-3 font-semibold text-ink-950">{QUESTION_LABELS[r.questionType] || r.questionType}</td>
+                            <td className="py-1 pr-3 text-right text-slate-600">{r.requested}</td>
+                            <td className="py-1 pr-3 text-right text-slate-600">{r.available}</td>
+                            <td className="py-1 text-right font-bold text-rose-600">{r.missing}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <p className="text-[10px] leading-4 text-slate-400">
+                  Coverage checks approved questions per topic/difficulty and per question type — the same preflight the assembler runs. Newly generated questions stay In Review and are not counted until a reviewer approves them. Final form assembly also needs a question combination matching the exact total marks; confirm in Form Assembly.
+                </p>
+              </div>
+            )}
+
+            {aiUnsupportedTypeLabels.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-4 text-slate-600">
+                AI generation covers Single Choice, True / False and Open Response. {aiUnsupportedTypeLabels.map((label) => `${label} questions currently need to be added manually.`).join(' ')}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap justify-end gap-2">{canUpdate && <button title={!blueprintValid ? 'Complete the blueprint validation first' : 'Save blueprint'} onClick={save} disabled={busy || !editableStatuses.includes(selected?.status) || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold transition hover:border-mint-400 disabled:cursor-not-allowed disabled:opacity-40"><Save size={14} /> Save blueprint</button>}{activeRole === 'instructor' && ['draft', 'rejected'].includes(selected?.status) && <button onClick={submitReview} disabled={busy || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-40"><Send size={14} /> Submit for review</button>}{activeRole === 'academic_administrator' && selected?.status === 'in_review' && <><button onClick={() => decideReview('reject')} disabled={busy} className="rounded-xl border border-rose-200 px-4 py-2.5 text-xs font-bold text-rose-700">Reject</button><button onClick={() => decideReview('approve')} disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white"><ClipboardCheck size={14} /> Approve</button></>}{canPublish && selected?.is_graded && <button title={!['draft', 'rejected', 'approved'].includes(selected?.status) ? 'This assessment cannot be published in its current state' : !blueprintValid ? 'Complete the blueprint first' : 'Publish assessment'} onClick={publish} disabled={busy || !['draft', 'rejected', 'approved'].includes(selected?.status) || !blueprintValid} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40"><Send size={14} /> Publish</button>}{canRelease && <button title={selected?.status !== 'published' ? 'Publish the assessment before releasing results' : 'Release results'} onClick={release} disabled={busy || !selected || selected?.status !== 'published'} className="inline-flex items-center gap-2 rounded-xl border border-teal-200 px-4 py-2.5 text-xs font-bold text-teal-800 disabled:cursor-not-allowed disabled:opacity-40"><ClipboardCheck size={14} /> Release results</button>}</div>
       </div></Panel>
     </div>}
     {editor !== undefined && <AssessmentEditor assessment={editor} onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); load() }} />}
+    {generating && selected && (
+      <AssessmentGenerateModal
+        assessmentId={selected.id}
+        unsupportedTypeLabels={aiUnsupportedTypeLabels}
+        canReachReview={canReachReview}
+        onNavigate={onNavigate}
+        onGenerated={handleGenerated}
+        onClose={() => setGenerating(false)}
+      />
+    )}
   </div>
 }

@@ -1,5 +1,6 @@
 import { apiRequest } from './http'
 import api from './axios'
+import { AI_GENERATION_TIMEOUT_MS, normalizeGenerationResult } from './questionBank'
 import { collectionFrom, unwrapData, unwrapItems, unwrapRecord } from './unwrap'
 
 const queryString = (filters = {}) => {
@@ -78,6 +79,20 @@ export const decideAssessmentReview = async (assessmentId, decision, reason = ''
 
 export const getBankReadiness = async () =>
   asCollection('/api/bank/readiness')
+
+// Assessment-driven AI generation. The assessment's SAVED, complete blueprint is
+// the sole generation input — no request body is sent. Backend imports the result
+// as source=ai, status=in_review; QuestionReview still owns approval. Shares the
+// Question Bank normalization + long timeout so both flows behave identically.
+export const generateAssessmentQuestions = async (assessmentId, { signal } = {}) => {
+  const payload = await apiRequest(`/api/assessments/${assessmentId}/generate-questions`, {
+    method: 'POST',
+    timeoutMs: AI_GENERATION_TIMEOUT_MS,
+    signal,
+  })
+
+  return normalizeGenerationResult(payload)
+}
 
 export const getBlueprint = async (assessmentId) =>
   unwrapData(await apiRequest(`/api/assessments/${assessmentId}/blueprint`))
