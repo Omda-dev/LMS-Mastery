@@ -26,21 +26,11 @@ class AssessmentAssemblyApiTest extends TestCase
         $this->seed([PermissionSeeder::class, RoleSeeder::class, RolePermissionSeeder::class]);
     }
 
-    public function test_graded_assessment_rejects_student_personalization(): void
-    {
-        $admin = $this->academicAdmin();
-        Sanctum::actingAs($admin, ['*']);
-
-        $payload = $this->assessmentPayload();
-        $payload['personalization_enabled'] = true;
-
-        $this->postJson('/api/assessments', $payload)
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors('personalization_enabled');
-    }
-
     public function test_invalid_blueprint_is_rejected_and_cannot_be_published(): void
     {
+        // UX-2B: Topic Weight is no longer a validated blueprint field — this
+        // now exercises the genuinely still-functional invariant (row
+        // difficulty counts must equal the type-count allocation) instead.
         $admin = $this->academicAdmin();
         $topic = Topic::create(['name' => 'SQL Joins']);
         $assessment = $this->assessment($admin);
@@ -50,13 +40,12 @@ class AssessmentAssemblyApiTest extends TestCase
             'total_marks' => 2,
             'rows' => [[
                 'topic_id' => $topic->id,
-                'weight_percentage' => 80,
                 'easy_count' => 0,
                 'medium_count' => 2,
                 'hard_count' => 0,
             ]],
-            'type_counts' => [['question_type' => 'single_choice', 'item_count' => 2]],
-        ])->assertUnprocessable()->assertJsonValidationErrors('rows');
+            'type_counts' => [['question_type' => 'single_choice', 'item_count' => 3]],
+        ])->assertUnprocessable()->assertJsonValidationErrors('type_counts');
 
         $this->postJson("/api/assessments/{$assessment->id}/publish")
             ->assertUnprocessable();
@@ -72,7 +61,7 @@ class AssessmentAssemblyApiTest extends TestCase
         }
         $this->question($admin, $topic, 'Draft item', 'draft');
         $blueprint = $assessment->blueprint()->create(['total_marks' => 2]);
-        $blueprint->rows()->create(['topic_id' => $topic->id, 'weight_percentage' => 100, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
         $blueprint->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
         $options = ['audience_key' => 'local-test', 'form_count' => 2, 'seed' => 4242, 'randomize_item_order' => true, 'randomize_option_order' => true];
         $service = app(DeterministicAssemblyService::class);
@@ -155,7 +144,6 @@ class AssessmentAssemblyApiTest extends TestCase
         return [
             'title' => 'SQL Course Exam',
             'type' => 'course_exam',
-            'personalization_enabled' => false,
             'form_count' => 2,
             'randomize_item_order' => true,
             'randomize_option_order' => true,

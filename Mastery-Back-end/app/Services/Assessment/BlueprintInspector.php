@@ -16,13 +16,9 @@ class BlueprintInspector
         $reasons = [];
         $rows = $blueprint->rows;
         $typeCounts = $blueprint->typeCounts;
-        $weight = (float) $rows->sum('weight_percentage');
         $rowItems = $rows->sum(fn ($row) => $row->easy_count + $row->medium_count + $row->hard_count);
         $typeItems = $typeCounts->sum('item_count');
 
-        if (abs($weight - 100) > 0.001) {
-            $reasons[] = 'topic_weights';
-        }
         if ($rowItems < 1) {
             $reasons[] = 'item_distribution';
         }

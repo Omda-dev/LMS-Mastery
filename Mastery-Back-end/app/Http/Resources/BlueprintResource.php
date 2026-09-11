@@ -22,7 +22,6 @@ class BlueprintResource extends JsonResource
             'rows' => $this->rows->map(fn ($row) => [
                 'topic_id' => $row->topic_id,
                 'topic_name' => $row->topic?->name,
-                'weight_percentage' => (float) $row->weight_percentage,
                 'easy_count' => $row->easy_count,
                 'medium_count' => $row->medium_count,
                 'hard_count' => $row->hard_count,

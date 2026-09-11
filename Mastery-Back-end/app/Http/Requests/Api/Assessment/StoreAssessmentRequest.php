@@ -28,7 +28,6 @@ class StoreAssessmentRequest extends FormRequest
         return [
             'title' => ['required', 'string', 'max:255'],
             'type' => ['required', Rule::in(AssessmentType::values())],
-            'personalization_enabled' => ['required', 'boolean'],
             'form_count' => ['required', 'integer', 'min:1', 'max:10'],
             'randomize_item_order' => ['required', 'boolean'],
             'randomize_option_order' => ['required', 'boolean'],
@@ -47,9 +46,6 @@ class StoreAssessmentRequest extends FormRequest
     public function after(): array
     {
         return [function (Validator $validator) {
-            $type = AssessmentType::tryFrom($this->string('type')->value());
-            if ($type?->isGraded() && $this->boolean('personalization_enabled')) {
-                $validator->errors()->add('personalization_enabled', 'Graded assessments cannot use per-Student content personalization.');
             // Phase O-1: either boundary may be null; when both are present,
             // last_allowed_start >= available_from (equal is valid — only a
             // last_allowed_start strictly BEFORE available_from is rejected).

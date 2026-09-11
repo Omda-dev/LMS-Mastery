@@ -10,10 +10,9 @@ class AssessmentBlueprintRow extends Model
 {
     use HasUuids;
 
-    protected $fillable = ['blueprint_id', 'topic_id', 'weight_percentage', 'easy_count', 'medium_count', 'hard_count', 'session_ids'];
+    protected $fillable = ['blueprint_id', 'topic_id', 'easy_count', 'medium_count', 'hard_count', 'session_ids'];
 
     protected $casts = [
-        'weight_percentage' => 'decimal:2',
         'session_ids' => 'array',
     ];
 

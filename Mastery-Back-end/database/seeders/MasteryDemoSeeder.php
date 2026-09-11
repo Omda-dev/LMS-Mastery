@@ -239,7 +239,6 @@ class MasteryDemoSeeder extends Seeder
                 'type' => 'practice_quiz',
                 'is_graded' => false,
                 'status' => 'draft',
-                'personalization_enabled' => true,
                 'form_count' => 1,
                 'randomize_item_order' => true,
                 'randomize_option_order' => true,
@@ -250,8 +249,8 @@ class MasteryDemoSeeder extends Seeder
             ],
         );
         $this->syncBlueprint($practice, 12, [
-            ['topic' => 'Variables & Data Types', 'weight' => 50, 'easy' => 2, 'medium' => 1, 'hard' => 0],
-            ['topic' => 'Control Flow', 'weight' => 50, 'easy' => 1, 'medium' => 1, 'hard' => 0],
+            ['topic' => 'Variables & Data Types', 'easy' => 2, 'medium' => 1, 'hard' => 0],
+            ['topic' => 'Control Flow', 'easy' => 1, 'medium' => 1, 'hard' => 0],
         ], $topics, [
             'single_choice' => 3, 'true_false' => 1, 'multiple_response' => 1,
         ]);
@@ -263,7 +262,6 @@ class MasteryDemoSeeder extends Seeder
                 'type' => 'session_quiz',
                 'is_graded' => true,
                 'status' => 'draft',
-                'personalization_enabled' => false,
                 'form_count' => 2,
                 'randomize_item_order' => true,
                 'randomize_option_order' => true,
@@ -274,9 +272,9 @@ class MasteryDemoSeeder extends Seeder
             ],
         );
         $this->syncBlueprint($session, 20, [
-            ['topic' => 'Variables & Data Types', 'weight' => 40, 'easy' => 2, 'medium' => 1, 'hard' => 0],
-            ['topic' => 'Control Flow', 'weight' => 35, 'easy' => 1, 'medium' => 1, 'hard' => 1],
-            ['topic' => 'Functions & Scope', 'weight' => 25, 'easy' => 0, 'medium' => 1, 'hard' => 1],
+            ['topic' => 'Variables & Data Types', 'easy' => 2, 'medium' => 1, 'hard' => 0],
+            ['topic' => 'Control Flow', 'easy' => 1, 'medium' => 1, 'hard' => 1],
+            ['topic' => 'Functions & Scope', 'easy' => 0, 'medium' => 1, 'hard' => 1],
         ], $topics, [
             'single_choice' => 5, 'multiple_response' => 1, 'true_false' => 1, 'short_answer' => 1,
         ]);
@@ -288,7 +286,6 @@ class MasteryDemoSeeder extends Seeder
                 'type' => 'diploma_final_exam',
                 'is_graded' => true,
                 'status' => 'draft',
-                'personalization_enabled' => false,
                 'form_count' => 3,
                 'randomize_item_order' => true,
                 'randomize_option_order' => true,
@@ -299,17 +296,17 @@ class MasteryDemoSeeder extends Seeder
             ],
         );
         $this->syncBlueprint($final, 50, [
-            ['topic' => 'Recursion', 'weight' => 25, 'easy' => 1, 'medium' => 2, 'hard' => 1],
-            ['topic' => 'Time Complexity', 'weight' => 25, 'easy' => 1, 'medium' => 1, 'hard' => 2],
-            ['topic' => 'Arrays & Objects', 'weight' => 30, 'easy' => 2, 'medium' => 2, 'hard' => 1],
-            ['topic' => 'Functions & Scope', 'weight' => 20, 'easy' => 1, 'medium' => 1, 'hard' => 1],
+            ['topic' => 'Recursion', 'easy' => 1, 'medium' => 2, 'hard' => 1],
+            ['topic' => 'Time Complexity', 'easy' => 1, 'medium' => 1, 'hard' => 2],
+            ['topic' => 'Arrays & Objects', 'easy' => 2, 'medium' => 2, 'hard' => 1],
+            ['topic' => 'Functions & Scope', 'easy' => 1, 'medium' => 1, 'hard' => 1],
         ], $topics, [
             'single_choice' => 9, 'multiple_response' => 3, 'true_false' => 2, 'short_answer' => 1, 'code' => 1,
         ]);
     }
 
     /**
-     * @param  list<array{topic: string, weight: int, easy: int, medium: int, hard: int}>  $rows
+     * @param  list<array{topic: string, easy: int, medium: int, hard: int}>  $rows
      * @param  array<string, Topic>  $topics
      * @param  array<string, int>  $typeCounts
      */
@@ -330,7 +327,6 @@ class MasteryDemoSeeder extends Seeder
             }
             $blueprint->rows()->create([
                 'topic_id' => $topic->id,
-                'weight_percentage' => $row['weight'],
                 'easy_count' => $row['easy'],
                 'medium_count' => $row['medium'],
                 'hard_count' => $row['hard'],
