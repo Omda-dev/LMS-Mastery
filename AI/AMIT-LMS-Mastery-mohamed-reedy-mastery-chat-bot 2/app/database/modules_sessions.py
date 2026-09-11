@@ -78,6 +78,8 @@ async def get_diploma_syllabus_partitioned(
     """
     from app.database.student_progress import normalize_diploma_id
     diploma_id = normalize_diploma_id(diploma_id)
+    if not diploma_id:
+        return {"unlocked": [], "locked_future": []}
 
     settings = get_settings()
     all_modules = []

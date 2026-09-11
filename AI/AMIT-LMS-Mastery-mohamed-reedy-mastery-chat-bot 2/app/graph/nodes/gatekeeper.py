@@ -41,6 +41,24 @@ async def load_student_progress_node(state: GraphState) -> dict:
     # Fast path: check if student_progress was already fully provisioned in state
     existing_progress = state.get('student_progress')
     if existing_progress:
+        prog_status = existing_progress.get('status') if isinstance(existing_progress, dict) else getattr(existing_progress, 'status', None)
+        prog_diploma = existing_progress.get('diploma_id') if isinstance(existing_progress, dict) else getattr(existing_progress, 'diploma_id', None)
+        
+        if prog_status in ('unregistered', 'inactive') or not prog_diploma or prog_diploma == 'unassigned':
+            refusal_msg = (
+                f"I cannot answer this question. You are not currently registered or enrolled in this diploma/group "
+                f"(Group: `{group_id}`, Diploma: `{diploma_id or 'unassigned'}`).\n\n"
+                f"Please contact your academic coordinator or administrator to request access to this group/diploma."
+            )
+            return {
+                'student_progress': existing_progress,
+                'is_authorized': False,
+                'answer': refusal_msg,
+                'refusal_category': 'out_of_scope',
+                'start_time': t0,
+                'step_times': {'load_progress': round((time.time() - t0) * 1000, 1)}
+            }
+
         if isinstance(existing_progress, dict) and existing_progress.get('diploma_id') and existing_progress.get('authorized_catalog') is not None:
             return {
                 'student_progress': existing_progress,
@@ -156,6 +174,20 @@ async def level1_guardrails_node(state: GraphState) -> dict:
     
     logger.info(f"[Level 1 Guard] Evaluating input for student {student_id}")
     
+    # Check if student enrollment or authorization failed in load_progress
+    if state.get('is_authorized') is False:
+        logger.info(f"[Level 1 Guard] Student {student_id} already marked unauthorized by progress check")
+        step_times['level1_guard'] = round((time.time() - t0) * 1000, 1)
+        step_tokens['level1_guard'] = {'prompt': 0, 'completion': 0, 'total': 0}
+        return {
+            'is_authorized': False,
+            'is_chitchat': False,
+            'answer': state.get('answer', 'I cannot answer this question.'),
+            'refusal_category': state.get('refusal_category', 'out_of_scope'),
+            'step_times': step_times,
+            'step_tokens': step_tokens
+        }
+
     # Step 1: Deterministic Safety Check
     matched_category = deterministic_check(question)
     step_times['level1_guard'] = round((time.time() - t0) * 1000, 1)

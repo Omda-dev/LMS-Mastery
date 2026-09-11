@@ -31,23 +31,12 @@ class StudentProgress:
     updated_at: datetime
 
 
-def normalize_diploma_id(raw_diploma: Optional[str]) -> str:
-    """Normalizes any diploma reference to the underlying indexed slug in PostgreSQL.
-
-    Examples:
-        'ai_mastery' -> 'ai'
-        'testing_diploma' -> 'testing'
-        'testing' -> 'testing'
-        'Ai' -> 'ai'
-    """
+def normalize_diploma_id(raw_diploma: Optional[str]) -> Optional[str]:
+    """Sanitizes raw diploma identifier into a clean lowercase slug with zero hardcoded mappings."""
     if not raw_diploma:
-        return "ai"
+        return None
     d = str(raw_diploma).strip().lower()
-    if d in ("ai", "ai_mastery", "01a080b1-bd22-7027-9c48-c47781b47603") or d.startswith("ai_"):
-        return "ai"
-    if d in ("testing", "testing_diploma", "testing-diploma") or "test" in d:
-        return "testing"
-    return d
+    return d if d and d not in ("string", "none", "null") else None
 
 
 async def get_student_progress(
@@ -141,11 +130,11 @@ async def get_student_progress(
                             return StudentProgress(
                                 id=f"auto_{student_id}",
                                 student_id=student_id,
-                                diploma_id=normalize_diploma_id(diploma_id) if diploma_id else "ai",
+                                diploma_id=normalize_diploma_id(diploma_id) or "unassigned",
                                 group_id=str(enr_row[2] or group_id),
                                 current_module=1,
                                 current_session=1,
-                                status="enrolled",
+                                status="enrolled" if normalize_diploma_id(diploma_id) else "unregistered",
                                 updated_at=datetime.now(),
                             )
 
@@ -155,7 +144,7 @@ async def get_student_progress(
             return StudentProgress(
                 id=str(row[0]),
                 student_id=str(row[1]),
-                diploma_id=normalize_diploma_id(str(row[2])),
+                diploma_id=normalize_diploma_id(str(row[2])) or "unassigned",
                 group_id=str(row[3]),
                 current_module=int(row[4]),
                 current_session=int(row[5]),

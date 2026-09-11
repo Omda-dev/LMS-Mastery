@@ -47,10 +47,10 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
         else body.diploma.strip() if (body.diploma and body.diploma.strip() and body.diploma.strip() != "string")
         else None
     )
-    raw_diploma = valid_id or valid_name or "ai"
+    raw_diploma = valid_id or valid_name
     from app.database.student_progress import normalize_diploma_id
     diploma_id = normalize_diploma_id(raw_diploma)
-    diploma_name = valid_name or diploma_id.replace('_', ' ').replace('-', ' ').title()
+    diploma_name = valid_name or (diploma_id.replace('_', ' ').replace('-', ' ').title() if diploma_id else "Unassigned")
 
     # Automatically fetch or provision student progress
     try:
@@ -60,9 +60,9 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
         progress = None
 
     if progress:
-        norm_diploma = normalize_diploma_id(progress.diploma_id or diploma_id)
+        norm_diploma = normalize_diploma_id(progress.diploma_id or diploma_id) or "unassigned"
         from app.database.modules_sessions import get_diploma_syllabus_partitioned
-        syllabus_partition = await get_diploma_syllabus_partitioned(norm_diploma, progress.current_module)
+        syllabus_partition = await get_diploma_syllabus_partitioned(norm_diploma, progress.current_module) if norm_diploma != "unassigned" else {}
         student_progress_dict = {
             'id': str(progress.id),
             'student_id': progress.student_id,
@@ -80,17 +80,17 @@ async def chat_endpoint(request: Request, body: ChatRequest) -> ChatResponse:
         # Automatic fallback progress for any user/student so the API never crashes
         norm_diploma = normalize_diploma_id(diploma_id)
         from app.database.modules_sessions import get_diploma_syllabus_partitioned
-        syllabus_partition = await get_diploma_syllabus_partitioned(norm_diploma, 1)
+        syllabus_partition = await get_diploma_syllabus_partitioned(norm_diploma, 1) if norm_diploma else {}
         student_progress_dict = {
             'id': f"auto_{student_id}",
             'student_id': student_id,
-            'diploma_id': norm_diploma,
+            'diploma_id': norm_diploma or "unassigned",
             'diploma_name': diploma_name,
             'group_id': group_id,
             'course_id': group_id,
             'current_module': 1,
             'current_session': 1,
-            'status': 'enrolled',
+            'status': 'enrolled' if norm_diploma else 'unregistered',
             'authorized_catalog': syllabus_partition.get('unlocked', []),
             'locked_future_catalog': syllabus_partition.get('locked_future', []),
         }
