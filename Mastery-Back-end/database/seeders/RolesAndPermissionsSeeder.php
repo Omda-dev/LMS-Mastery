@@ -120,7 +120,11 @@ class RolesAndPermissionsSeeder extends Seeder
                 'content.review',
                 'question.approve',
                 'question.reject',
-                'question.retire',
+                // Phase QB-UX-1/2, product decision 2: Retire is Academic
+                // Administrator only. Content Reviewer previously held
+                // question.retire even though nothing checked it yet — now
+                // that QuestionPolicy::retire()/retireAny()/reopen() do,
+                // this grant is removed to match the fixed decision.
                 'material.review',
                 'material.delete',
             ],

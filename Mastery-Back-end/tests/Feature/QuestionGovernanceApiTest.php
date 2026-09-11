@@ -56,34 +56,58 @@ class QuestionGovernanceApiTest extends TestCase
         $this->postJson('/api/questions', [
             'text' => 'Incomplete item',
             'type' => 'single_choice',
-            'source' => 'human',
             'answer' => ['options' => ['Only one'], 'correct' => 'Missing'],
         ])->assertUnprocessable()->assertJsonValidationErrors([
             'topic_id', 'difficulty', 'marks', 'language', 'answer',
         ]);
     }
 
-    public function test_ai_source_requires_a_generation_brief_and_provenance_is_immutable(): void
+    /**
+     * Phase QB-UX-1/2, product decision 5: manual creation is always
+     * source=human, decided server-side — never client input.
+     */
+    public function test_manual_create_always_stores_source_as_human(): void
+    {
+        [$instructor, $topic] = $this->instructorAndTopic();
+        Sanctum::actingAs($instructor, ['*']);
+
+        $response = $this->postJson('/api/questions', $this->payload($topic, 'numeric', ['correct' => 12]))
+            ->assertCreated();
+
+        $this->assertSame('human', $response->json('data.source'));
+        $this->assertDatabaseHas('questions', ['id' => $response->json('data.id'), 'source' => 'human']);
+    }
+
+    public function test_manual_create_rejects_a_client_supplied_source_even_when_it_claims_to_be_ai(): void
     {
         [$instructor, $topic] = $this->instructorAndTopic();
         Sanctum::actingAs($instructor, ['*']);
 
         $payload = $this->payload($topic, 'numeric', ['correct' => 12]);
         $payload['source'] = 'ai';
+        $payload['generation_brief'] = 'Attempted impersonation of an AI-generated question.';
 
         $this->postJson('/api/questions', $payload)
             ->assertUnprocessable()
-            ->assertJsonValidationErrors('generation_brief');
+            ->assertJsonValidationErrors('source');
 
-        $payload['generation_brief'] = 'Generate one numeric SQL aggregation question.';
-        $questionId = $this->postJson('/api/questions', $payload)->assertCreated()->json('data.id');
+        $this->assertDatabaseMissing('questions', ['content' => $payload['text'], 'source' => 'ai']);
+    }
 
-        $update = $payload;
+    public function test_source_remains_immutable_on_update_even_for_an_existing_ai_question(): void
+    {
+        [$instructor, $topic] = $this->instructorAndTopic();
+        $aiQuestion = $this->question($instructor, $topic, QuestionStatus::DRAFT, 'ai');
+        Sanctum::actingAs($instructor, ['*']);
+
+        $update = $this->payload($topic, 'numeric', ['correct' => 12]);
         $update['source'] = 'human';
-        unset($update['generation_brief']);
-        $this->putJson("/api/questions/{$questionId}", $update)
+
+        $this->putJson("/api/questions/{$aiQuestion->id}", $update)
             ->assertUnprocessable()
             ->assertJsonValidationErrors('source');
+
+        $this->assertDatabaseHas('questions', ['id' => $aiQuestion->id, 'source' => 'ai']);
     }
 
     public function test_instructor_cannot_approve_even_their_own_question(): void
@@ -173,6 +197,9 @@ class QuestionGovernanceApiTest extends TestCase
 
     private function payload(Topic $topic, string $type, array $answer): array
     {
+        // Phase QB-UX-1/2: `source` is no longer part of the manual-create
+        // request contract at all (StoreQuestionRequest now prohibits it) —
+        // a legitimate client never sends it; the server always stores human.
         return [
             'text' => "Question for {$type}",
             'type' => $type,
@@ -180,7 +207,6 @@ class QuestionGovernanceApiTest extends TestCase
             'difficulty' => 'medium',
             'marks' => 2,
             'language' => 'en',
-            'source' => 'human',
             'explanation' => 'Optional explanation.',
             'answer' => $answer,
         ];

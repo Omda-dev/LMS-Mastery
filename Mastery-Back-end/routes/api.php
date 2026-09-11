@@ -265,9 +265,11 @@ Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
 Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::get('questions', [QuestionController::class, 'index']);
     Route::post('questions/generate', [DirectQuestionGenerationController::class, 'generate']);
+    Route::post('questions/bulk-retire', [QuestionController::class, 'bulkRetire']);
     Route::post('questions', [QuestionController::class, 'store']);
     Route::put('questions/{question}', [QuestionController::class, 'update']);
     Route::delete('questions/{question}', [QuestionController::class, 'destroy']);
+    Route::post('questions/{question}/retire', [QuestionController::class, 'retire']);
     Route::post('questions/{question}/submit-review', [QuestionController::class, 'submitForReview']);
     Route::post('questions/{question}/review', [QuestionReviewController::class, 'decide']);
     Route::post('questions/{question}/reopen', [QuestionReviewController::class, 'reopen']);

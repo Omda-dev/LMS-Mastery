@@ -8,6 +8,8 @@ enum QuestionReviewAction: string
     case APPROVED = 'approved';
     case REJECTED = 'rejected';
     case CHANGES_REQUESTED = 'changes_requested';
+    // Phase QB-UX-1/2: durable retirement history (QuestionAuditLogger).
+    case RETIRED = 'retired';
 
     public static function values(): array
     {

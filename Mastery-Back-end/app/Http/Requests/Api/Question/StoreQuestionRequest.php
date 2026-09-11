@@ -3,7 +3,6 @@
 namespace App\Http\Requests\Api\Question;
 
 use App\Enums\QuestionDifficulty;
-use App\Enums\QuestionSource;
 use App\Enums\QuestionType;
 use App\Http\Requests\Api\Question\Concerns\ValidatesQuestionAnswer;
 use App\Models\Topic;
@@ -35,8 +34,13 @@ class StoreQuestionRequest extends FormRequest
             'difficulty' => ['required', Rule::in(QuestionDifficulty::values())],
             'marks' => ['required', 'numeric', 'gt:0', 'max:9999.99'],
             'language' => ['required', Rule::in(['en', 'ar'])],
-            'source' => ['required', Rule::in(QuestionSource::values())],
-            'generation_brief' => ['nullable', 'string', 'max:10000', 'required_if:source,ai'],
+            // Phase QB-UX-1/2, product decision 5: manual creation is always
+            // source=human, decided server-side in the controller — never
+            // client input. The AI importer (a separate path entirely) is
+            // the only writer of source=ai. Mirrors UpdateQuestionRequest,
+            // which already prohibits both fields for the same reason.
+            'source' => ['prohibited'],
+            'generation_brief' => ['prohibited'],
             'explanation' => ['nullable', 'string', 'max:10000'],
             'answer' => ['required', 'array'],
         ];

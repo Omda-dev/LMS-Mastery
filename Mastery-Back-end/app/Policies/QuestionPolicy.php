@@ -44,12 +44,41 @@ class QuestionPolicy
 
     public function reopen(User $user, Question $question): bool
     {
+        // Phase QB-UX-1/2, product decision 3: reopening FROM retired is
+        // narrowed to Academic Administrator only. Every other reopenable
+        // status (approved/rejected/archived) keeps its existing, unchanged
+        // governance (Content Reviewer or Academic Administrator).
+        if ($question->status === QuestionStatus::RETIRED) {
+            return $this->isAcademicAdministrator($user) && $user->can('question.retire');
+        }
+
         return in_array($question->status, [
             QuestionStatus::APPROVED,
             QuestionStatus::REJECTED,
-            QuestionStatus::RETIRED,
             QuestionStatus::ARCHIVED,
         ], true) && $this->isAcademicReviewer($user);
+    }
+
+    /**
+     * Phase QB-UX-1/2: retire a single question. Academic Administrator only
+     * — never Instructor, Content Reviewer, or System Administrator, and
+     * never a blanket admin bypass. No status restriction (mirrors the
+     * existing, unrestricted `delete` ability this replaces for Question
+     * Bank's user-facing "delete"), except that an already-retired question
+     * is rejected explicitly by the controller, not silently no-opped.
+     */
+    public function retire(User $user, Question $question): bool
+    {
+        return $this->isAcademicAdministrator($user) && $user->can('question.retire');
+    }
+
+    /**
+     * Phase QB-UX-1/2: bulk retire. Same capability as single retire, at the
+     * class level (no specific question to inspect yet).
+     */
+    public function retireAny(User $user): bool
+    {
+        return $this->isAcademicAdministrator($user) && $user->can('question.retire');
     }
 
     public function submitForReview(User $user, Question $question): bool
@@ -81,6 +110,11 @@ class QuestionPolicy
             RoleEnum::CONTENT_REVIEWER->value,
             RoleEnum::ACADEMIC_ADMINISTRATOR->value,
         ]);
+    }
+
+    private function isAcademicAdministrator(User $user): bool
+    {
+        return $user->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
     }
 
     private function isSystemAdministrator(User $user): bool
