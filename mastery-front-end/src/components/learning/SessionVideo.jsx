@@ -49,10 +49,19 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
     let poll = null
     let cancelled = false
 
+    // YT.Player REPLACES the element it is given with an iframe, and destroy()
+    // then removes it. Handing it a node React owns leaves React holding a
+    // reference to something no longer in the DOM, and the next unmount throws
+    // removeChild — which blanks the page. So the player gets a child element
+    // created here, which React never knows about and this effect removes.
+    const mount = document.createElement('div')
+    mount.className = 'h-full w-full'
+    containerRef.current?.appendChild(mount)
+
     loadYouTubeApi()
       .then((YT) => {
-        if (cancelled || !containerRef.current) return
-        player = new YT.Player(containerRef.current, {
+        if (cancelled || !mount.isConnected) return
+        player = new YT.Player(mount, {
           videoId: video.video_id,
           playerVars: { start: Math.max(0, Math.round(startAt)), rel: 0, modestbranding: 1 },
           events: {
@@ -67,6 +76,10 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
             onStateChange: (event) => {
               if (event.data === window.YT?.PlayerState?.ENDED) onEnded?.()
             },
+            // A removed, private or mistyped video reports an error rather than
+            // failing to load, so it falls back here instead of leaving the
+            // student looking at YouTube's own error screen.
+            onError: () => { if (!cancelled) setFailed(true) },
           },
         })
       })
@@ -75,7 +88,9 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
     return () => {
       cancelled = true
       if (poll) clearInterval(poll)
-      player?.destroy?.()
+      try { player?.destroy?.() } catch { /* already gone */ }
+      // Whatever the API left behind is ours to clear, not React's.
+      if (containerRef.current) containerRef.current.innerHTML = ''
     }
     // startAt is deliberately not a dependency: it seeds the player once, and
     // re-running on every position change would restart playback.
