@@ -1,4 +1,4 @@
-import { ENABLED_GENERATION_TYPES, countValue } from '../components/question-bank/aiGeneration'
+import { buildGenerationPayload } from '../components/question-bank/aiGeneration'
 import { QUESTION_SOURCE, QUESTION_STATUS } from '../domain/assessment'
 import { apiRequest } from './http'
 import { unwrapData } from './unwrap'
@@ -18,30 +18,11 @@ export const AI_GENERATION_TIMEOUT_MS = 330000
 // question already exists in the canonical bank / was repeated in the response.
 const BENIGN_SKIP_REASONS = new Set(['already_imported', 'duplicate_in_response'])
 
-export function buildGenerationPayload(form) {
-  // Every difficulty and type key is always sent, including zeros — the Laravel
-  // contract requires all three keys of each and treats 0 as a valid choice.
-  const types = Object.fromEntries(
-    ENABLED_GENERATION_TYPES.map((type) => [type.key, countValue(form.types?.[type.key])]),
-  )
-
-  return {
-    academic_context: {
-      topic_id: form.topic_id,
-      // [] / omitted = "all sessions for the module". Values are the AI-compatible
-      // sessions_chatbot ids from /api/academic/modules (e.g. "1_0"), never
-      // academic_nodes UUIDs.
-      session_ids: [...(form.session_ids || [])],
-    },
-    total_questions: countValue(form.total_questions),
-    difficulty: {
-      easy: countValue(form.difficulty?.easy),
-      medium: countValue(form.difficulty?.medium),
-      hard: countValue(form.difficulty?.hard),
-    },
-    types,
-  }
-}
+// Phase QB-UX-3: buildGenerationPayload() (the multi-topic request shape) now
+// lives in components/question-bank/aiGeneration.js, next to the form model
+// and validation it must stay in lock-step with — re-exported here so this
+// stays the one module that knows the Laravel AI-generation contract end to end.
+export { buildGenerationPayload }
 
 const optionsFrom = (raw) => {
   if (Array.isArray(raw?.options)) return raw.options
