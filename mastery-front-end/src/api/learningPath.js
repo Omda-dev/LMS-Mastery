@@ -42,3 +42,28 @@ export const learningPathErrorMessage = (failure) => {
   if (failure?.status >= 500) return 'The server could not load your learning path. Try again shortly.'
   return failure?.message || 'Unable to load your learning path.'
 }
+
+export const sessionPath = (groupId, sessionId) =>
+  groupId && sessionId ? `/api/student/groups/${groupId}/sessions/${sessionId}` : null
+
+// Answers { id, sequence, official_start_at, official_end_at, video } — and 403
+// when the session is locked for this student's group, which the caller renders
+// as a locked state rather than an error.
+export const getSessionDetails = async (groupId, sessionId) =>
+  unwrapData(await apiRequest(sessionPath(groupId, sessionId)))
+
+/**
+ * Saves how far the student has watched. `status` defaults server-side to
+ * in_progress; position is whole seconds.
+ */
+export const updateSessionProgress = async (groupId, sessionId, { position, status } = {}) =>
+  unwrapData(await apiRequest(`${sessionPath(groupId, sessionId)}/progress`, {
+    method: 'POST',
+    body: {
+      last_watched_position: Math.max(0, Math.round(Number(position) || 0)),
+      ...(status ? { status } : {}),
+    },
+  }))
+
+export const completeSession = async (groupId, sessionId) =>
+  unwrapData(await apiRequest(`${sessionPath(groupId, sessionId)}/complete`, { method: 'POST' }))

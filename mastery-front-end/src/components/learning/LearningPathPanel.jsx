@@ -1,4 +1,4 @@
-import { CheckCircle2, CirclePlay, Lock, PlayCircle } from 'lucide-react'
+import { ArrowRight, CheckCircle2, CirclePlay, Lock, PlayCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import useSWR from 'swr'
 import {
@@ -8,6 +8,7 @@ import {
   learningPathPath,
 } from '../../api/learningPath'
 import { EmptyState, ListSkeleton, Panel, Pill, ProgressBar, SectionHeader } from '../ui'
+import { SessionPlayerModal } from './SessionPlayerModal'
 
 // The backend decides every one of these states. Nothing here is computed from a
 // session's position in the list or from what the student finished before it.
@@ -27,7 +28,7 @@ const CHECKPOINT_META = {
 // course_sessions has no title column — sequence is the only identity a session has.
 const sessionLabel = (session) => `Session ${session.sequence ?? '—'}`
 
-function SessionRow({ session }) {
+function SessionRow({ session, onOpen }) {
   const locked = session.availability !== 'available'
   const meta = PROGRESS_META[session.progress_status] || (locked ? PROGRESS_META.locked : PROGRESS_META.available)
   const Icon = meta.icon
@@ -56,8 +57,17 @@ function SessionRow({ session }) {
             : (session.video?.title || 'Released to your group.')}
         </p>
       </div>
-      {!locked && session.last_watched_position > 0 && (
-        <span className="text-[10px] font-bold text-mint-500">Resume available</span>
+      {/* A locked session has no button at all — there is nothing to open, and
+          the backend would refuse it anyway. */}
+      {!locked && (
+        <button
+          type="button"
+          onClick={() => onOpen(session)}
+          className="flex items-center justify-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"
+        >
+          {session.last_watched_position > 0 && session.progress_status !== 'completed' ? 'Resume' : 'Open'}
+          <ArrowRight size={13} />
+        </button>
       )}
     </div>
   )
@@ -87,10 +97,12 @@ export function LearningPathPanel() {
     return () => { cancelled = true }
   }, [])
 
+  const [openSession, setOpenSession] = useState(null)
+
   // Keyed on the group-scoped URL. Changing group changes the key, so the
   // previous group's sessions live in a separate cache entry and can never be
   // rendered under the new group's name.
-  const { data: path, error, isLoading } = useSWR(
+  const { data: path, error, isLoading, mutate } = useSWR(
     learningPathPath(groupId),
     () => getLearningPath(groupId),
   )
@@ -140,10 +152,20 @@ export function LearningPathPanel() {
               </div>
             )}
             <div className="divide-y divide-slate-100">
-              {sessions.map((session) => <SessionRow key={session.id} session={session} />)}
+              {sessions.map((session) => (
+                <SessionRow key={session.id} session={session} onOpen={setOpenSession} />
+              ))}
             </div>
           </div>
         )
+      )}
+      {openSession && (
+        <SessionPlayerModal
+          groupId={groupId}
+          session={openSession}
+          onClose={() => { setOpenSession(null); mutate() }}
+          onCompleted={mutate}
+        />
       )}
     </Panel>
   )

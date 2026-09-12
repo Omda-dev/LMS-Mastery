@@ -1,0 +1,118 @@
+import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  completeSession,
+  getSessionDetails,
+  learningPathErrorMessage,
+} from '../../api/learningPath'
+import { ListSkeleton, Modal } from '../ui'
+import { useVideoProgress } from './useVideoProgress'
+
+// The player pulls in YouTube's API, so it is only fetched once a student opens
+// a session they can actually watch.
+const SessionVideo = lazy(() => import('./SessionVideo').then((m) => ({ default: m.SessionVideo })))
+
+export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
+  const [details, setDetails] = useState(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [completing, setCompleting] = useState(false)
+  const [completed, setCompleted] = useState(session.progress_status === 'completed')
+  // Completing twice would be a second POST for the same session.
+  const inFlight = useRef(false)
+
+  const { report, flush } = useVideoProgress(groupId, session.id)
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    getSessionDetails(groupId, session.id)
+      .then((data) => { if (!cancelled) setDetails(data) })
+      .catch((failure) => { if (!cancelled) setError(learningPathErrorMessage(failure)) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [groupId, session.id])
+
+  // Reaching the end of the video is worth writing immediately rather than
+  // waiting for the next interval.
+  const handleEnded = useCallback(() => { flush('in_progress') }, [flush])
+
+  const markComplete = async () => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setCompleting(true)
+    setError('')
+    try {
+      await completeSession(groupId, session.id)
+      setCompleted(true)
+      onCompleted?.()
+    } catch (failure) {
+      setError(learningPathErrorMessage(failure))
+    } finally {
+      inFlight.current = false
+      setCompleting(false)
+    }
+  }
+
+  const close = () => {
+    // Keep the position the student reached before the player disappears.
+    flush()
+    onClose()
+  }
+
+  const resumeAt = Number(session.last_watched_position) || 0
+
+  return (
+    <Modal title={`Session ${session.sequence ?? ''}`} onClose={close} maxWidth="max-w-4xl">
+      <div className="space-y-4">
+        {error && (
+          <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold leading-5 text-rose-700">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {loading ? <ListSkeleton rows={3} /> : (
+          <>
+            <Suspense fallback={<div className="grid h-64 place-items-center rounded-xl border border-slate-200 bg-slate-50"><Loader2 size={20} className="animate-spin text-slate-400" /></div>}>
+              <SessionVideo
+                video={details?.video}
+                startAt={resumeAt}
+                onPosition={report}
+                onEnded={handleEnded}
+              />
+            </Suspense>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs font-semibold text-slate-500">
+                {details?.video?.title || 'This session has no video attached.'}
+                {resumeAt > 0 && !completed && (
+                  <span className="block text-[11px] font-bold text-mint-500">
+                    Resuming where you stopped.
+                  </span>
+                )}
+              </p>
+
+              {completed ? (
+                <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-700">
+                  <CheckCircle2 size={14} /> Completed
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={completing}
+                  onClick={markComplete}
+                  className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-60"
+                >
+                  {completing
+                    ? <><Loader2 size={14} className="animate-spin" /> Saving…</>
+                    : 'Mark session complete'}
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
