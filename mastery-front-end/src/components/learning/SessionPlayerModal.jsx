@@ -11,6 +11,7 @@ import { useVideoProgress } from './useVideoProgress'
 // The player pulls in YouTube's API, so it is only fetched once a student opens
 // a session they can actually watch.
 const SessionVideo = lazy(() => import('./SessionVideo').then((m) => ({ default: m.SessionVideo })))
+const SessionAiPanel = lazy(() => import('./SessionAiPanel').then((m) => ({ default: m.SessionAiPanel })))
 
 export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
   const [details, setDetails] = useState(null)
@@ -110,6 +111,13 @@ export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
                 </button>
               )}
             </div>
+
+            {/* The modal only opens for a session the student may access, so the
+                assistant is never offered for a locked one. The backend checks
+                again on every question regardless. */}
+            <Suspense fallback={null}>
+              <SessionAiPanel groupId={groupId} session={session} />
+            </Suspense>
           </>
         )}
       </div>

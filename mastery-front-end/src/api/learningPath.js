@@ -67,3 +67,32 @@ export const updateSessionProgress = async (groupId, sessionId, { position, stat
 
 export const completeSession = async (groupId, sessionId) =>
   unwrapData(await apiRequest(`${sessionPath(groupId, sessionId)}/complete`, { method: 'POST' }))
+
+/**
+ * Asks the session-scoped assistant. Authorisation happens server-side before
+ * the model is ever called: group membership, release state and checkpoint are
+ * all checked, and a failure comes back as 403.
+ *
+ * `threadId` must be supplied by the caller and kept for the whole conversation
+ * — the response does not echo it back, so a missing one makes the backend mint
+ * a fresh thread on every question and the assistant forgets the exchange.
+ */
+export const askSessionAi = async (groupId, sessionId, { message, threadId }) => {
+  const data = unwrapData(await apiRequest(`${sessionPath(groupId, sessionId)}/ai/ask`, {
+    method: 'POST',
+    body: { message, ...(threadId ? { thread_id: threadId } : {}) },
+    timeoutMs: 60000,
+  }))
+  return {
+    answer: typeof data?.answer === 'string' ? data.answer : '',
+    citations: Array.isArray(data?.citations) ? data.citations : [],
+    refused: Boolean(data?.refused),
+  }
+}
+
+export const sessionAiErrorMessage = (failure) => {
+  if (failure?.status === 403) return 'The assistant is not available for this session yet.'
+  if (failure?.status === 422) return failure.message || 'That question could not be sent.'
+  if (failure?.status === 502 || failure?.status === 504) return 'The assistant is unreachable right now. Try again shortly.'
+  return learningPathErrorMessage(failure)
+}
