@@ -80,7 +80,11 @@ const ROLE_FALLBACKS = {
   [ROLE_IDS.CONTENT_REVIEWER]: [
     CAPABILITY.QUESTION_APPROVE,
     CAPABILITY.QUESTION_REJECT,
-    CAPABILITY.QUESTION_RETIRE,
+    // Phase QB-UX-1/2, product decision 2: Retire is Academic Administrator
+    // only. This fallback previously granted it to Content Reviewer too,
+    // mirroring the same bug QB-UX-0 found already seeded on the backend —
+    // fixed on both sides together, since this local fallback would keep
+    // showing retire controls even after the backend permission was revoked.
     CAPABILITY.QUESTION_UPDATE,
     CAPABILITY.QUESTION_DELETE,
     CAPABILITY.QUESTION_REOPEN,

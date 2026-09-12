@@ -1,6 +1,7 @@
 export { CollectionBanner } from './CollectionBanner'
 export { CourseCard } from './CourseCard'
 export { EmptyState } from './EmptyState'
+export { FieldError } from './FieldError'
 export { Modal } from './Modal'
 export { PageIntro } from './PageIntro'
 export { Panel } from './Panel'
