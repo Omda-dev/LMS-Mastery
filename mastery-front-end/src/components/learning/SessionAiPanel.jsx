@@ -1,6 +1,7 @@
 import { Bot, Loader2, Send, UserRound } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { askSessionAi, sessionAiErrorMessage } from '../../api/learningPath'
+import { htmlToText } from './htmlToText'
 
 const MAX_MESSAGE_LENGTH = 1000
 
@@ -67,9 +68,10 @@ export function SessionAiPanel({ groupId, session }) {
 
     try {
       const result = await askSessionAi(groupId, session.id, { message, threadId: threadId.current })
+      // The assistant replies in HTML; only its text is shown.
       setMessages((current) => [...current, {
         role: 'assistant',
-        text: result.answer || (result.refused
+        text: htmlToText(result.answer) || (result.refused
           ? 'That question is outside this session’s material.'
           : 'No answer came back for that question.'),
       }])
