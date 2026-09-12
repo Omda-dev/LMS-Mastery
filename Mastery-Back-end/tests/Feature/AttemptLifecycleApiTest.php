@@ -173,7 +173,6 @@ class AttemptLifecycleApiTest extends TestCase
         $blueprint = $assessment->blueprint()->create(['total_marks' => 2]);
         $blueprint->rows()->create([
             'topic_id' => $topic->id,
-            'weight_percentage' => 100,
             'easy_count' => 0,
             'medium_count' => 2,
             'hard_count' => 0,

@@ -59,7 +59,7 @@ class WorkPlacementController extends Controller
             if ($kind === 'quiz') {
                 $assessment = Assessment::create([
                     'created_by' => $request->user()->id, 'title' => $validated['name'], 'type' => 'session_quiz',
-                    'is_graded' => true, 'status' => 'draft', 'personalization_enabled' => false,
+                    'is_graded' => true, 'status' => 'draft',
                 ]);
                 return $node->placements()->create(['work_type' => 'quiz', 'assessment_id' => $assessment->id, 'created_by' => $request->user()->id, 'status' => 'draft']);
             } else {
