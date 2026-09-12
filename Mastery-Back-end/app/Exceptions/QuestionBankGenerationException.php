@@ -39,7 +39,9 @@ class QuestionBankGenerationException extends RuntimeException
     public static function mixedDiplomas(): self
     {
         return new self(
-            'This blueprint spans more than one diploma. Generate per diploma.',
+            // Phase QB-UX-3: shared by the assessment-blueprint path and the
+            // direct multi-topic path, so the wording stays neutral to both.
+            'The selected topics span more than one diploma. Generate per diploma.',
             'mixed_diplomas',
         );
     }

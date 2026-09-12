@@ -16,6 +16,15 @@ use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
+/**
+ * Phase QB-UX-3: the direct-generation contract moved from a single
+ * academic_context.topic_id to academic_context.topics[] (each topic
+ * carrying its own session_ids + difficulty). QB-UX-0/3's compatibility
+ * search found the only consumers of this endpoint are the frontend
+ * (GenerateWithAiModal.jsx, rewritten in this same phase) and this test
+ * file — no other real consumer exists, so the old single-topic shape is
+ * not carried forward; every fixture here targets the new contract.
+ */
 class DirectQuestionGenerationApiTest extends TestCase
 {
     use RefreshDatabase;
@@ -23,6 +32,8 @@ class DirectQuestionGenerationApiTest extends TestCase
     private AcademicNode $diploma;
 
     private Topic $topic;
+
+    private Topic $secondTopic;
 
     protected function setUp(): void
     {
@@ -35,10 +46,19 @@ class DirectQuestionGenerationApiTest extends TestCase
             'diploma_node_id' => $this->diploma->id,
             'kind' => 'topic', 'status' => 'active', 'display_order' => 1,
         ]);
-        DB::table('modules')->insert(['diploma_id' => 'ai', 'module_id' => 1, 'module_name' => 'Generative AI Overview', 'updated_at' => now()]);
+        $this->secondTopic = Topic::query()->create([
+            'name' => 'Prompt Engineering',
+            'diploma_node_id' => $this->diploma->id,
+            'kind' => 'topic', 'status' => 'active', 'display_order' => 2,
+        ]);
+        DB::table('modules')->insert([
+            ['diploma_id' => 'ai', 'module_id' => 1, 'module_name' => 'Generative AI Overview', 'updated_at' => now()],
+            ['diploma_id' => 'ai', 'module_id' => 2, 'module_name' => 'Prompt Engineering', 'updated_at' => now()],
+        ]);
         DB::table('sessions_chatbot')->insert([
             ['diploma_id' => 'ai', 'module_id' => 1, 'session_id' => '1_0', 'session_name' => 'A', 'updated_at' => now()],
             ['diploma_id' => 'ai', 'module_id' => 1, 'session_id' => '1_1', 'session_name' => 'B', 'updated_at' => now()],
+            ['diploma_id' => 'ai', 'module_id' => 2, 'session_id' => '2_0', 'session_name' => 'C', 'updated_at' => now()],
         ]);
     }
 
@@ -57,12 +77,26 @@ class DirectQuestionGenerationApiTest extends TestCase
         return $user;
     }
 
+    // Plain (non-recursive) array_merge deliberately: every caller always
+    // passes a *complete* replacement value for any key it overrides (e.g. a
+    // whole session_ids list, including `[]` to mean "clear it"), never a
+    // partial one — array_replace_recursive would instead try to deep-merge
+    // into an override array, so an override of `[]` would silently leave
+    // the base's entries untouched instead of actually clearing them.
+    private function topicEntry(array $overrides = []): array
+    {
+        return array_merge([
+            'topic_id' => $this->topic->id,
+            'session_ids' => ['1_0'],
+            'difficulty' => ['easy' => 2, 'medium' => 1, 'hard' => 1],
+        ], $overrides);
+    }
+
     private function body(array $overrides = []): array
     {
-        return array_replace_recursive([
-            'academic_context' => ['topic_id' => $this->topic->id, 'session_ids' => ['1_0']],
+        return array_merge([
+            'academic_context' => ['topics' => [$this->topicEntry()]],
             'total_questions' => 4,
-            'difficulty' => ['easy' => 2, 'medium' => 1, 'hard' => 1],
             'types' => ['mcq' => 3, 'true_false' => 1, 'essay' => 0],
         ], $overrides);
     }
@@ -149,36 +183,142 @@ class DirectQuestionGenerationApiTest extends TestCase
         Http::assertNothingSent();
     }
 
+    // One (or more) unauthorized topic must fail the whole request — Part D.
+    // Since authorization is diploma-scoped (not topic-scoped) and every
+    // topic in one request must already share a diploma (see the mixed-
+    // diplomas test below), "one unauthorized topic" in practice means the
+    // shared diploma itself is outside the instructor's scope — the whole
+    // multi-topic request is denied together, nothing is imported.
+    public function test_all_topics_from_a_diploma_outside_instructor_scope_rejects_the_whole_request(): void
+    {
+        $other = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
+        $foreignA = Topic::query()->create(['name' => 'Foreign A', 'diploma_node_id' => $other->id, 'kind' => 'topic', 'status' => 'active', 'display_order' => 1]);
+        $foreignB = Topic::query()->create(['name' => 'Foreign B', 'diploma_node_id' => $other->id, 'kind' => 'topic', 'status' => 'active', 'display_order' => 2]);
+        DB::table('modules')->insert([
+            ['diploma_id' => 'full_stack', 'module_id' => 1, 'module_name' => 'Foreign A', 'updated_at' => now()],
+            ['diploma_id' => 'full_stack', 'module_id' => 2, 'module_name' => 'Foreign B', 'updated_at' => now()],
+        ]);
+        // The instructor is scoped to $this->diploma ('ai') only, never 'full_stack'.
+        Sanctum::actingAs($this->instructor(), ['*']);
+
+        $this->generate($this->body(['academic_context' => ['topics' => [
+            $this->topicEntry(['topic_id' => $foreignA->id, 'session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
+            $this->topicEntry(['topic_id' => $foreignB->id, 'session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
+        ]], 'total_questions' => 4, 'types' => ['mcq' => 4, 'true_false' => 0, 'essay' => 0]]))
+            ->assertStatus(403)->assertJsonPath('errors.reason', 'unauthorized_diploma');
+        Http::assertNothingSent();
+        $this->assertSame(0, Question::query()->count());
+    }
+
+    // A structural guard distinct from authorization: even a fully-authorized
+    // Academic Administrator cannot mix topics from two different diplomas in
+    // one direct-generation request (mirrors the assessment-blueprint path's
+    // identical mixed_diplomas guard).
+    public function test_topics_spanning_two_diplomas_are_rejected(): void
+    {
+        $other = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
+        $foreignTopic = Topic::query()->create(['name' => 'Foreign Topic', 'diploma_node_id' => $other->id, 'kind' => 'topic', 'status' => 'active', 'display_order' => 1]);
+        DB::table('modules')->insert(['diploma_id' => 'full_stack', 'module_id' => 1, 'module_name' => 'Foreign Topic', 'updated_at' => now()]);
+
+        $academic = User::factory()->create();
+        $academic->assignRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+        Sanctum::actingAs($academic, ['*']);
+
+        $this->generate($this->body(['academic_context' => ['topics' => [
+            $this->topicEntry(['session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
+            $this->topicEntry(['topic_id' => $foreignTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
+        ]], 'total_questions' => 4, 'types' => ['mcq' => 4, 'true_false' => 0, 'essay' => 0]]))
+            ->assertStatus(422)->assertJsonPath('errors.reason', 'mixed_diplomas');
+        Http::assertNothingSent();
+        $this->assertSame(0, Question::query()->count());
+    }
+
     // ---- validation --------------------------------------------------
 
     public function test_topic_id_must_exist(): void
     {
         Sanctum::actingAs($this->instructor(), ['*']);
-        $this->generate($this->body(['academic_context' => ['topic_id' => '11111111-1111-1111-1111-111111111111']]))
-            ->assertStatus(422)->assertJsonValidationErrors('academic_context.topic_id');
+        $this->generate($this->body(['academic_context' => ['topics' => [$this->topicEntry(['topic_id' => '11111111-1111-1111-1111-111111111111'])]]]))
+            ->assertStatus(422)->assertJsonValidationErrors('academic_context.topics.0.topic_id');
         Http::assertNothingSent();
     }
 
-    public function test_requested_session_must_belong_to_the_module(): void
+    public function test_zero_topics_is_rejected(): void
     {
         Sanctum::actingAs($this->instructor(), ['*']);
-        $this->generate($this->body(['academic_context' => ['topic_id' => $this->topic->id, 'session_ids' => ['9_9']]]))
-            ->assertStatus(422)->assertJsonPath('errors.reason', 'sessions_outside_module');
+        $this->generate($this->body(['academic_context' => ['topics' => []]]))
+            ->assertStatus(422)->assertJsonValidationErrors('academic_context.topics');
+        Http::assertNothingSent();
+    }
+
+    public function test_duplicate_topic_id_is_rejected(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+        $this->generate($this->body(['academic_context' => ['topics' => [
+            $this->topicEntry(['difficulty' => ['easy' => 2, 'medium' => 1, 'hard' => 1]]),
+            $this->topicEntry(['difficulty' => ['easy' => 0, 'medium' => 0, 'hard' => 0]]),
+        ]]]))->assertStatus(422)->assertJsonValidationErrors('academic_context.topics.1.topic_id');
+        Http::assertNothingSent();
+    }
+
+    public function test_a_topic_with_zero_subtotal_is_rejected(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+        $this->generate($this->body(['academic_context' => ['topics' => [
+            $this->topicEntry(['difficulty' => ['easy' => 4, 'medium' => 0, 'hard' => 0]]),
+            $this->topicEntry(['topic_id' => $this->secondTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 0, 'medium' => 0, 'hard' => 0]]),
+        ]]]))->assertStatus(422)->assertJsonValidationErrors('academic_context.topics.1.difficulty');
+        Http::assertNothingSent();
+    }
+
+    public function test_multiple_valid_topics_are_accepted(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'm-1'])]);
+
+        $this->generate($this->body(['academic_context' => ['topics' => [
+            $this->topicEntry(['difficulty' => ['easy' => 2, 'medium' => 1, 'hard' => 0]]),
+            $this->topicEntry(['topic_id' => $this->secondTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 1, 'medium' => 0, 'hard' => 0]]),
+        ]], 'total_questions' => 4, 'types' => ['mcq' => 3, 'true_false' => 1, 'essay' => 0]]))
+            ->assertStatus(201);
+    }
+
+    public function test_requested_session_must_belong_to_its_own_topics_module(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+        $this->generate($this->body(['academic_context' => ['topics' => [$this->topicEntry(['session_ids' => ['9_9']])]]]))
+            ->assertStatus(422)->assertJsonValidationErrors('academic_context.topics.0.session_ids.0');
+        Http::assertNothingSent();
+    }
+
+    // Topic A's own sessions are valid on their own, but a session belonging
+    // to Topic B's module must never be accepted for Topic A.
+    public function test_a_session_from_a_different_topics_module_is_rejected(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+        $this->generate($this->body(['academic_context' => ['topics' => [
+            // '2_0' belongs to the second topic's module (2), not this one's (1).
+            $this->topicEntry(['session_ids' => ['1_0', '2_0']]),
+        ]]]))->assertStatus(422)->assertJsonValidationErrors('academic_context.topics.0.session_ids.1');
         Http::assertNothingSent();
     }
 
     public function test_total_questions_must_be_positive(): void
     {
         Sanctum::actingAs($this->instructor(), ['*']);
-        $this->generate($this->body(['total_questions' => 0, 'difficulty' => ['easy' => 0, 'medium' => 0, 'hard' => 0], 'types' => ['mcq' => 0, 'true_false' => 0, 'essay' => 0]]))
-            ->assertStatus(422)->assertJsonValidationErrors('total_questions');
+        $this->generate($this->body([
+            'total_questions' => 0,
+            'academic_context' => ['topics' => [$this->topicEntry(['difficulty' => ['easy' => 0, 'medium' => 0, 'hard' => 0]])]],
+            'types' => ['mcq' => 0, 'true_false' => 0, 'essay' => 0],
+        ]))->assertStatus(422)->assertJsonValidationErrors('total_questions');
     }
 
-    public function test_difficulty_total_must_match_total_questions(): void
+    public function test_difficulty_total_across_topics_must_match_total_questions(): void
     {
         Sanctum::actingAs($this->instructor(), ['*']);
-        $this->generate($this->body(['difficulty' => ['easy' => 3, 'medium' => 1, 'hard' => 1]])) // sum 5 != 4
-            ->assertStatus(422)->assertJsonValidationErrors('difficulty');
+        // Topic subtotal sums to 5 (3+1+1) but total_questions stays 4.
+        $this->generate($this->body(['academic_context' => ['topics' => [$this->topicEntry(['difficulty' => ['easy' => 3, 'medium' => 1, 'hard' => 1]])]]]))
+            ->assertStatus(422)->assertJsonValidationErrors('academic_context.topics');
         Http::assertNothingSent();
     }
 
@@ -192,8 +332,8 @@ class DirectQuestionGenerationApiTest extends TestCase
     public function test_negative_and_non_integer_counts_are_rejected(): void
     {
         Sanctum::actingAs($this->instructor(), ['*']);
-        $this->generate($this->body(['difficulty' => ['easy' => -1, 'medium' => 1, 'hard' => 1]]))
-            ->assertStatus(422)->assertJsonValidationErrors('difficulty.easy');
+        $this->generate($this->body(['academic_context' => ['topics' => [$this->topicEntry(['difficulty' => ['easy' => -1, 'medium' => 1, 'hard' => 1]])]]]))
+            ->assertStatus(422)->assertJsonValidationErrors('academic_context.topics.0.difficulty.easy');
         $this->generate($this->body(['types' => ['mcq' => 'abc', 'true_false' => 1, 'essay' => 0]]))
             ->assertStatus(422)->assertJsonValidationErrors('types.mcq');
         $this->generate($this->body(['total_questions' => 2.5]))
@@ -217,9 +357,11 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->fakeQb([$this->qbQuestion(['id' => 'd-1'])]);
 
         $this->generate($this->body([
-            'academic_context' => ['topic_id' => $this->topic->id, 'session_ids' => ['1_0', '1_1']],
+            'academic_context' => ['topics' => [$this->topicEntry([
+                'session_ids' => ['1_0', '1_1'],
+                'difficulty' => ['easy' => 1, 'medium' => 3, 'hard' => 2],
+            ])]],
             'total_questions' => 6,
-            'difficulty' => ['easy' => 1, 'medium' => 3, 'hard' => 2],
             'types' => ['mcq' => 4, 'true_false' => 1, 'essay' => 1],
         ]))->assertStatus(201);
 
@@ -230,6 +372,7 @@ class DirectQuestionGenerationApiTest extends TestCase
                 && $request->method() === 'POST'
                 && $request->hasHeader('X-User-Id', (string) $instructor->id)
                 && $b['diploma_id'] === 'ai'
+                && count($b['modules']) === 1
                 && $b['modules'][0]['module_id'] === '1'
                 && $b['modules'][0]['module_name'] === 'Generative AI Overview'
                 && $b['modules'][0]['easy'] === 1
@@ -238,6 +381,36 @@ class DirectQuestionGenerationApiTest extends TestCase
                 && $b['modules'][0]['session_ids'] === ['1_0', '1_1']
                 && $b['question_type_counts'] === ['mcq' => 4, 'true_false' => 1, 'essay' => 1]
                 && ! array_key_exists('coding', $b['question_type_counts']);
+        });
+    }
+
+    // Part S: "medium maps to normal in AI payload" + 2 modules produced, one
+    // per topic, each carrying its OWN difficulty and its OWN session_ids —
+    // no cross-topic bleed, no Laravel-invented distribution.
+    public function test_two_topics_produce_two_modules_with_independent_difficulty_and_sessions(): void
+    {
+        $instructor = $this->instructor();
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'two-1']), $this->qbQuestion(['id' => 'two-2', 'module_id' => '2'])]);
+
+        $this->generate($this->body(['academic_context' => ['topics' => [
+            $this->topicEntry(['session_ids' => ['1_0', '1_1'], 'difficulty' => ['easy' => 2, 'medium' => 1, 'hard' => 0]]),
+            $this->topicEntry(['topic_id' => $this->secondTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 0, 'medium' => 1, 'hard' => 1]]),
+        ]], 'total_questions' => 5, 'types' => ['mcq' => 3, 'true_false' => 2, 'essay' => 0]]))
+            ->assertStatus(201);
+
+        Http::assertSent(function ($request) {
+            $b = $request->data();
+            if (count($b['modules']) !== 2) {
+                return false;
+            }
+            $byId = collect($b['modules'])->keyBy('module_id');
+
+            return $byId['1']['easy'] === 2 && $byId['1']['normal'] === 1 && $byId['1']['hard'] === 0
+                && $byId['1']['session_ids'] === ['1_0', '1_1']
+                && $byId['2']['easy'] === 0 && $byId['2']['normal'] === 1 && $byId['2']['hard'] === 1
+                && $byId['2']['session_ids'] === [] // empty selection = every session in that topic's module
+                && $b['question_type_counts'] === ['mcq' => 3, 'true_false' => 2]; // global map, sent once
         });
     }
 
@@ -268,6 +441,37 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->assertSame('medium', $q->difficulty->value);
         $this->assertSame($this->topic->id, $q->topic_id);
         $this->assertSame((int) $instructor->id, (int) $q->created_by);
+    }
+
+    // Part S / QB-UX-0's explicit ask: a genuine N>1 direct-path regression —
+    // both topics' questions import with the CORRECT canonical topic each,
+    // matched by the AI response's own module_id, not by request order.
+    public function test_multi_topic_response_imports_questions_from_both_topics_with_correct_canonical_topics(): void
+    {
+        $instructor = $this->instructor();
+        Sanctum::actingAs($instructor, ['*']);
+        // Response order deliberately reversed vs. request order, to prove
+        // topic resolution follows the AI response's module_id, not position.
+        $this->fakeQb([
+            $this->qbQuestion(['id' => 'topic-b-q', 'module_id' => '2']),
+            $this->qbQuestion(['id' => 'topic-a-q', 'module_id' => '1']),
+        ]);
+
+        $this->generate($this->body(['academic_context' => ['topics' => [
+            $this->topicEntry(['difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
+            $this->topicEntry(['topic_id' => $this->secondTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
+        ]], 'total_questions' => 4, 'types' => ['mcq' => 4, 'true_false' => 0, 'essay' => 0]]))
+            ->assertStatus(201)
+            ->assertJsonPath('data.total_imported', 2);
+
+        $fromA = Question::query()->where('ai_question_id', 'topic-a-q')->firstOrFail();
+        $fromB = Question::query()->where('ai_question_id', 'topic-b-q')->firstOrFail();
+        $this->assertSame($this->topic->id, $fromA->topic_id);
+        $this->assertSame($this->secondTopic->id, $fromB->topic_id);
+        $this->assertSame('in_review', $fromA->status->value);
+        $this->assertSame('in_review', $fromB->status->value);
+        $this->assertSame('ai', $fromA->source->value);
+        $this->assertSame('ai', $fromB->source->value);
     }
 
     public function test_an_existing_ai_question_id_is_not_mutated(): void

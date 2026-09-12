@@ -12,9 +12,11 @@ use App\Services\Assessment\BlueprintInspector;
 use Illuminate\Support\Collection;
 
 /**
- * Turns a graded assessment's saved blueprint into the exact request body the
- * unchanged AI Question Bank service accepts (DirectGenerationRequest), reusing
- * the Phase 2 resolvers and never duplicating their logic.
+ * Turns either an assessment's saved blueprint, or a direct multi-topic
+ * Question Bank request, into the exact request body the unchanged AI
+ * Question Bank service accepts (DirectGenerationRequest). Both callers share
+ * the same topic->module resolution and module-list building
+ * (resolveModules()/resolveSingleDiploma() below) — reused, never duplicated.
  *
  * Payload shape produced (the minimal, deterministic subset of
  * DirectGenerationRequest):
@@ -31,8 +33,8 @@ use Illuminate\Support\Collection;
  *
  * The service derives total questions and the difficulty distribution from the
  * module counts; sum(question_type_counts) must equal sum(module easy+normal+hard),
- * which the blueprint completeness check already guarantees once unsupported
- * types are rejected.
+ * which the blueprint completeness check / DirectGenerateQuestionsRequest
+ * already guarantees once unsupported types are rejected.
  */
 class QuestionBankGenerationRequestBuilder
 {
@@ -78,10 +80,17 @@ class QuestionBankGenerationRequestBuilder
         }
 
         $questionTypeCounts = $this->aiTypeCounts($blueprint->typeCounts);
-        $diploma = $this->resolveSingleDiploma($blueprint->rows);
+        $diploma = $this->resolveSingleDiploma($blueprint->rows->pluck('topic'));
         $slug = $this->slugResolver->forNode($diploma);
 
-        [$modules, $rowTargets] = $this->resolveModules($blueprint->rows);
+        [$modules, $rowTargets] = $this->resolveModules($blueprint->rows->map(fn ($row) => [
+            'topic' => $row->topic,
+            'topic_id' => $row->topic_id,
+            'easy' => (int) $row->easy_count,
+            'medium' => (int) $row->medium_count,
+            'hard' => (int) $row->hard_count,
+            'session_ids' => $row->session_ids ?? [],
+        ]));
 
         return new QuestionBankGenerationPlan(
             diploma: $diploma,
@@ -96,21 +105,37 @@ class QuestionBankGenerationRequestBuilder
     }
 
     /**
-     * Direct Question Bank generation — one topic, body-driven, no assessment.
-     * Counts are already validated by DirectGenerateQuestionsRequest
-     * (non-negative, sum(difficulty) == sum(types), no coding / unknown types).
+     * Direct Question Bank generation — one or more topics, body-driven, no
+     * assessment (Phase QB-UX-3: generalized from the original single-topic
+     * shape). Every count is already validated by DirectGenerateQuestionsRequest
+     * (non-negative, per-topic subtotal > 0, sum(topic difficulties) ==
+     * sum(types), session ids belong to their own topic's module, no coding /
+     * unknown types). Difficulty stays per-topic throughout — this method
+     * never invents a distribution, it only carries each topic's own counts
+     * through to its module entry, exactly like forAssessment() above.
      *
-     * @param  list<string>  $sessionIds     sessions_chatbot ids for this topic's module
-     * @param  array<string, int>  $difficulty  { easy, medium, hard }  (frontend vocab)
-     * @param  array<string, int>  $types       { mcq, true_false, essay }  (already AI vocab)
+     * @param  list<array{topic_id: string, session_ids: list<string>, difficulty: array{easy: int, medium: int, hard: int}}>  $topics
+     * @param  array<string, int>  $types  { mcq, true_false, essay }  (already AI vocab)
      *
      * @throws QuestionBankGenerationException
-     * @throws \App\Exceptions\QuestionBankTargetException
+     * @throws QuestionBankTargetException
      */
-    public function forDirectRequest(Topic $topic, array $sessionIds, array $difficulty, array $types): QuestionBankGenerationPlan
+    public function forDirectRequest(array $topics, array $types): QuestionBankGenerationPlan
     {
-        $diploma = $this->diplomaNodeForTopic($topic);
-        $target = $this->targetResolver->forTopic($topic, $sessionIds);
+        $topicIds = collect($topics)->pluck('topic_id')->filter()->unique()->values()->all();
+        $topicModels = Topic::query()->whereIn('id', $topicIds)->get()->keyBy('id');
+
+        $diploma = $this->resolveSingleDiploma($topicModels->values());
+        $slug = $this->slugResolver->forNode($diploma);
+
+        [$modules, $rowTargets] = $this->resolveModules(collect($topics)->map(fn (array $row) => [
+            'topic' => $topicModels->get($row['topic_id']),
+            'topic_id' => $row['topic_id'],
+            'easy' => (int) ($row['difficulty']['easy'] ?? 0),
+            'medium' => (int) ($row['difficulty']['medium'] ?? 0),
+            'hard' => (int) ($row['difficulty']['hard'] ?? 0),
+            'session_ids' => $row['session_ids'] ?? [],
+        ]));
 
         $questionTypeCounts = array_filter([
             'mcq' => (int) ($types['mcq'] ?? 0),
@@ -121,35 +146,13 @@ class QuestionBankGenerationRequestBuilder
         return new QuestionBankGenerationPlan(
             diploma: $diploma,
             payload: [
-                'diploma_id' => $target->diplomaId,
-                'modules' => [[
-                    'module_id' => $target->moduleId,
-                    'module_name' => $target->moduleName,
-                    'easy' => (int) ($difficulty['easy'] ?? 0),
-                    'normal' => (int) ($difficulty['medium'] ?? 0),   // frontend "medium" -> AI "normal"
-                    'hard' => (int) ($difficulty['hard'] ?? 0),
-                    'session_ids' => $target->sessionIds,
-                ]],
+                'diploma_id' => $slug,
+                'modules' => $modules,
                 'question_type_counts' => $questionTypeCounts,
             ],
-            rowTargets: [$target->moduleId => $topic],
+            rowTargets: $rowTargets,
             totalRequested: array_sum($questionTypeCounts),
         );
-    }
-
-    private function diplomaNodeForTopic(Topic $topic): AcademicNode
-    {
-        $node = $topic->diploma_node_id
-            ? AcademicNode::query()->where('level', 'diploma')->find($topic->diploma_node_id)
-            : null;
-
-        if (! $node) {
-            throw QuestionBankGenerationException::topicResolutionFailed([
-                ['topic_id' => $topic->id, 'reason' => 'no_diploma_node'],
-            ]);
-        }
-
-        return $node;
     }
 
     /**
@@ -185,18 +188,21 @@ class QuestionBankGenerationRequestBuilder
         return array_filter($out, static fn (int $v): bool => $v > 0);
     }
 
-    private function resolveSingleDiploma(Collection $rows): AcademicNode
+    /**
+     * @param  iterable<Topic|null>  $topics
+     */
+    private function resolveSingleDiploma(iterable $topics): AcademicNode
     {
-        $diplomaNodeIds = $rows
-            ->map(fn ($row) => $row->topic?->diploma_node_id)
+        $diplomaNodeIds = collect($topics)
+            ->map(fn (?Topic $topic) => $topic?->diploma_node_id)
             ->filter()
             ->unique()
             ->values();
 
         if ($diplomaNodeIds->isEmpty()) {
             throw QuestionBankGenerationException::topicResolutionFailed(
-                $rows->map(fn ($row) => [
-                    'topic_id' => $row->topic_id,
+                collect($topics)->map(fn (?Topic $topic) => [
+                    'topic_id' => $topic?->id,
                     'reason' => 'no_diploma_node',
                 ])->all()
             );
@@ -220,24 +226,30 @@ class QuestionBankGenerationRequestBuilder
     }
 
     /**
-     * @return array{0: list<array<string, mixed>>, 1: array<string, \App\Models\Topic>}
+     * Shared by forAssessment() (blueprint rows) and forDirectRequest() (direct
+     * multi-topic selections) — the one place that turns "a topic with its own
+     * difficulty counts and session scope" into an AI module entry, so neither
+     * caller duplicates topic->module resolution.
+     *
+     * @param  iterable<array{topic: Topic|null, topic_id: ?string, easy: int, medium: int, hard: int, session_ids: list<string>}>  $entries
+     * @return array{0: list<array<string, mixed>>, 1: array<string, Topic>}
      */
-    private function resolveModules(Collection $rows): array
+    private function resolveModules(iterable $entries): array
     {
         $modules = [];
         $rowTargets = [];
         $failures = [];
 
-        foreach ($rows as $row) {
-            $topic = $row->topic;
+        foreach ($entries as $entry) {
+            $topic = $entry['topic'];
 
             if (! $topic) {
-                $failures[] = ['topic_id' => $row->topic_id, 'reason' => 'topic_missing'];
+                $failures[] = ['topic_id' => $entry['topic_id'] ?? null, 'reason' => 'topic_missing'];
                 continue;
             }
 
             try {
-                $target = $this->targetResolver->forTopic($topic, $row->session_ids ?? []);
+                $target = $this->targetResolver->forTopic($topic, $entry['session_ids'] ?? []);
             } catch (QuestionBankTargetException $e) {
                 $failures[] = [
                     'topic_id' => $topic->id,
@@ -258,9 +270,9 @@ class QuestionBankGenerationRequestBuilder
             $modules[] = [
                 'module_id' => $target->moduleId,
                 'module_name' => $target->moduleName,
-                'easy' => (int) $row->easy_count,
-                'normal' => (int) $row->medium_count,
-                'hard' => (int) $row->hard_count,
+                'easy' => (int) $entry['easy'],
+                'normal' => (int) $entry['medium'],
+                'hard' => (int) $entry['hard'],
                 'session_ids' => $target->sessionIds,
             ];
             $rowTargets[$target->moduleId] = $topic;

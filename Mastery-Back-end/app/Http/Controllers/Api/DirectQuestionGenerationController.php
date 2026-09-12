@@ -9,7 +9,6 @@ use App\Http\Controllers\Concerns\ImportsGeneratedQuestions;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Question\DirectGenerateQuestionsRequest;
 use App\Models\Question;
-use App\Models\Topic;
 use App\Services\AI\QuestionBankClient;
 use App\Services\AI\QuestionBankGenerationRequestBuilder;
 use App\Services\AI\QuestionBankImporter;
@@ -22,9 +21,12 @@ use Illuminate\Support\Facades\Gate;
  * POST /api/questions/generate
  *
  * Direct AI question generation for the Question Bank UI — body-driven, no
- * assessment. Same services, same importer, same governance as the
- * assessment-driven endpoint: generated questions land as source = ai,
- * status = in_review and enter the existing QuestionReview queue.
+ * assessment. Phase QB-UX-3: one or more Topics, each with its own difficulty
+ * counts and session scope (all Topics must share one diploma — see
+ * QuestionBankGenerationRequestBuilder::resolveSingleDiploma()). Same
+ * services, same importer, same governance as the assessment-driven
+ * endpoint: generated questions land as source = ai, status = in_review and
+ * enter the existing QuestionReview queue.
  */
 class DirectQuestionGenerationController extends Controller
 {
@@ -45,15 +47,15 @@ class DirectQuestionGenerationController extends Controller
         // Administrator, no Content Reviewer).
         Gate::authorize('create', Question::class);
 
-        $topic = Topic::query()->findOrFail($request->input('academic_context.topic_id'));
-
-        // 1. Resolve the academic context to the exact AI request. Also validates
-        //    the diploma link and that every requested session belongs to the module.
+        // 1. Resolve every selected topic to the exact AI request. Also
+        //    validates every topic shares one diploma and that every
+        //    requested session belongs to its own topic's module (the
+        //    per-topic session membership check already ran in the
+        //    FormRequest; this also catches the topic-resolution failures
+        //    that need live module-ingestion data the request doesn't have).
         try {
             $plan = $this->builder->forDirectRequest(
-                $topic,
-                array_values((array) $request->input('academic_context.session_ids', [])),
-                (array) $request->input('difficulty'),
+                (array) $request->input('academic_context.topics', []),
                 (array) $request->input('types'),
             );
         } catch (QuestionBankGenerationException $e) {

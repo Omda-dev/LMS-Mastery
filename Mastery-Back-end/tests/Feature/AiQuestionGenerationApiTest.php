@@ -68,7 +68,6 @@ class AiQuestionGenerationApiTest extends TestCase
         $assessment = Assessment::query()->create([
             'title' => 'Course Exam',
             'type' => 'course_exam',
-            'personalization_enabled' => false,
             'form_count' => 1,
             'randomize_item_order' => true,
             'randomize_option_order' => true,
@@ -84,7 +83,6 @@ class AiQuestionGenerationApiTest extends TestCase
         $blueprint = AssessmentBlueprint::query()->create(['assessment_id' => $assessment->id, 'total_marks' => 20]);
         $blueprint->rows()->create([
             'topic_id' => $this->topic->id,
-            'weight_percentage' => 100,
             'easy_count' => 2,
             'medium_count' => 1,
             'hard_count' => 1,
