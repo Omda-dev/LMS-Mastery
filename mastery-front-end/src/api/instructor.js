@@ -87,3 +87,29 @@ export const gradeAttempt = async (answerId, { score, feedback, marks_awarded, c
     body,
   }))
 }
+
+// --- Group-isolated session release -----------------------------------------
+// Each group releases sessions at its own pace, so every path below carries the
+// group id. That id is also the SWR cache key, which is what keeps group A's
+// sessions from ever being shown as group B's.
+
+export const groupSessionsPath = (groupId) =>
+  groupId ? `/api/instructor/groups/${groupId}/sessions` : null
+
+export const getInstructorGroups = async () =>
+  unwrapItems(await apiRequest('/api/instructor/groups'))
+
+// The endpoint answers { group_id, sessions: [...] }; callers already know the
+// group, so only the list is handed back.
+export const getGroupSessions = async (groupId) => {
+  const data = unwrapData(await apiRequest(groupSessionsPath(groupId)))
+  return Array.isArray(data?.sessions) ? data.sessions : []
+}
+
+// Releases one session for one group. Idempotent server-side: pressing it twice
+// returns 200 without moving the original ended_at.
+export const endGroupSession = async (groupId, sessionId) =>
+  unwrapData(await apiRequest(
+    `/api/instructor/groups/${groupId}/sessions/${sessionId}/end`,
+    { method: 'POST' },
+  ))
