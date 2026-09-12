@@ -49,8 +49,8 @@ export const sessionPath = (groupId, sessionId) =>
 // Answers { id, sequence, official_start_at, official_end_at, video } — and 403
 // when the session is locked for this student's group, which the caller renders
 // as a locked state rather than an error.
-export const getSessionDetails = async (groupId, sessionId) =>
-  unwrapData(await apiRequest(sessionPath(groupId, sessionId)))
+export const getSessionDetails = async (groupId, sessionId, { signal } = {}) =>
+  unwrapData(await apiRequest(sessionPath(groupId, sessionId), { signal }))
 
 /**
  * Saves how far the student has watched. `status` defaults server-side to
@@ -64,6 +64,15 @@ export const updateSessionProgress = async (groupId, sessionId, { position, stat
       ...(status ? { status } : {}),
     },
   }))
+
+/**
+ * The dedicated video endpoint. Session details already carry the same object,
+ * but the spec requires playback to go through this route, and it re-checks
+ * access on its own — so a session that locks between listing and pressing play
+ * is refused here rather than played from stale data.
+ */
+export const getSessionVideo = async (groupId, sessionId, { signal } = {}) =>
+  unwrapData(await apiRequest(`${sessionPath(groupId, sessionId)}/video`, { signal }))
 
 export const completeSession = async (groupId, sessionId) =>
   unwrapData(await apiRequest(`${sessionPath(groupId, sessionId)}/complete`, { method: 'POST' }))

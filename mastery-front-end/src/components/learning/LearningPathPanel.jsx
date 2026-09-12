@@ -1,5 +1,5 @@
 import { ArrowRight, CheckCircle2, CirclePlay, Lock, PlayCircle } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useState } from 'react'
 import useSWR from 'swr'
 import {
   getLearningPath,
@@ -28,7 +28,9 @@ const CHECKPOINT_META = {
 // course_sessions has no title column — sequence is the only identity a session has.
 const sessionLabel = (session) => `Session ${session.sequence ?? '—'}`
 
-function SessionRow({ session, onOpen, onTakeCheckpoint }) {
+// Memoised because opening or closing the player re-renders the panel, and a
+// long path would otherwise rebuild every row for a change that touched one.
+const SessionRow = memo(function SessionRow({ session, onOpen, onTakeCheckpoint }) {
   const locked = session.availability !== 'available'
   const meta = PROGRESS_META[session.progress_status] || (locked ? PROGRESS_META.locked : PROGRESS_META.available)
   const Icon = meta.icon
@@ -86,7 +88,7 @@ function SessionRow({ session, onOpen, onTakeCheckpoint }) {
       )}
     </div>
   )
-}
+})
 
 /**
  * The student's group-isolated learning path. Sessions open as the instructor
@@ -120,6 +122,14 @@ export function LearningPathPanel({ onNavigate }) {
   const { data: path, error, isLoading, mutate } = useSWR(
     learningPathPath(groupId),
     () => getLearningPath(groupId),
+  )
+
+  // Stable identities, or every row's props would change on each render and the
+  // memo above would never hold.
+  const openSession_ = useCallback((session) => setOpenSession(session), [])
+  const takeCheckpoint = useCallback(
+    (checkpoint) => onNavigate?.('assessments', { assessment_id: checkpoint.assessment_id }),
+    [onNavigate],
   )
 
   const sessions = path?.sessions || []
@@ -171,10 +181,8 @@ export function LearningPathPanel({ onNavigate }) {
                 <SessionRow
                   key={session.id}
                   session={session}
-                  onOpen={setOpenSession}
-                  onTakeCheckpoint={onNavigate
-                    ? (checkpoint) => onNavigate('assessments', { assessment_id: checkpoint.assessment_id })
-                    : undefined}
+                  onOpen={openSession_}
+                  onTakeCheckpoint={onNavigate ? takeCheckpoint : undefined}
                 />
               ))}
             </div>

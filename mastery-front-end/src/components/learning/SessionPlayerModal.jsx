@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   completeSession,
   getSessionDetails,
+  getSessionVideo,
   learningPathErrorMessage,
 } from '../../api/learningPath'
 import { ListSkeleton, Modal } from '../ui'
@@ -25,13 +26,35 @@ export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
   const { report, flush } = useVideoProgress(groupId, session.id)
 
   useEffect(() => {
-    let cancelled = false
+    // Switching sessions quickly must not leave the previous request racing the
+    // new one, so the old one is aborted rather than merely ignored.
+    const controller = new AbortController()
     setLoading(true)
-    getSessionDetails(groupId, session.id)
-      .then((data) => { if (!cancelled) setDetails(data) })
-      .catch((failure) => { if (!cancelled) setError(learningPathErrorMessage(failure)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
+    setError('')
+
+    // Details and video are asked for together: the video route re-checks access
+    // on its own, so a session that locks between listing and pressing play is
+    // refused here instead of being played from the list's stale copy.
+    Promise.all([
+      getSessionDetails(groupId, session.id, { signal: controller.signal }),
+      getSessionVideo(groupId, session.id, { signal: controller.signal }).catch((failure) => {
+        // A session with no video answers 404; that is not an error to show.
+        if (failure?.status === 404) return null
+        throw failure
+      }),
+    ])
+      .then(([detail, video]) => {
+        if (controller.signal.aborted) return
+        setDetails({ ...detail, video: video ?? detail?.video ?? null })
+      })
+      .catch((failure) => {
+        // An abort is this component's own doing, never something to report.
+        if (controller.signal.aborted) return
+        setError(learningPathErrorMessage(failure))
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+
+    return () => controller.abort()
   }, [groupId, session.id])
 
   // Reaching the end of the video is worth writing immediately rather than
