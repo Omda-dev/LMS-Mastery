@@ -1,0 +1,44 @@
+import { apiRequest } from './http'
+import { unwrapData, unwrapItems } from './unwrap'
+
+// Student side of the group-isolated learning path.
+//
+// Every path carries the group id, and these helpers double as SWR cache keys:
+// that is what stops one group's sessions from ever being rendered under
+// another group's name. Never key this data by session id alone.
+
+export const learningPathPath = (groupId) =>
+  groupId ? `/api/student/groups/${groupId}/learning-path` : null
+
+export const getStudentGroups = async () =>
+  unwrapItems(await apiRequest('/api/student/groups'))
+
+/**
+ * Returns { group_id, total_sessions, released_sessions, completed_sessions,
+ * progress_percentage, sessions: [...] }.
+ *
+ * Each session is flat — `availability` is the string 'available' | 'locked',
+ * not a nested access object, and there is no title: course_sessions only has a
+ * `sequence`. `video` is present only when the backend has authorised it.
+ */
+export const getLearningPath = async (groupId) => {
+  const data = unwrapData(await apiRequest(learningPathPath(groupId)))
+  return {
+    groupId: data?.group_id ?? groupId,
+    totalSessions: Number(data?.total_sessions) || 0,
+    releasedSessions: Number(data?.released_sessions) || 0,
+    completedSessions: Number(data?.completed_sessions) || 0,
+    progressPercentage: Number(data?.progress_percentage) || 0,
+    sessions: Array.isArray(data?.sessions) ? data.sessions : [],
+  }
+}
+
+// Turns a rejected request into one plain sentence. A locked session is an
+// ordinary state here, not a failure, so 403 reads as such.
+export const learningPathErrorMessage = (failure) => {
+  if (failure?.status === 403) return 'This content is not available for your group yet.'
+  if (failure?.status === 401) return 'Your session expired. Sign in again to continue.'
+  if (failure?.status === 404) return 'This part of the course is not available.'
+  if (failure?.status >= 500) return 'The server could not load your learning path. Try again shortly.'
+  return failure?.message || 'Unable to load your learning path.'
+}
