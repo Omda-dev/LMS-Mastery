@@ -97,8 +97,9 @@ export default function MyLearning({ onNavigate }) {
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.6fr)]">
         <div className="space-y-4">
           {/* Group-isolated session release: what this student's own group has
-              reached, which is independent of every other group. */}
-          <LearningPathPanel />
+              reached, which is independent of every other group. onNavigate
+              lets a checkpoint open the existing assessment flow. */}
+          <LearningPathPanel onNavigate={onNavigate} />
 
           <Panel>
             <SectionHeader title="Course content" subtitle="Topics update from released assessment and checked practice evidence." action={<button onClick={() => onNavigate('mastery')} className="text-xs font-bold text-teal-700">Mastery map</button>} />

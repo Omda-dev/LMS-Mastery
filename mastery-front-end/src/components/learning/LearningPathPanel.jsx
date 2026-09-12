@@ -28,13 +28,16 @@ const CHECKPOINT_META = {
 // course_sessions has no title column — sequence is the only identity a session has.
 const sessionLabel = (session) => `Session ${session.sequence ?? '—'}`
 
-function SessionRow({ session, onOpen }) {
+function SessionRow({ session, onOpen, onTakeCheckpoint }) {
   const locked = session.availability !== 'available'
   const meta = PROGRESS_META[session.progress_status] || (locked ? PROGRESS_META.locked : PROGRESS_META.available)
   const Icon = meta.icon
   const checkpointMeta = session.checkpoint
     ? (CHECKPOINT_META[session.checkpoint.status] || CHECKPOINT_META.locked)
     : null
+  const canTakeCheckpoint = Boolean(
+    onTakeCheckpoint && session.checkpoint?.assessment_id && session.checkpoint.status === 'available',
+  )
 
   return (
     <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
@@ -45,7 +48,19 @@ function SessionRow({ session, onOpen }) {
         <div className="flex flex-wrap items-center gap-2">
           <p className={`truncate text-xs font-bold ${locked ? 'text-slate-500' : 'text-ink-950'}`}>{sessionLabel(session)}</p>
           <Pill tone={meta.tone}>{meta.label}</Pill>
-          {checkpointMeta && <Pill tone={checkpointMeta.tone}>{checkpointMeta.label}</Pill>}
+          {checkpointMeta && (
+            // The checkpoint quiz is an ordinary assessment, so it opens the
+            // existing assessment flow rather than a second quiz system.
+            canTakeCheckpoint ? (
+              <button
+                type="button"
+                onClick={() => onTakeCheckpoint(session.checkpoint)}
+                className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-700 underline-offset-2 hover:underline"
+              >
+                {checkpointMeta.label} · {session.checkpoint.pass_percentage}%
+              </button>
+            ) : <Pill tone={checkpointMeta.tone}>{checkpointMeta.label}</Pill>
+          )}
         </div>
         <p className="mt-1 text-[10px] text-slate-500">
           {locked
@@ -78,7 +93,7 @@ function SessionRow({ session, onOpen }) {
  * releases them for that student's own group, so every request here is scoped by
  * group id — including the cache key.
  */
-export function LearningPathPanel() {
+export function LearningPathPanel({ onNavigate }) {
   const [groups, setGroups] = useState([])
   const [groupId, setGroupId] = useState('')
   const [groupsError, setGroupsError] = useState('')
@@ -153,7 +168,14 @@ export function LearningPathPanel() {
             )}
             <div className="divide-y divide-slate-100">
               {sessions.map((session) => (
-                <SessionRow key={session.id} session={session} onOpen={setOpenSession} />
+                <SessionRow
+                  key={session.id}
+                  session={session}
+                  onOpen={setOpenSession}
+                  onTakeCheckpoint={onNavigate
+                    ? (checkpoint) => onNavigate('assessments', { assessment_id: checkpoint.assessment_id })
+                    : undefined}
+                />
               ))}
             </div>
           </div>
