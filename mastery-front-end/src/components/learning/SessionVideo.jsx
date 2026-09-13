@@ -29,8 +29,26 @@ function loadYouTubeApi() {
 
 const FILE_PATTERN = /\.(mp4|webm|ogg|ogv|m4v)(\?|#|$)/i
 
+// Session material is not meant to be a full day of footage. Anything past this
+// is treated as the wrong thing to embed in a study session and is offered as a
+// link instead.
+export const MAX_VIDEO_SECONDS = 4 * 60 * 60
+
+const hours = (seconds) => Math.round((seconds / 3600) * 10) / 10
+
+// A playlist URL carries its id in ?list=. Reading it here means a playlist
+// plays inside the session like any other video, instead of sending the student
+// out to YouTube.
+export function playlistIdFrom(value) {
+  const raw = String(value || '')
+  if (!raw) return ''
+  const match = raw.match(/[?&]list=([A-Za-z0-9_-]+)/)
+  return match ? match[1] : ''
+}
+
 /**
- * Plays one session video and reports how far it has been watched.
+ * Plays one session video — or a whole playlist — and reports how far it has
+ * been watched.
  *
  * `onPosition` fires often while playing — the caller is expected to throttle
  * before writing anything. `onEnded` fires once when playback finishes.
@@ -39,11 +57,15 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
   const containerRef = useRef(null)
   const [failed, setFailed] = useState(false)
 
-  const isYouTube = String(video?.provider || '').toLowerCase() === 'youtube' && video?.video_id
+  const playlistId = playlistIdFrom(video?.url) || (video?.playlist_id ?? '')
+  const isYouTube = String(video?.provider || '').toLowerCase() === 'youtube'
+    && (video?.video_id || playlistId)
   const isFile = !isYouTube && FILE_PATTERN.test(String(video?.url || ''))
+  const duration = Number(video?.duration_seconds) || 0
+  const tooLong = duration > MAX_VIDEO_SECONDS
 
   useEffect(() => {
-    if (!isYouTube || !containerRef.current) return undefined
+    if (!isYouTube || tooLong || !containerRef.current) return undefined
 
     let player = null
     let poll = null
@@ -61,9 +83,13 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
     loadYouTubeApi()
       .then((YT) => {
         if (cancelled || !mount.isConnected) return
+        // A playlist is handed to the API as listType/list; a single video as
+        // videoId. Either way playback stays inside this modal.
+        const base = { rel: 0, modestbranding: 1, start: Math.max(0, Math.round(startAt)) }
         player = new YT.Player(mount, {
-          videoId: video.video_id,
-          playerVars: { start: Math.max(0, Math.round(startAt)), rel: 0, modestbranding: 1 },
+          ...(playlistId
+            ? { playerVars: { ...base, listType: 'playlist', list: playlistId } }
+            : { videoId: video.video_id, playerVars: base }),
           events: {
             onReady: () => {
               // The API exposes no timeupdate event, so position is sampled.
@@ -95,12 +121,27 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
     // startAt is deliberately not a dependency: it seeds the player once, and
     // re-running on every position change would restart playback.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isYouTube, video?.video_id, onPosition, onEnded])
+  }, [isYouTube, tooLong, playlistId, video?.video_id, onPosition, onEnded])
 
   if (!video) {
     return (
       <div className="grid h-64 place-items-center rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-400">
         No video is attached to this session.
+      </div>
+    )
+  }
+
+  // Checked before every player branch so the cap holds for a direct media file
+  // and a playlist just as much as for a single YouTube video.
+  if (tooLong) {
+    return (
+      <div className="grid h-64 place-items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-6 text-center">
+        <p className="text-xs font-semibold text-slate-500">
+          This video is {hours(duration)} hours long. Sessions play videos up to {MAX_VIDEO_SECONDS / 3600} hours here.
+        </p>
+        <a href={video.url} target="_blank" rel="noopener" className="text-xs font-bold text-mint-500">
+          Open it in a new tab
+        </a>
       </div>
     )
   }
