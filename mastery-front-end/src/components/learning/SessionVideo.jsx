@@ -108,9 +108,13 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
     // reference to something no longer in the DOM, and the next unmount throws
     // removeChild — which blanks the page. So the player gets a child element
     // created here, which React never knows about and this effect removes.
+    // StrictMode runs this effect twice in development. Clearing the container
+    // first means the second run cannot leave the first run's iframe behind as
+    // a second, half-dead player.
+    containerRef.current.innerHTML = ''
     const mount = document.createElement('div')
     mount.className = 'h-full w-full'
-    containerRef.current?.appendChild(mount)
+    containerRef.current.appendChild(mount)
 
     loadYouTubeApi()
       .then((YT) => {
@@ -127,10 +131,16 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
           start: Math.max(0, Math.round(resumeInPart)),
           ...(split && part.end ? { end: Math.round(part.end) } : {}),
         }
+        // With a known video id, play that video and pass `list` so the playlist
+        // stays available beside it. listType is only for the case where there
+        // is no video to start from — combining the two gives a black player.
+        const playerVars = video.video_id
+          ? { ...base, ...(playlistId ? { list: playlistId } : {}) }
+          : { ...base, listType: 'playlist', list: playlistId }
+
         player = new YT.Player(mount, {
-          ...(playlistId
-            ? { playerVars: { ...base, listType: 'playlist', list: playlistId } }
-            : { videoId: video.video_id, playerVars: base }),
+          ...(video.video_id ? { videoId: video.video_id } : {}),
+          playerVars,
           events: {
             onReady: () => {
               // The API exposes no timeupdate event, so position is sampled.
@@ -160,8 +170,9 @@ export function SessionVideo({ video, startAt = 0, onPosition, onEnded }) {
       cancelled = true
       if (poll) clearInterval(poll)
       try { player?.destroy?.() } catch { /* already gone */ }
-      // Whatever the API left behind is ours to clear, not React's.
-      if (containerRef.current) containerRef.current.innerHTML = ''
+      // Remove only this run's mount. Whatever the API left behind is ours to
+      // clear, not React's — React never knew about this node.
+      mount.remove()
     }
     // startAt is deliberately not a dependency: it seeds the player once, and
     // re-running on every position change would restart playback.
