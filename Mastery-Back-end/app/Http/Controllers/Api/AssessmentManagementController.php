@@ -132,10 +132,62 @@ class AssessmentManagementController extends Controller
             'reviewed_at' => $assessment->reviewed_at ?? now(),
         ]);
 
+        // Notifications integration: only reached on a genuine transition
+        // into `published` — the abort_unless guard above already prevents
+        // this method from running again while status stays `published`
+        // (calling publish() a second time in a row 422s before this line),
+        // so a repeated publish attempt can never spam a duplicate here.
+        $this->notifyStudentsOfPublish($assessment);
+
         return $this->success(
             AssessmentManagementResource::make($assessment->fresh()->load('creator')),
             'Assessment published successfully'
         );
+    }
+
+    /**
+     * Recipient resolution deliberately mirrors Assessment::
+     * scopeVisibleToStudent() (G-1) instead of inventing a new eligibility
+     * concept: assigned Groups' active members only, or — when zero groups
+     * are assigned, exactly matching that scope's own "doesntHave('groups')"
+     * default — the same Student-role population sendToRoles() already uses
+     * for every other role-wide notification in this controller
+     * (submitForReview() above).
+     */
+    private function notifyStudentsOfPublish(Assessment $assessment): void
+    {
+        $service = app(InAppNotificationService::class);
+        $title = "New assessment assigned: {$assessment->title}";
+        $message = 'A new assessment has been assigned to you.';
+        if ($assessment->available_from) {
+            $message .= ' Available from '.$assessment->available_from->format('M j, Y g:i A').'.';
+        }
+        if ($assessment->due_at) {
+            $message .= ' Due '.$assessment->due_at->format('M j, Y g:i A').'.';
+        }
+        $params = ['assessmentId' => $assessment->id];
+
+        $assessment->loadMissing('groups');
+        if ($assessment->groups->isNotEmpty()) {
+            // Merge every assigned group's active members into ONE collection
+            // before a single sendToUsers() call, so a student who belongs to
+            // more than one assigned group is only ever notified once —
+            // sendToUsers() already dedupes by user id (the same pattern
+            // AcademicSmartGroupController::sendMembershipNotifications() uses).
+            $recipients = $assessment->groups
+                ->flatMap(fn ($group) => $group->students()->wherePivot('status', 'active')->get())
+                ->map(fn ($student) => $student->user)
+                ->filter();
+
+            $service->sendToUsers($recipients, 'announcement', $title, $message, 'assessments', $params);
+
+            return;
+        }
+
+        // Zero assigned groups: current product semantics (the same
+        // scopeVisibleToStudent() default) make this assessment visible to
+        // every eligible student, not none — so notify that same population.
+        $service->sendToRoles([RoleEnum::STUDENT->value], 'announcement', $title, $message, 'assessments', $params);
     }
 
     public function submitForReview(Request $request, Assessment $assessment, BlueprintInspector $inspector): JsonResponse

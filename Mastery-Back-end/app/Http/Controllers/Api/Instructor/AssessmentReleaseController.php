@@ -33,6 +33,23 @@ class AssessmentReleaseController extends Controller
 
         $lastReleased = null;
         foreach ($attempts as $attempt) {
+            // Notification duplicate-prevention fix: capture whether this
+            // attempt's release was ALREADY `released` before this call,
+            // via a fresh read taken BEFORE updateOrCreate() below (which
+            // unconditionally resets `status` back to PENDING on every call,
+            // regardless of prior state — that reset is pre-existing release
+            // behavior, untouched here). ReleaseAssessmentResult::handle()
+            // is already idempotent for the release record itself; this is
+            // purely an additional, read-only before/after check so the
+            // student-facing notification — which handle() knows nothing
+            // about — is never sent twice for the same already-released
+            // result. Grading/release semantics are not altered.
+            $wasAlreadyReleased = AssessmentResultRelease::query()
+                ->where('assessment_id', $assessment->id)
+                ->where('attempt_id', $attempt->id)
+                ->where('status', ResultReleaseStatusEnum::RELEASED)
+                ->exists();
+
             $release = AssessmentResultRelease::query()->updateOrCreate(
                 [
                     'assessment_id' => $assessment->id,
@@ -46,7 +63,7 @@ class AssessmentReleaseController extends Controller
 
             $lastReleased = $action->handle($release, (string) auth()->id());
             $studentUser = $lastReleased->attempt?->student?->user;
-            if ($studentUser) {
+            if ($studentUser && ! $wasAlreadyReleased) {
                 app(InAppNotificationService::class)->send($studentUser, 'grade', 'Assessment result released', "Your result for {$assessment->title} is now available.", 'results', ['assessmentId' => $assessment->id]);
             }
         }
