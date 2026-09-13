@@ -24,6 +24,7 @@ class AttemptAnswer extends Model
         'graded_at',
         'graded_by',
         'feedback',
+        'execution_result',
     ];
 
     protected function casts(): array
@@ -34,6 +35,7 @@ class AttemptAnswer extends Model
             'grading_source' => GradingSource::class,
             'marks_awarded' => 'decimal:2',
             'graded_at' => 'datetime',
+            'execution_result' => 'array',
         ];
     }
 

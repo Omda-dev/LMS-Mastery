@@ -240,6 +240,95 @@ class AttemptLifecycleApiTest extends TestCase
         ]);
     }
 
+    /**
+     * Integration-audit Step 1 regression test: True/False questions store no
+     * `options` (QuestionBankQuestionMapper.php / questionForm.js both omit
+     * options for this type), so the delivered snapshot never has an options
+     * array either — confirming the frontend fix (ExamPlayer.jsx's dedicated
+     * true_false branch) must submit the exact string tokens
+     * Question::normalizeAnswerKey()/GradingService::gradeTrueFalse() already
+     * expect ('true' / 'false'), not rely on an options list that never
+     * arrives. This proves the backend side of that contract end to end
+     * without touching Form Assembly or DeterministicAssemblyService.
+     */
+    public function test_true_false_question_delivers_without_options_and_grades_from_boolean_string_answer(): void
+    {
+        [$user] = $this->student();
+        $creator = User::factory()->create();
+        $assessment = Assessment::query()->create([
+            'created_by' => $creator->id,
+            'title' => 'True False Exam',
+            'type' => 'course_exam',
+            'status' => 'published',
+            'is_graded' => true,
+            'attempt_limit' => 1,
+            'duration_minutes' => 30,
+        ]);
+        $topic = Topic::query()->create([
+            'crm_external_id' => 'LIFE-TOPIC-TF-' . uniqid(),
+            'name' => 'True False Topic',
+            'is_active' => true,
+        ]);
+        $question = Question::query()->create([
+            'created_by' => $creator->id,
+            'topic_id' => $topic->id,
+            'source' => 'human_authored',
+            'status' => 'approved',
+            'difficulty' => 'easy',
+            'mark' => 3,
+            'language' => 'en',
+            'type' => 'true_false',
+            'content' => 'PHP is a compiled language.',
+            'options' => null,
+            'correct_answer' => ['correct' => false],
+        ]);
+        $form = AssessmentForm::query()->create([
+            'assessment_id' => $assessment->id,
+            'form_index' => 1,
+            'version' => '1',
+            'deterministic_seed' => 'lifecycle-tf-1',
+        ]);
+        $formQuestion = $form->formQuestions()->create([
+            'question_id' => $question->id,
+            'position' => 1,
+            'question_snapshot' => [
+                'content' => $question->content,
+                'type' => 'true_false',
+                'options' => [],
+                'answer_key' => Question::normalizeAnswerKey($question->correct_answer),
+                'marks' => 3,
+            ],
+            'points' => 3,
+        ]);
+
+        Sanctum::actingAs($user, ['*']);
+
+        $start = $this->postJson("/api/student/assessments/{$assessment->id}/attempts")
+            ->assertCreated()
+            ->assertJsonPath('data.items.0.type', 'true_false')
+            ->assertJsonPath('data.items.0.options', [])
+            ->assertJsonMissingPath('data.items.0.answer_key');
+
+        $this->postJson('/api/student/attempts/' . $start->json('data.id') . '/answers', [
+            'assessment_form_question_id' => $formQuestion->id,
+            'answer' => ['false'],
+        ])->assertOk();
+
+        $this->postJson('/api/student/attempts/' . $start->json('data.id') . '/submit')
+            ->assertOk()
+            ->assertJsonPath('data.state', 'submitted');
+
+        $this->assertDatabaseHas('attempts', [
+            'id' => $start->json('data.id'),
+            'score' => 3,
+        ]);
+        $this->assertDatabaseHas('attempt_answers', [
+            'attempt_id' => $start->json('data.id'),
+            'marks_awarded' => 3,
+            'grading_status' => 'auto_graded',
+        ]);
+    }
+
     private function student(): array
     {
         $user = User::factory()->create();

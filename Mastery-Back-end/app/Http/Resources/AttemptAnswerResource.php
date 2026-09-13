@@ -36,8 +36,43 @@ class AttemptAnswerResource extends JsonResource
             $payload['marks_awarded'] = $this->marks_awarded;
             $payload['feedback'] = $this->feedback;
             $payload['graded_at'] = $this->graded_at?->toISOString();
+
+            if (is_array($this->execution_result)) {
+                $payload['execution_result'] = $isStudent
+                    ? $this->studentSafeExecutionResult($this->execution_result)
+                    : $this->execution_result;
+            }
         }
 
         return $payload;
+    }
+
+    /**
+     * Code V2. Even after release, a student's own execution_result must
+     * never surface a hidden test's expected output or input, and must never
+     * surface infrastructure detail (provider name, exception "reason"
+     * strings) beyond a safe status label — Phase 8's "student-safe feedback"
+     * requirement applies to this column exactly as it does to `feedback`.
+     * Instructors/admins (the `! $isStudent` branch above) always see the
+     * full, unredacted execution_result for grading review.
+     */
+    private function studentSafeExecutionResult(array $result): array
+    {
+        return [
+            'status' => $result['outcome'] ?? null,
+            'tests_total' => $result['tests_total'] ?? 0,
+            'tests_passed' => $result['tests_passed'] ?? 0,
+            'test_results' => collect($result['test_results'] ?? [])
+                ->filter(fn ($test) => $test['visible'] ?? false)
+                ->map(fn ($test) => [
+                    'status' => $test['status'] ?? null,
+                    'passed' => $test['passed'] ?? false,
+                    'stdout' => $test['stdout'] ?? '',
+                    'stderr' => $test['stderr'] ?? '',
+                    'expected_output' => $test['expected_output'] ?? '',
+                ])
+                ->values()
+                ->all(),
+        ];
     }
 }

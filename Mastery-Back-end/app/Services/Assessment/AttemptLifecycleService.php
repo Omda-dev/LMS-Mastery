@@ -9,6 +9,7 @@ use App\Models\Assessment;
 use App\Models\AssessmentForm;
 use App\Models\Attempt;
 use App\Models\Student;
+use App\Services\CodeExecution\CodeQuestionConfig;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -251,7 +252,7 @@ class AttemptLifecycleService
                 ->sortBy('position')
                 ->values()
                 ->map(function ($item): array {
-                    $safe = $this->studentSafeQuestion($item->question_snapshot ?? []);
+                    $safe = $this->studentSafeQuestion($item->question_snapshot ?? [], $item);
                     $content = $safe['content'] ?? $safe['prompt'] ?? $safe['text'] ?? null;
 
                     return [
@@ -292,11 +293,54 @@ class AttemptLifecycleService
             ->all();
     }
 
-    private function studentSafeQuestion(array $snapshot): array
+    /**
+     * @param  mixed  $item  the AssessmentFormQuestion (with its live `question`
+     *   relation loaded — see snapshotItems()'s `formQuestions.question`
+     *   eager load), or null for the legacy FormItem/QuestionVersion path.
+     */
+    private function studentSafeQuestion(array $snapshot, mixed $item = null): array
     {
         unset($snapshot['answer_key'], $snapshot['rubric'], $snapshot['explanation']);
 
+        if (($snapshot['type'] ?? null) === 'code') {
+            $snapshot = array_merge($snapshot, $this->studentSafeCodeFields($snapshot, $item));
+        }
+
         return $snapshot;
+    }
+
+    /**
+     * Code V2 student delivery. `starter_code`/`language`/visible test cases
+     * are NEVER part of the frozen question_snapshot (DeterministicAssemblyService
+     * only ever writes content/type/status/topic_id/difficulty/marks/options/
+     * answer_key/explanation — confirmed by reading it directly; untouched by
+     * this change) — so this reads them from the LIVE Question instead,
+     * gated by the exact same version_at staleness check GradingService uses
+     * for numeric tolerance / code grading. Never rubric, never
+     * reference_solution, never a hidden test — see CodeQuestionConfig::studentSafe().
+     *
+     * If the question was edited since this form was assembled, the safe
+     * choice is to show NO starter code / no visible tests at all (rather
+     * than a possibly-inconsistent live value) — the student can still
+     * answer with a plain code submission, and grading independently
+     * re-checks the same version_at guard and will route to REVIEW_REQUIRED
+     * rather than silently grading against a config the student never saw.
+     */
+    private function studentSafeCodeFields(array $snapshot, mixed $item): array
+    {
+        $liveQuestion = $item?->question ?? null;
+        if (! $liveQuestion) {
+            return ['language' => null, 'starter_code' => '', 'visible_tests' => []];
+        }
+
+        $versionAt = $snapshot['version_at'] ?? null;
+        $matchesDelivered = $versionAt === null || $versionAt === $liveQuestion->updated_at?->toISOString();
+
+        if (! $matchesDelivered) {
+            return ['language' => null, 'starter_code' => '', 'visible_tests' => []];
+        }
+
+        return CodeQuestionConfig::fromCorrectAnswer($liveQuestion->correct_answer)->studentSafe();
     }
 
     private function loadAttempt(Attempt $attempt): Attempt
