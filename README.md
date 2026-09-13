@@ -1,4 +1,4 @@
-# ðŸŽ“ AMIT LMS Mastery â€” Full-Stack Educational Platform & AI Services
+# AMIT LMS Mastery - Full-Stack Educational Platform and AI Services
 
 AMIT LMS Mastery is a full-stack Learning Management System integrated with AI-powered educational services.
 
@@ -6,40 +6,62 @@ The platform includes assessment management, AI question generation, Question Ba
 
 ---
 
-## ðŸ—ï¸ System Architecture
+## System Architecture
 
 The repository contains four main applications/services:
 
 ```text
 AMIT-LMS-Mastery/
-â”œâ”€â”€ Mastery-Back-end/      # Laravel REST API & Business Logic â€” Port 8000
-â”œâ”€â”€ mastery-front-end/     # React + Vite Portal â€” Port 3000
-â””â”€â”€ AI/
-    â”œâ”€â”€ ChatBot/           # AI Educational Assistant â€” Port 8001
-    â””â”€â”€ QB/                # AI Question Bank Service â€” Port 8002
+|
+|-- Mastery-Back-end/      Laravel REST API and Business Logic - Port 8000
+|
+|-- mastery-front-end/     React and Vite Portal - Port 3000
+|
+`-- AI/
+    |
+    |-- ChatBot/           AI Educational Assistant - Port 8001
+    |
+    `-- QB/                AI Question Bank Service - Port 8002
 ```
 
-### 1. Laravel Backend API (`Mastery-Back-end/`)
+---
 
-- **Framework:** Laravel 11
-- **Database:** PostgreSQL with `pgvector`
-- **Authentication:** Laravel Sanctum
-- **Roles:**
-  - System Administrator
-  - Academic Administrator
-  - Instructor
-  - Content Reviewer
-  - Student
-- **Main responsibilities:**
-  - Authentication and authorization
-  - Academic structure
-  - Assessment management
-  - Question Bank integration
-  - Practice and exam lifecycle
-  - Grading
-  - Notifications
-  - Mastery workflows
-  - AI service integration
+## 1. Laravel Backend API
+
+Directory:
+
+```text
+Mastery-Back-end/
+```
+
+Main technologies:
+
+- Laravel 11
+- PostgreSQL
+- pgvector
+- Laravel Sanctum
+- Role-based access control
+
+Supported roles:
+
+- System Administrator
+- Academic Administrator
+- Instructor
+- Content Reviewer
+- Student
+
+Main responsibilities:
+
+- Authentication and authorization
+- Academic structure management
+- Assessment management
+- Question Bank integration
+- Practice workflows
+- Exam attempt lifecycle
+- Grading
+- Notifications
+- Mastery workflows
+- AI service integration
 
 Default local URL:
 
@@ -49,22 +71,32 @@ http://127.0.0.1:8000
 
 ---
 
-### 2. React Frontend Portal (`mastery-front-end/`)
+## 2. React Frontend Portal
 
-- **Framework:** React 19
-- **Build Tool:** Vite
-- **Styling:** Tailwind CSS
-- **Features:**
-  - Question Bank
-  - AI question generation
-  - Question review workflow
-  - Assessment Builder
-  - Form Assembly
-  - Student Exam Player
-  - Practice Player
-  - Learning Profile
-  - Mastery Progress
-  - AI ChatBot UI
+Directory:
+
+```text
+mastery-front-end/
+```
+
+Main technologies:
+
+- React 19
+- Vite
+- Tailwind CSS
+
+Main features:
+
+- Question Bank
+- AI question generation
+- Question review workflow
+- Assessment Builder
+- Form Assembly
+- Student Exam Player
+- Practice Player
+- Learning Profile
+- Mastery Progress
+- AI ChatBot UI
 
 Default local URL:
 
@@ -74,14 +106,24 @@ http://localhost:3000
 
 ---
 
-### 3. AI Educational ChatBot (`AI/ChatBot/`)
+## 3. AI Educational ChatBot
 
-- **Framework:** Python 3.10+ / FastAPI
-- **AI stack:** LangGraph / LangChain
-- **LLM provider:** Groq
-- **Embeddings:** HuggingFace multilingual embeddings
-- **Vector storage:** PostgreSQL / `pgvector`
-- **Port:** `8001`
+Directory:
+
+```text
+AI/ChatBot/
+```
+
+Main technologies:
+
+- Python 3.10+
+- FastAPI
+- LangGraph
+- LangChain
+- Groq
+- HuggingFace embeddings
+- PostgreSQL
+- pgvector
 
 Default local URL:
 
@@ -97,15 +139,21 @@ http://127.0.0.1:8001/docs
 
 ---
 
-### 4. AI Question Bank (`AI/QB/`)
+## 4. AI Question Bank
+
+Directory:
+
+```text
+AI/QB/
+```
 
 The AI Question Bank is a separate FastAPI service used by the Laravel backend for AI-powered assessment workflows.
 
-It supports:
+Main features:
 
 - AI question generation
 - Streaming question generation
-- Multiple canonical question types
+- Canonical question type support
 - Question regeneration
 - RAG retrieval
 - Embedding-based similarity
@@ -139,90 +187,93 @@ http://127.0.0.1:8002/docs
 
 ---
 
-# âš¡ Prerequisites
+# Prerequisites
 
-Before running the project, install:
+Install the following before running the project:
 
-- **Git**
-- **PHP:** `8.2+`
-- **Composer:** `2.5+`
-- **Node.js:** `18+` or `20+`
-- **npm**
-- **Python:** `3.10+`
-- **PostgreSQL:** `14+`
-- **pgvector PostgreSQL extension**
+- Git
+- PHP 8.2+
+- Composer 2.5+
+- Node.js 18+ or 20+
+- npm
+- Python 3.10+
+- PostgreSQL 14+
+- pgvector PostgreSQL extension
 
-Enable pgvector inside PostgreSQL when required:
+Enable pgvector when required:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
 ```
 
-AI services require their own local `.env` configuration.
+The AI services also require local environment configuration.
 
-You will normally need:
+Depending on your setup, you may need:
 
 - Groq API key
 - PostgreSQL credentials
-- Optional HuggingFace credentials depending on your setup
+- HuggingFace credentials
 
 ---
 
-# ðŸš€ Installation
+# Installation
 
 ## Step 1: Clone the Repository
 
 ```bash
-git clone https://github.com/AMIT-Gen-Camp-2026/AMIT-LMS-Mastery.git AMIT-LMS-Mastery
+git clone https://github.com/AMIT-Gen-Camp-2026/AMIT-LMS-Mastery.git
 cd AMIT-LMS-Mastery
 ```
 
-If you are working on a specific team branch, switch to it after cloning.
-
-Example:
+Switch to the team branch when required:
 
 ```bash
 git checkout Ahmed-FullStack
 ```
 
+To get the latest changes later:
+
+```bash
+git pull origin Ahmed-FullStack
+```
+
 ---
 
-# ðŸ› ï¸ Step 2: Laravel Backend Setup
+# Step 2: Laravel Backend Setup
 
-Navigate to:
+Navigate to the backend:
 
-```text
-Mastery-Back-end/
+```bash
+cd Mastery-Back-end
 ```
 
 Install PHP dependencies:
 
 ```bash
-cd Mastery-Back-end
 composer install
 ```
 
-### Create `.env`
+## Create the environment file
 
-#### Windows PowerShell
+### Windows PowerShell
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-#### macOS / Linux
+### macOS / Linux
 
 ```bash
 cp .env.example .env
 ```
 
-Generate Laravel application key:
+Generate the application key:
 
 ```bash
 php artisan key:generate
 ```
 
-Configure PostgreSQL:
+Configure PostgreSQL inside `.env`:
 
 ```env
 DB_CONNECTION=pgsql
@@ -241,9 +292,9 @@ SANCTUM_STATEFUL_DOMAINS=localhost:3000,127.0.0.1:3000,localhost,127.0.0.1
 
 ---
 
-## AI ChatBot Integration
+## ChatBot Integration
 
-To enable the ChatBot:
+To enable the ChatBot service:
 
 ```env
 CHATBOT_ENABLED=true
@@ -252,9 +303,9 @@ CHATBOT_BASE_URL=http://127.0.0.1:8001
 
 ---
 
-## AI Question Bank Integration
+## Question Bank Integration
 
-To enable the Question Bank:
+To enable the Question Bank service:
 
 ```env
 QUESTION_BANK_ENABLED=true
@@ -262,7 +313,7 @@ QUESTION_BANK_BASE_URL=http://127.0.0.1:8002
 QUESTION_BANK_TIMEOUT=300
 ```
 
-The Laravel backend communicates with the QB service through Question Bank API endpoints such as:
+The Laravel backend communicates with the QB service through endpoints such as:
 
 ```text
 /api/question-bank/generate
@@ -272,7 +323,7 @@ The Laravel backend communicates with the QB service through Question Bank API e
 
 ---
 
-## Initialize Database
+## Initialize the Database
 
 For a fresh local development database:
 
@@ -281,7 +332,15 @@ php artisan migrate:fresh --seed
 php artisan storage:link
 ```
 
-> Warning: `migrate:fresh` deletes existing database tables. Do not use it against a database containing data you need to preserve.
+Warning:
+
+```text
+php artisan migrate:fresh --seed
+```
+
+deletes existing database tables before recreating them.
+
+Do not run it against a database containing data you need to preserve.
 
 Start Laravel:
 
@@ -297,9 +356,9 @@ http://127.0.0.1:8000
 
 ---
 
-# ðŸ’» Step 3: React Frontend Setup
+# Step 3: React Frontend Setup
 
-Navigate to:
+Navigate to the frontend:
 
 ```bash
 cd mastery-front-end
@@ -311,21 +370,21 @@ Install dependencies:
 npm install
 ```
 
-### Create `.env`
+## Create the environment file
 
-#### Windows PowerShell
+### Windows PowerShell
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-#### macOS / Linux
+### macOS / Linux
 
 ```bash
 cp .env.example .env
 ```
 
-Start Vite:
+Start the development server:
 
 ```bash
 npm run dev
@@ -339,7 +398,7 @@ http://localhost:3000
 
 ---
 
-# ðŸ¤– Step 4: AI ChatBot Setup
+# Step 4: AI ChatBot Setup
 
 The ChatBot is located at:
 
@@ -367,7 +426,7 @@ Install dependencies:
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Create the environment file:
+Create the local environment file:
 
 ```powershell
 Copy-Item .env.example .env
@@ -387,7 +446,7 @@ Alternatively, from the repository root:
 powershell -ExecutionPolicy Bypass -File .\start-chatbot.ps1
 ```
 
-ChatBot docs:
+ChatBot API docs:
 
 ```text
 http://127.0.0.1:8001/docs
@@ -397,7 +456,7 @@ http://127.0.0.1:8001/docs
 
 ## macOS / Linux
 
-Navigate to:
+Navigate to the service:
 
 ```bash
 cd AI/ChatBot
@@ -415,13 +474,15 @@ Install dependencies:
 ./.venv/bin/python -m pip install -r requirements.txt
 ```
 
-Create `.env`:
+Create the local environment file:
 
 ```bash
 cp .env.example .env
 ```
 
-Run the service:
+Configure `.env`.
+
+Run the ChatBot:
 
 ```bash
 ./.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
@@ -433,15 +494,21 @@ Alternatively, from the repository root:
 bash ./start-chatbot.sh
 ```
 
-or, after making the script executable:
+If the script has execute permission:
 
 ```bash
 ./start-chatbot.sh
 ```
 
+ChatBot API docs:
+
+```text
+http://127.0.0.1:8001/docs
+```
+
 ---
 
-# ðŸ§  Step 5: AI Question Bank Setup
+# Step 5: AI Question Bank Setup
 
 The Question Bank service is located at:
 
@@ -455,7 +522,7 @@ The FastAPI application entry point is:
 app.main:app
 ```
 
-The service runs locally on:
+The service runs on:
 
 ```text
 http://127.0.0.1:8002
@@ -465,13 +532,13 @@ http://127.0.0.1:8002
 
 ## Windows
 
-Navigate to:
+Navigate to the QB service:
 
 ```powershell
 cd AI\QB
 ```
 
-Create a virtual environment:
+Create the virtual environment:
 
 ```powershell
 python -m venv .venv
@@ -489,7 +556,7 @@ Create the local environment file:
 Copy-Item .env.example .env
 ```
 
-Configure `.env`.
+Configure the generated `.env`.
 
 Example:
 
@@ -508,11 +575,13 @@ HUGGINGFACE_EMBEDDING_MODEL=intfloat/multilingual-e5-large
 EMBEDDING_DIMENSION=1024
 
 DATABASE_URL=postgresql+psycopg://postgres:YOUR_PASSWORD@127.0.0.1:5432/mastery
+
 DB_HOST=127.0.0.1
 DB_PORT=5432
 DB_NAME=mastery
 DB_USER=postgres
 DB_PASSWORD=[REDACTED]
+
 USE_LOCAL_DB=true
 
 MAX_RETRIEVAL_K=15
@@ -542,7 +611,7 @@ http://127.0.0.1:8002/docs
 
 ## macOS / Linux
 
-Navigate to:
+Navigate to the QB service:
 
 ```bash
 cd AI/QB
@@ -560,13 +629,13 @@ Install dependencies:
 ./.venv/bin/python -m pip install -r requirements.txt
 ```
 
-Create `.env`:
+Create the local environment file:
 
 ```bash
 cp .env.example .env
 ```
 
-Configure the PostgreSQL and Groq settings.
+Configure PostgreSQL and Groq settings.
 
 Run the service:
 
@@ -580,13 +649,13 @@ Alternatively, from the repository root:
 bash ./start-qb.sh
 ```
 
-or:
+If the script has execute permission:
 
 ```bash
 ./start-qb.sh
 ```
 
-QB docs:
+QB API docs:
 
 ```text
 http://127.0.0.1:8002/docs
@@ -594,18 +663,18 @@ http://127.0.0.1:8002/docs
 
 ---
 
-# â–¶ï¸ Running All Services
+# Running All Services
 
 After completing the one-time setup for all applications, the project can be started using the root startup scripts.
 
-The development ports are:
+Development ports:
 
 | Service | Port |
 |---|---:|
-| React Frontend | `3000` |
-| Laravel Backend | `8000` |
-| AI ChatBot | `8001` |
-| AI Question Bank | `8002` |
+| React Frontend | 3000 |
+| Laravel Backend | 8000 |
+| AI ChatBot | 8001 |
+| AI Question Bank | 8002 |
 
 ---
 
@@ -617,19 +686,22 @@ From the repository root:
 powershell -ExecutionPolicy Bypass -File .\start-all.ps1
 ```
 
-The Windows launcher starts:
+The launcher starts:
 
 ```text
-Frontend         -> 3000
-Laravel API      -> 8000
-AI ChatBot       -> 8001
-AI Question Bank -> 8002
+Frontend         -> Port 3000
+Laravel API      -> Port 8000
+AI ChatBot       -> Port 8001
+AI Question Bank -> Port 8002
 ```
 
-Individual AI services can also be started with:
+Individual AI services:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\start-chatbot.ps1
+```
+
+```powershell
 powershell -ExecutionPolicy Bypass -File .\start-qb.ps1
 ```
 
@@ -643,57 +715,62 @@ Give the shell scripts execute permission once:
 chmod +x start-all.sh start-chatbot.sh start-qb.sh
 ```
 
-Then run all services:
+Run all services:
 
 ```bash
 ./start-all.sh
 ```
 
-Or start individual AI services:
+Run individual AI services:
 
 ```bash
 ./start-chatbot.sh
+```
+
+```bash
 ./start-qb.sh
 ```
 
 ---
 
-# ðŸ”„ Updating an Existing Clone
+# Updating an Existing Clone
 
-## Important AI Folder Rename
+## Important AI Folder Change
 
-The AI ChatBot source directory was renamed to:
+The ChatBot source directory is now:
 
 ```text
 AI/ChatBot
 ```
 
-The Question Bank service is located at:
+The Question Bank service is:
 
 ```text
 AI/QB
 ```
 
-Git will move tracked source files when pulling the updated branch.
+Git will update tracked source files when you pull the branch.
 
-However, files ignored by Git are local to each developer and are **not automatically moved**, including:
+However, Git does not move ignored local files automatically.
+
+Examples:
 
 ```text
 .env
 .venv/
 ```
 
-Therefore, developers who already had the old ChatBot directory should recreate or move their local environment configuration into:
+If you already had an older ChatBot setup, recreate or move your local environment configuration to:
 
 ```text
 AI/ChatBot/.env
 ```
 
-and recreate the Python environment if needed.
+Recreate the virtual environment if necessary.
 
 ---
 
-## Recreate ChatBot Environment â€” Windows
+## Recreate ChatBot Environment on Windows
 
 ```powershell
 cd AI\ChatBot
@@ -707,7 +784,7 @@ Copy-Item .env.example .env
 
 ---
 
-## Recreate ChatBot Environment â€” macOS / Linux
+## Recreate ChatBot Environment on macOS / Linux
 
 ```bash
 cd AI/ChatBot
@@ -721,18 +798,18 @@ cp .env.example .env
 
 ---
 
-## Set Up QB After Pulling
+# Set Up QB After Pulling
 
-The QB service has its own independent local environment:
+The QB service uses its own independent local environment:
 
 ```text
 AI/QB/.env
 AI/QB/.venv/
 ```
 
-These files are intentionally not committed.
+These local files are intentionally not committed.
 
-### Windows
+## Windows
 
 ```powershell
 cd AI\QB
@@ -744,7 +821,7 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-### macOS / Linux
+## macOS / Linux
 
 ```bash
 cd AI/QB
@@ -758,9 +835,9 @@ cp .env.example .env
 
 ---
 
-# ðŸ”‘ Default Seeded Accounts
+# Default Seeded Accounts
 
-All default seeded accounts use:
+Default password:
 
 ```text
 12345678
@@ -768,28 +845,28 @@ All default seeded accounts use:
 
 | Role | Email | Password |
 |---|---|---|
-| System Administrator | `system.admin@amit.learning` | `12345678` |
-| Academic Administrator | `academic.admin@amit.learning` | `12345678` |
-| Content Reviewer | `reviewer@amit.learning` | `12345678` |
-| Instructor | `instructor@amit.learning` | `12345678` |
-| Student | `student@amit.learning` | `12345678` |
+| System Administrator | system.admin@amit.learning | 12345678 |
+| Academic Administrator | academic.admin@amit.learning | 12345678 |
+| Content Reviewer | reviewer@amit.learning | 12345678 |
+| Instructor | instructor@amit.learning | 12345678 |
+| Student | student@amit.learning | 12345678 |
 
 ---
 
-# ðŸŒ Development URLs
+# Development URLs
 
 | Service | URL |
 |---|---|
-| Frontend | `http://localhost:3000` |
-| Laravel API | `http://127.0.0.1:8000` |
-| AI ChatBot | `http://127.0.0.1:8001` |
-| ChatBot API Docs | `http://127.0.0.1:8001/docs` |
-| AI Question Bank | `http://127.0.0.1:8002` |
-| Question Bank API Docs | `http://127.0.0.1:8002/docs` |
+| Frontend | http://localhost:3000 |
+| Laravel API | http://127.0.0.1:8000 |
+| AI ChatBot | http://127.0.0.1:8001 |
+| ChatBot API Docs | http://127.0.0.1:8001/docs |
+| AI Question Bank | http://127.0.0.1:8002 |
+| Question Bank API Docs | http://127.0.0.1:8002/docs |
 
 ---
 
-# ðŸ§ª Tests
+# Tests
 
 ## Backend Tests
 
@@ -798,7 +875,7 @@ cd Mastery-Back-end
 php artisan test
 ```
 
-The test environment must use the dedicated testing database configuration rather than the normal development database.
+The test environment should use the dedicated testing database configuration rather than the normal development database.
 
 ---
 
@@ -817,7 +894,7 @@ npm run build
 
 ---
 
-# ðŸ”’ Environment & Security
+# Environment and Security
 
 Never commit:
 
@@ -829,33 +906,35 @@ database passwords
 local credentials
 ```
 
-Each developer should create their own local `.env` files from the committed `.env.example` templates.
+Each developer should create local `.env` files from the committed `.env.example` templates.
 
 ---
 
-# ðŸ“Œ Local Development Summary
+# Local Development Summary
 
 After setup:
 
 ```text
-Frontend
+Frontend:
 http://localhost:3000
 
-Laravel
+Laravel:
 http://127.0.0.1:8000
 
-ChatBot
+ChatBot:
 http://127.0.0.1:8001
 
-Question Bank
+Question Bank:
 http://127.0.0.1:8002
 ```
 
-The Laravel backend communicates with the two AI services locally through:
+The frontend communicates with Laravel.
+
+Laravel communicates with the AI services:
 
 ```text
 ChatBot -> Port 8001
 QB      -> Port 8002
 ```
 
-This keeps the React frontend connected to Laravel while Laravel remains responsible for communication with the AI services.
+This keeps AI service communication behind the Laravel backend instead of calling AI services directly from the React frontend.
