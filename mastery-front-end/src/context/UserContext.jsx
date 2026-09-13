@@ -68,6 +68,7 @@ export const profileFromUser = (user, activeRole) => {
     cohort: group,
     group,
     groupId: scope.group_id || user.group_id || '',
+    academic_scopes: scopes,
     phone,
     countryCode: user.country_code || user.countryCode || '',
     location: user.location || '',

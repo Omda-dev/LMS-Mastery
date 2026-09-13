@@ -1,6 +1,8 @@
 import { BookOpen, FolderOpen, Layers3, Upload } from 'lucide-react'
 import { useState } from 'react'
 import { portalPaths } from '../api/portal'
+import { Can } from '../components/auth'
+import { UploadCsvForm } from '../components/forms/UploadCsvForm'
 import { UploadMaterialForm } from '../components/forms/UploadMaterialForm'
 import { MaterialLibrary } from '../components/materials'
 import { PageIntro, StatCard, StatGridSkeleton } from '../components/ui'
@@ -16,7 +18,6 @@ const copyForRole = {
     description: 'Upload safely and edit material details. Academic Administrators and Content Reviewers approve or delete files.',
   },
   academic_administrator: {
-    eyebrow: 'Academic administrator',
     title: 'Learning materials',
     description: 'Approve or delete learning materials. Only Academic Administrators and Content Reviewers can do this.',
   },
@@ -34,6 +35,7 @@ export default function MaterialManagement() {
   const structureRemote = useCollection(activeRole === 'instructor' ? portalPaths.instructorScope : portalPaths.academicStructure)
   const structures = structureRemote.items
   const [uploadOpen, setUploadOpen] = useState(false)
+  const [csvOpen, setCsvOpen] = useState(false)
   const content = copyForRole[activeRole] || copyForRole.instructor
   const indexed = remote.items.filter((item) => String(item.status).toLowerCase() === 'indexed').length
   const awaitingApproval = remote.items.filter((item) => ['processing', 'pending', 'in_review', ''].includes(String(item.status || '').toLowerCase())).length
@@ -54,8 +56,17 @@ export default function MaterialManagement() {
         eyebrow={content.eyebrow}
         title={content.title}
         description={content.description}
-        action={(activeRole === 'academic_administrator' || activeRole === 'instructor' || can(CAPABILITY.MATERIAL_UPLOAD)) && (
-          <button type="button" onClick={() => setUploadOpen(true)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"><Upload size={14} /> Upload material</button>
+        action={(
+          <div className="flex flex-wrap gap-2">
+            {(activeRole === 'academic_administrator' || activeRole === 'instructor' || can(CAPABILITY.MATERIAL_UPLOAD)) && (
+              <button type="button" onClick={() => setUploadOpen(true)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"><Upload size={14} /> Upload material</button>
+            )}
+            {activeRole === 'academic_administrator' && (
+              <Can permission={CAPABILITY.USER_IMPORT}>
+                <button type="button" onClick={() => setCsvOpen(true)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700">Upload CSV</button>
+              </Can>
+            )}
+          </div>
         )}
       />
       {remote.loading ? <StatGridSkeleton className="mb-6" /> : <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -66,6 +77,7 @@ export default function MaterialManagement() {
       </div>}
       <MaterialLibrary items={remote.items} loading={remote.loading} diplomas={structures} sessions={sessionOptions(structures)} onUpdated={updateMaterial} onRemoved={removeMaterial} />
       <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={addMaterial} diplomas={structures} sessions={sessionOptions(structures)} />
+      <UploadCsvForm open={csvOpen} onClose={() => setCsvOpen(false)} />
     </div>
   )
 }

@@ -125,6 +125,80 @@ class AcademicScopeApiTest extends TestCase
         $this->assertSame(2, AcademicScopeAssignment::query()->where('user_id', $instructor->id)->count());
     }
 
+    public function test_academic_scope_rejects_a_group_that_is_not_active(): void
+    {
+        $admin = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $student = $this->userWithRole(RoleEnum::STUDENT);
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $diploma = AcademicNode::query()->create([
+            'level' => 'diploma',
+            'title' => 'Full Stack',
+            'status' => 'active',
+        ]);
+        $group = Group::query()->create([
+            'name' => 'Cohort A',
+            'academic_node_id' => $diploma->id,
+            'status' => 'planned',
+        ]);
+        Sanctum::actingAs($admin, ['*']);
+
+        $this->putJson("/api/admin/users/{$student->id}/academic-scope", [
+            'diploma_node_id' => $diploma->id,
+            'group_id' => $group->id,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('message', 'Group must be active.');
+
+        $this->putJson("/api/admin/users/{$instructor->id}/academic-scope", [
+            'diploma_node_id' => $diploma->id,
+            'group_ids' => [$group->id],
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('message', 'Group must be active.');
+
+        $this->assertSame(0, AcademicScopeAssignment::query()->count());
+    }
+
+    public function test_instructor_can_list_students_in_an_assigned_group(): void
+    {
+        $admin = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $student = $this->userWithRole(RoleEnum::STUDENT);
+        $student->update(['name' => 'Mona Student']);
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $outsider = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $diploma = AcademicNode::query()->create([
+            'level' => 'diploma',
+            'title' => 'Full Stack',
+            'status' => 'active',
+        ]);
+        $group = Group::query()->create([
+            'name' => 'Cohort A',
+            'academic_node_id' => $diploma->id,
+            'status' => 'active',
+        ]);
+        Sanctum::actingAs($admin, ['*']);
+        $this->putJson("/api/admin/users/{$student->id}/academic-scope", [
+            'diploma_node_id' => $diploma->id,
+            'group_id' => $group->id,
+        ])->assertOk();
+        $this->putJson("/api/admin/users/{$instructor->id}/academic-scope", [
+            'diploma_node_id' => $diploma->id,
+            'group_id' => $group->id,
+        ])->assertOk();
+
+        Sanctum::actingAs($instructor, ['*']);
+        $this->getJson("/api/instructor/groups/{$group->id}/students")
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.count', 1)
+            ->assertJsonPath('data.group.name', 'Cohort A')
+            ->assertJsonPath('data.items.0.name', 'Mona Student');
+
+        Sanctum::actingAs($outsider, ['*']);
+        $this->getJson("/api/instructor/groups/{$group->id}/students")
+            ->assertForbidden();
+    }
+
     private function userWithRole(RoleEnum $role): User
     {
         $user = User::factory()->create();

@@ -2,6 +2,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { createAcademicGroup, notifyAcademicStructureChanged } from '../../api/portal'
 import { unwrapData } from '../../api/unwrap'
+import { firstInvalidTitle, TITLE_RULE_MESSAGE } from '../../utils/academicOptions'
 import { Modal } from '../ui'
 
 const trimmedNames = (values) => values.map((item) => item.trim()).filter(Boolean)
@@ -49,6 +50,11 @@ export const GroupForm = ({ open, onClose, onCreated, diplomas = [] }) => {
     }
     if (groupNames.some((name) => name.length > 25)) {
       setError('Group names cannot exceed 25 characters.')
+      return
+    }
+    const invalidTitle = firstInvalidTitle(groupNames)
+    if (invalidTitle) {
+      setError(`“${invalidTitle}” — ${TITLE_RULE_MESSAGE}`)
       return
     }
     if (repeated) {

@@ -21,7 +21,7 @@ class AuthApiTest extends TestCase
     {
         $response = $this->postJson('/api/auth/register', [
             'name' => 'John Doe',
-            'email' => 'john@example.com',
+            'email' => 'john@gmail.com',
             'country_code' => '+20',
             'phone_number' => '1012345678',
             'password' => 'Password123@',
@@ -30,11 +30,11 @@ class AuthApiTest extends TestCase
 
         $response->assertOk();
         $response->assertJsonPath('user.name', 'John Doe');
-        $response->assertJsonPath('user.email', 'john@example.com');
+        $response->assertJsonPath('user.email', 'john@gmail.com');
         $response->assertJsonPath('role', RoleEnum::STUDENT->value);
         $response->assertJsonPath('roles.0', RoleEnum::STUDENT->value);
-        $this->assertDatabaseHas('users', ['email' => 'john@example.com']);
-        $user = User::query()->where('email', 'john@example.com')->firstOrFail();
+        $this->assertDatabaseHas('users', ['email' => 'john@gmail.com']);
+        $user = User::query()->where('email', 'john@gmail.com')->firstOrFail();
         $this->assertTrue(Hash::check('Password123@', $user->password));
         $this->assertDatabaseHas('students', [
             'user_id' => $user->id,
@@ -42,11 +42,23 @@ class AuthApiTest extends TestCase
         ]);
     }
 
+    public function test_registration_rejects_emails_outside_allowed_domain(): void
+    {
+        $this->postJson('/api/auth/register', [
+            'name' => 'John Doe',
+            'email' => 'john@example.com',
+            'country_code' => '+20',
+            'phone_number' => '1012345678',
+            'password' => 'Password123@',
+            'password_confirmation' => 'Password123@',
+        ])->assertStatus(422)->assertJsonValidationErrors(['email']);
+    }
+
     public function test_registration_cannot_assign_admin_role(): void
     {
         $response = $this->postJson('/api/auth/register', [
             'name' => 'Admin Try',
-            'email' => 'admin.try@example.com',
+            'email' => 'admin.try@gmail.com',
             'country_code' => '+20',
             'phone_number' => '1098765432',
             'password' => 'Password123@',
@@ -55,7 +67,7 @@ class AuthApiTest extends TestCase
         ]);
 
         $response->assertOk();
-        $user = User::query()->where('email', 'admin.try@example.com')->firstOrFail();
+        $user = User::query()->where('email', 'admin.try@gmail.com')->firstOrFail();
         $this->assertTrue($user->hasRole(RoleEnum::STUDENT->value));
         $this->assertFalse($user->hasRole(RoleEnum::ADMINISTRATOR->value));
     }
@@ -100,7 +112,7 @@ class AuthApiTest extends TestCase
     {
         $response = $this->postJson('/api/auth/register', [
             'name' => 'John Doe',
-            'email' => 'john.phone@example.com',
+            'email' => 'john.phone@gmail.com',
             'country_code' => '+20',
             'phone_number' => '1012345678',
             'password' => 'Password123@',
@@ -111,7 +123,7 @@ class AuthApiTest extends TestCase
         $response->assertJsonPath('user.country_code', '+20');
         $response->assertJsonPath('user.phone_number', '1012345678');
         $this->assertDatabaseHas('users', [
-            'email' => 'john.phone@example.com',
+            'email' => 'john.phone@gmail.com',
             'country_code' => '+20',
             'phone_number' => '1012345678',
         ]);
@@ -121,7 +133,7 @@ class AuthApiTest extends TestCase
     {
         $this->postJson('/api/auth/register', [
             'name' => 'John Doe',
-            'email' => 'john.badphone@example.com',
+            'email' => 'john.badphone@gmail.com',
             'country_code' => '20',
             'phone_number' => 'phone-number',
             'password' => 'Password123!',
@@ -133,7 +145,7 @@ class AuthApiTest extends TestCase
     {
         $this->postJson('/api/auth/register', [
             'name' => 'John Doe',
-            'email' => 'john.nophone@example.com',
+            'email' => 'john.nophone@gmail.com',
             'password' => 'Password123@',
             'password_confirmation' => 'Password123@',
         ])->assertStatus(422)->assertJsonValidationErrors(['phone_number', 'country_code']);
@@ -143,7 +155,7 @@ class AuthApiTest extends TestCase
     {
         $base = [
             'name' => 'John Doe',
-            'email' => 'john.weak@example.com',
+            'email' => 'john.weak@gmail.com',
             'country_code' => '+20',
             'phone_number' => '1012345678',
         ];
@@ -156,14 +168,14 @@ class AuthApiTest extends TestCase
 
         $this->postJson('/api/auth/register', [
             ...$base,
-            'email' => 'john.long@example.com',
+            'email' => 'john.long@gmail.com',
             'password' => 'Password1234567@',
             'password_confirmation' => 'Password1234567@',
         ])->assertStatus(422)->assertJsonValidationErrors(['password']);
 
         $this->postJson('/api/auth/register', [
             ...$base,
-            'email' => 'john.nospecial@example.com',
+            'email' => 'john.nospecial@gmail.com',
             'password' => 'Password1234',
             'password_confirmation' => 'Password1234',
         ])->assertStatus(422)->assertJsonValidationErrors(['password']);

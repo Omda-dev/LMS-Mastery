@@ -34,7 +34,7 @@
               "mode": "formdata",
               "formdata": [
                 { "key": "name", "value": "John Doe", "type": "text" },
-                { "key": "email", "value": "john@example.com", "type": "text" },
+                { "key": "email", "value": "john@gmail.com", "type": "text" },
                 { "key": "password", "value": "Password123!", "type": "text" },
                 { "key": "password_confirmation", "value": "Password123!", "type": "text" },
                 { "key": "role", "value": "students", "type": "text", "disabled": true }

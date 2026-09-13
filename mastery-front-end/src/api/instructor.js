@@ -99,6 +99,16 @@ export const groupSessionsPath = (groupId) =>
 export const getInstructorGroups = async () =>
   unwrapItems(await apiRequest('/api/instructor/groups'))
 
+export const getGroupStudents = async (groupId) => {
+  const data = unwrapData(await apiRequest(`/api/instructor/groups/${groupId}/students`))
+  const items = Array.isArray(data?.items) ? data.items : unwrapItems(data)
+  return {
+    group: data?.group || null,
+    count: Number(data?.count ?? items.length),
+    items,
+  }
+}
+
 // The endpoint answers { group_id, sessions: [...] }; callers already know the
 // group, so only the list is handed back.
 export const getGroupSessions = async (groupId) => {

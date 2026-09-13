@@ -4,6 +4,7 @@ namespace App\Http\Requests\Api\Academic;
 
 use App\Models\Group;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
 class UpdateAcademicGroupRequest extends FormRequest
@@ -24,7 +25,8 @@ class UpdateAcademicGroupRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'name' => ['required', 'string', 'max:25'],
+            'name' => ['required_without:status', 'nullable', 'string', 'max:25', 'regex:/^(?=.*[A-Za-z])[A-Za-z0-9 _-]+$/'],
+            'status' => ['required_without:name', 'nullable', Rule::in(['active', 'planned', 'inactive', 'completed', 'cancelled'])],
         ];
     }
 
@@ -47,5 +49,12 @@ class UpdateAcademicGroupRequest extends FormRequest
                 $validator->errors()->add('name', "A group named “{$name}” already exists for this diploma.");
             }
         });
+    }
+
+    public function messages(): array
+    {
+        return [
+            'name.regex' => 'Use English letters and numbers only (spaces, - and _ allowed), and include at least one letter.',
+        ];
     }
 }

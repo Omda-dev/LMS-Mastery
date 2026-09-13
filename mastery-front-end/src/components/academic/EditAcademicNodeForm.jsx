@@ -68,7 +68,7 @@ export function EditAcademicNodeForm({
     }
     // Only course and session titles reach the AI service, so the charset rule
     // applies to those; groups and diplomas keep their existing freedom.
-    const invalidTitle = ['session', 'course'].includes(fieldLabel) ? firstInvalidTitle(names) : null
+    const invalidTitle = ['session', 'course', 'group'].includes(fieldLabel) ? firstInvalidTitle(names) : null
     if (invalidTitle) {
       setError(`“${invalidTitle}” — ${TITLE_RULE_MESSAGE}`)
       return

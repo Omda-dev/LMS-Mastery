@@ -29,9 +29,8 @@ export const groupOptions = (structures = [], extra = []) => {
   })
 }
 
-// Course and session titles are slugified and sent to the AI service, so they
-// have to stay latin: letters, digits, spaces, "-" and "_" only, with at least
-// one letter so a title like "123" is rejected.
+// Course, session, and group titles stay English/latin: letters, digits,
+// spaces, "-" and "_" only, with at least one letter so "123" is rejected.
 // Keep in sync with AcademicStructureController::TITLE_PATTERN.
 const TITLE_PATTERN = /^(?=.*[A-Za-z])[A-Za-z0-9 _-]+$/
 

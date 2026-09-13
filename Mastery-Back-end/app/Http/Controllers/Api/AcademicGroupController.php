@@ -7,9 +7,13 @@ use App\Http\Requests\Api\Academic\StoreAcademicGroupRequest;
 use App\Http\Requests\Api\Academic\UpdateAcademicGroupRequest;
 use App\Http\Resources\GroupResource;
 use App\Models\AcademicNode;
+use App\Models\AcademicScopeAssignment;
 use App\Models\Group;
+use App\Models\LearningMaterial;
+use App\Models\StudentProgress;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 
 class AcademicGroupController extends Controller
@@ -87,11 +91,44 @@ class AcademicGroupController extends Controller
 
     public function update(UpdateAcademicGroupRequest $request, Group $group): JsonResponse
     {
-        $group->update(['name' => $request->validated('name')]);
+        $validated = $request->validated();
+        $payload = [];
+        if (array_key_exists('name', $validated) && is_string($validated['name']) && trim($validated['name']) !== '') {
+            $payload['name'] = trim($validated['name']);
+        }
+        if (array_key_exists('status', $validated) && is_string($validated['status'])) {
+            $payload['status'] = $validated['status'] === 'inactive' ? 'planned' : $validated['status'];
+        }
+        if ($payload) {
+            $group->update($payload);
+        }
 
         return $this->success(
             GroupResource::make($group->fresh()->load('academicNode:id,title,status,level')),
             'Group updated successfully'
         );
+    }
+
+    public function destroy(Request $request, Group $group): JsonResponse
+    {
+        Gate::authorize('delete', $group);
+
+        $id = $group->id;
+        $name = $group->name;
+
+        DB::transaction(function () use ($group) {
+            $group->assessments()->detach();
+            $group->enrollments()->delete();
+            $group->groupSessions()->delete();
+            $group->studentSessionProgresses()->delete();
+            AcademicScopeAssignment::query()->where('group_id', $group->id)->delete();
+            LearningMaterial::query()->where('group_id', $group->id)->update(['group_id' => null]);
+            StudentProgress::query()->where(function ($query) use ($group) {
+                $query->where('group_id', $group->id)->orWhere('group_id', $group->name);
+            })->delete();
+            $group->delete();
+        });
+
+        return $this->success(['id' => $id, 'name' => $name, 'deleted' => true], 'Group deleted successfully');
     }
 }

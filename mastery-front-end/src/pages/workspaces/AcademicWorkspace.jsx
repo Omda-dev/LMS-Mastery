@@ -40,6 +40,7 @@ const mergeScopeOptions = (apiOptions, structure = []) => {
     groups.set(String(id), {
       id: String(id),
       name: item.name || item.title || 'Group',
+      status: item.status || 'active',
       diploma_node_id: String(item.diploma_node_id || item.diploma_id || diplomaId || ''),
     })
   }
@@ -55,35 +56,28 @@ const mergeScopeOptions = (apiOptions, structure = []) => {
 export const AcademicOverview = ({ onNavigate }) => {
   const usersRemote = useCollection(portalPaths.academicUsers)
   const structureRemote = useCollection(portalPaths.academicStructure)
-  const { items: users, addMany: addUsers } = useDraftList('mastery.draft.users', usersRemote.items)
+  const { items: users } = useDraftList('mastery.draft.users', usersRemote.items)
   const structure = structureRemote.items
   const addStructure = (item) => structureRemote.setItems((current) => [item, ...current])
-  const [uploadOpen, setUploadOpen] = useState(false)
-  const [csvOpen, setCsvOpen] = useState(false)
   const [structureOpen, setStructureOpen] = useState(false)
+  const diplomaCount = structure.filter((item) => item.type === 'diploma' || item.kind === 'diploma' || item.course_nodes || item.session_list).length || structure.length
+  const courseCount = structure.reduce((sum, diploma) => sum + (diploma.course_nodes?.length || 0), 0)
 
   return (
     <div className="animate-in">
       <PageIntro
-        eyebrow="Academic administrator"
         title="Academic admin overview"
         description="Manage structure, users, and platform readiness. Production CRM remains disconnected until later integration."
-        action={(
-          <div className="flex flex-wrap gap-2">
-            <Can permission={CAPABILITY.MATERIAL_UPLOAD}><button type="button" onClick={() => setUploadOpen(true)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"><Upload size={14} /> Upload material</button></Can>
-            <Can permission={CAPABILITY.USER_IMPORT}><button type="button" onClick={() => setCsvOpen(true)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700">Upload CSV</button></Can>
-          </div>
-        )}
       />
       <div className="mb-6 rounded-xl border border-amber-100 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">Mastery uses its own database and pilot CSV/signup data. CRM is intentionally isolated.</div>
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard icon={Users} label="Pilot users" value={usersRemote.loading && !users.length ? '…' : String(users.length)} hint="Standalone DB" />
-        <StatCard icon={Building2} label="Diplomas" value={structureRemote.loading && !structure.length ? '…' : String(structure.filter((item) => item.type === 'diploma' || item.kind === 'diploma' || item.session_list).length || structure.length)} hint="Owned structure" tone="violet" />
-        <StatCard icon={Network} label="Courses" value={structureRemote.loading && !structure.length ? '…' : String(structure.filter((item) => item.type === 'course' || item.kind === 'course').length)} hint="Pilot academic data" tone="blue" />
-        <StatCard icon={Users} label="Academic users" value={usersRemote.loading && !users.length ? '…' : String(users.length)} hint="Scope assignment ready" tone="amber" />
-      </div>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Panel>
+      {usersRemote.loading || structureRemote.loading ? <StatGridSkeleton className="mb-6" /> : (
+        <div className="mb-6 grid gap-4 sm:grid-cols-3">
+          <StatCard icon={Users} label="Academic users" value={String(users.length)} hint="Scope assignment ready" tone="amber" />
+          <StatCard icon={Building2} label="Diplomas" value={String(diplomaCount)} hint="Owned structure" tone="violet" />
+          <StatCard icon={Network} label="Courses" value={String(courseCount)} hint="Across all diplomas" tone="blue" />
+        </div>
+      )}
+      <Panel>
           <SectionHeader
             title="Academic structure"
             subtitle="Diploma → sessions."
@@ -105,14 +99,7 @@ export const AcademicOverview = ({ onNavigate }) => {
               ))}
             </div>
           )}
-        </Panel>
-        <Panel>
-          <SectionHeader title="User assignment" subtitle="Place each student and instructor on a diploma and group." />
-          <div className="px-5 pb-5 sm:px-6"><button type="button" onClick={() => onNavigate('academic-users')} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700">Open assignment dashboard</button></div>
-        </Panel>
-      </div>
-      <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} diplomas={structure} sessions={sessionOptions(structure)} />
-      <UploadCsvForm open={csvOpen} onClose={() => setCsvOpen(false)} onImported={addUsers} />
+      </Panel>
       <StructureForm open={structureOpen} onClose={() => setStructureOpen(false)} onCreated={addStructure} />
     </div>
   )
@@ -144,7 +131,7 @@ export const AcademicStructure = () => {
   return (
     <div className="animate-in">
       <PageIntro
-        eyebrow={activeRole === 'system_administrator' ? 'System administrator' : 'Academic administrator'}
+        eyebrow={activeRole === 'system_administrator' ? 'System administrator' : undefined}
         title="Academic structure"
         description={isSystemObserver ? 'Read-only academic structure view for operational monitoring. Academic changes remain with the academic team.' : 'Create diplomas, sessions, and groups using stable Mastery identifiers.'}
         action={(
@@ -267,8 +254,7 @@ export const AcademicUsers = () => {
   return (
     <div className="animate-in">
       <PageIntro
-        eyebrow="Academic administrator"
-        title="User assignment"
+        title="User Assign"
         description="Search students and instructors, then place each person on a diploma and group. These values appear on their profile."
         action={<Can permission={CAPABILITY.USER_IMPORT}><button type="button" onClick={() => setCsvOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Upload CSV</button></Can>}
       />

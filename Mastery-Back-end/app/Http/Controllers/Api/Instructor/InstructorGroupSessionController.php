@@ -5,8 +5,10 @@ namespace App\Http\Controllers\Api\Instructor;
 use App\Actions\Instructor\EndGroupSession;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\GroupSessionResource;
+use App\Models\AcademicScopeAssignment;
 use App\Models\CourseSession;
 use App\Models\Group;
+use App\Models\Student;
 use App\Policies\GroupSessionPolicy;
 use App\Services\LearningPathService;
 use Illuminate\Http\JsonResponse;
@@ -37,6 +39,47 @@ class InstructorGroupSessionController extends Controller
         $groups = Group::query()->whereIn('id', $groupIds)->get();
 
         return $this->success(\App\Http\Resources\GroupResource::collection($groups), 'Instructor groups retrieved successfully');
+    }
+
+    public function students(Request $request, Group $group): JsonResponse
+    {
+        if (! $this->policy->endSession($request->user(), $group, new CourseSession())) {
+            return $this->error('Forbidden. You do not manage this group.', 403);
+        }
+
+        $enrolled = $group->students()
+            ->wherePivot('status', 'active')
+            ->with('user:id,name,email')
+            ->get();
+
+        $assignmentUserIds = AcademicScopeAssignment::query()
+            ->where('group_id', $group->id)
+            ->pluck('user_id');
+
+        $scoped = Student::query()
+            ->whereIn('user_id', $assignmentUserIds)
+            ->with('user:id,name,email')
+            ->get();
+
+        $students = $enrolled
+            ->concat($scoped)
+            ->unique('id')
+            ->sortBy(fn (Student $student) => strtolower($student->full_name ?: $student->user?->name ?: ''))
+            ->values()
+            ->map(fn (Student $student) => [
+                'id' => $student->id,
+                'name' => $student->full_name ?: $student->user?->name,
+                'email' => $student->user?->email,
+            ]);
+
+        return $this->success([
+            'group' => [
+                'id' => $group->id,
+                'name' => $group->name,
+            ],
+            'count' => $students->count(),
+            'items' => $students,
+        ], 'Group students retrieved successfully');
     }
 
     public function index(Request $request, Group $group): JsonResponse

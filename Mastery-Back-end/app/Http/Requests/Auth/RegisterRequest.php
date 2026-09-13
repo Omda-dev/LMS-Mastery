@@ -41,6 +41,7 @@ class RegisterRequest extends FormRequest
                 'required',
                 'email',
                 'unique:users,email',
+                'regex:/^[A-Za-z0-9._%+-]{1,30}@(icloud\.com|yahoo\.com|gmail\.com)$/',
             ],
             'password' => [
                 'required',
@@ -48,6 +49,7 @@ class RegisterRequest extends FormRequest
                 'min:8',
                 'max:15',
                 'confirmed',
+                'regex:/^[\x20-\x7E]+$/',
                 'regex:/[a-z]/',
                 'regex:/[A-Z]/',
                 'regex:/[0-9]/',
@@ -71,6 +73,7 @@ class RegisterRequest extends FormRequest
             'name.regex' => 'The name must start with a capital letter and contain English letters and spaces only.',
             'email.required' => 'Email is required.',
             'email.email' => 'Enter a valid email address.',
+            'email.regex' => 'Use an English email ending with @icloud.com, @yahoo.com, or @gmail.com.',
             'email.unique' => 'This email is already registered.',
             'password.required' => 'Password is required.',
             'password.min' => 'The password must be between 8 and 15 characters.',

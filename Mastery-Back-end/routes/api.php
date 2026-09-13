@@ -192,6 +192,7 @@ Route::middleware('auth:sanctum')
         Route::post('submissions/{submission}/grade', [AssignmentManagementController::class, 'grade']);
 
         Route::get('groups', [InstructorGroupSessionController::class, 'groups']);
+        Route::get('groups/{group}/students', [InstructorGroupSessionController::class, 'students']);
         Route::get('groups/{group}/sessions', [InstructorGroupSessionController::class, 'index']);
         Route::post('groups/{group}/sessions/{session}/end', [InstructorGroupSessionController::class, 'endSession']);
 
@@ -218,6 +219,7 @@ Route::middleware(['auth:sanctum', 'role:'.$academicStaffRoles])->group(function
     Route::get('academic/groups', [AcademicGroupController::class, 'index']);
     Route::post('academic/groups', [AcademicGroupController::class, 'store']);
     Route::patch('academic/groups/{group}', [AcademicGroupController::class, 'update']);
+    Route::delete('academic/groups/{group}', [AcademicGroupController::class, 'destroy']);
     Route::get('academic/modules', [AcademicModuleController::class, 'index']);
     Route::post('academic/playlists/sync', [PlaylistController::class, 'sync']);
 

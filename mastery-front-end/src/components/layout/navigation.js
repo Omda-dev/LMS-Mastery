@@ -9,6 +9,7 @@ import {
   FileQuestion,
   FileSearch,
   FolderOpen,
+  GraduationCap,
   HeartPulse,
   Home,
   LayoutDashboard,
@@ -38,7 +39,7 @@ export const STUDENT_NAVIGATION = [
 
 export const ROLE_MENU_ICONS = {
   'instructor-home': LayoutDashboard,
-  'instructor-scope': BookOpen,
+  'instructor-scope': GraduationCap,
   'instructor-materials': FolderOpen,
   'instructor-grading': ClipboardCheck,
   'instructor-proposals': FileSearch,

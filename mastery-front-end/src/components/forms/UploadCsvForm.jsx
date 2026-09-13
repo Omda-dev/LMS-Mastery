@@ -44,7 +44,7 @@ export const UploadCsvForm = ({ open, onClose, onImported }) => {
         setSubmitting(false)
         return
       }
-      onImported(result.items)
+      onImported?.(result.items)
       if (result.skipped_count) {
         setSummary(`${result.imported_count} imported. ${result.skipped_count} skipped. ${skippedNotes}`)
         setSubmitting(false)

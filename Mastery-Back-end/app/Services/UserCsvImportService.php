@@ -194,6 +194,10 @@ class UserCsvImportService
             return;
         }
 
+        if (strtolower((string) $group->status) !== 'active') {
+            return;
+        }
+
         AcademicScopeAssignment::query()->where('user_id', $user->id)->delete();
         AcademicScopeAssignment::query()->create([
             'user_id' => $user->id,

@@ -35,23 +35,44 @@ export function Sidebar({ active, onNavigate, collapsed, onToggle, mobileOpen, o
               <button onClick={onMobileClose} className="mr-4 grid h-9 w-9 place-items-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white lg:hidden"><X size={20} /></button>
             </div>
             {showScope && !collapsed && (
-              <div className="animate-in mx-4 mb-4 rounded-xl border border-mint-400/35 bg-gradient-to-br from-mint-500/20 to-teal-700/10 px-3.5 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] [animation-delay:200ms]">
-                <div className="flex items-center gap-2">
-                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-mint-400/20 text-mint-300"><GraduationCap size={15} /></span>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-mint-300">Active scope</p>
+              activeRole === 'instructor' ? (
+                <button type="button" onClick={() => navigate('instructor-scope')} className="animate-in mx-4 mb-4 w-[calc(100%-2rem)] rounded-xl border border-mint-400/35 bg-gradient-to-br from-mint-500/20 to-teal-700/10 px-3.5 py-3 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition hover:border-mint-300/70 [animation-delay:200ms]">
+                  <div className="flex items-center gap-2">
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-mint-400/20 text-mint-300"><GraduationCap size={15} /></span>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-mint-300">Active scope</p>
+                  </div>
+                  <p className="mt-2.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Diploma</p>
+                  <p className="mt-0.5 text-sm font-bold leading-snug text-white">{diplomaLabel}</p>
+                  <p className="mt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Group</p>
+                  <p className="mt-0.5 text-[12px] font-semibold text-slate-100">{groupLabel}</p>
+                </button>
+              ) : (
+                <div className="animate-in mx-4 mb-4 rounded-xl border border-mint-400/35 bg-gradient-to-br from-mint-500/20 to-teal-700/10 px-3.5 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] [animation-delay:200ms]">
+                  <div className="flex items-center gap-2">
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-mint-400/20 text-mint-300"><GraduationCap size={15} /></span>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-mint-300">Active scope</p>
+                  </div>
+                  <p className="mt-2.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Diploma</p>
+                  <p className="mt-0.5 text-sm font-bold leading-snug text-white">{diplomaLabel}</p>
+                  <p className="mt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Group</p>
+                  <p className="mt-0.5 text-[12px] font-semibold text-slate-100">{groupLabel}</p>
                 </div>
-                <p className="mt-2.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Diploma</p>
-                <p className="mt-0.5 text-sm font-bold leading-snug text-white">{diplomaLabel}</p>
-                <p className="mt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Group</p>
-                <p className="mt-0.5 text-[12px] font-semibold text-slate-100">{groupLabel}</p>
-              </div>
+              )
             )}
             {showScope && collapsed && (
-              <div className="flex justify-center pb-3" title={scopeTitle}>
-                <span className="grid h-9 w-9 place-items-center rounded-lg border border-mint-400/40 bg-mint-500/20 text-mint-300">
-                  <GraduationCap size={16} />
-                </span>
-              </div>
+              activeRole === 'instructor' ? (
+                <button type="button" onClick={() => navigate('instructor-scope')} className="flex w-full justify-center pb-3" title={`Your Scope · ${scopeTitle}`}>
+                  <span className="grid h-9 w-9 place-items-center rounded-lg border border-mint-400/40 bg-mint-500/20 text-mint-300">
+                    <GraduationCap size={16} />
+                  </span>
+                </button>
+              ) : (
+                <div className="flex justify-center pb-3" title={scopeTitle}>
+                  <span className="grid h-9 w-9 place-items-center rounded-lg border border-mint-400/40 bg-mint-500/20 text-mint-300">
+                    <GraduationCap size={16} />
+                  </span>
+                </div>
+              )
             )}
           </div>
 

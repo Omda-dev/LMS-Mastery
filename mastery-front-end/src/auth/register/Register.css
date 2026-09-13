@@ -212,6 +212,43 @@
   color: #78716c;
 }
 
+.register-allowed-emails {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.register-allowed-label {
+  color: #78716c;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.register-allowed-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.register-allowed-domain {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border: 1px solid #f0d4d8;
+  border-radius: 999px;
+  background: #fdf6f7;
+  color: #6f0b10;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
 .password-strength {
   display: grid;
   gap: 6px;

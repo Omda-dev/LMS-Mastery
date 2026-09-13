@@ -36,14 +36,24 @@ class StoreAcademicGroupRequest extends FormRequest
 
     public function rules(): array
     {
+        $englishName = ['string', 'max:25', 'regex:/^(?=.*[A-Za-z])[A-Za-z0-9 _-]+$/'];
+
         return [
-            'name' => ['required_without:names', 'nullable', 'string', 'max:255'],
+            'name' => array_merge(['required_without:names', 'nullable'], $englishName),
             'names' => ['required_without:name', 'nullable', 'array', 'min:1'],
-            'names.*' => ['required', 'string', 'max:255'],
+            'names.*' => array_merge(['required'], $englishName),
             'diploma_id' => ['required', 'uuid', 'exists:academic_nodes,id'],
             'status' => ['sometimes', Rule::in(['planned', 'active', 'completed', 'cancelled'])],
             'start_date' => ['sometimes', 'nullable', 'date'],
             'end_date' => ['sometimes', 'nullable', 'date', 'after_or_equal:start_date'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'name.regex' => 'Use English letters and numbers only (spaces, - and _ allowed), and include at least one letter.',
+            'names.*.regex' => 'Use English letters and numbers only (spaces, - and _ allowed), and include at least one letter.',
         ];
     }
 
