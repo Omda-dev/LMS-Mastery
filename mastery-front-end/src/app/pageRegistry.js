@@ -25,6 +25,7 @@ const QuestionReview = lazyDefault(() => import('../pages/QuestionReview'))
 const Results = lazyDefault(() => import('../pages/Results'))
 const Revision = lazyDefault(() => import('../pages/Revision'))
 const SecurityAudit = lazyDefault(() => import('../pages/SecurityAudit'))
+const SessionRelease = lazyDefault(() => import('../pages/SessionRelease'))
 const TopicTaxonomy = lazyDefault(() => import('../pages/TopicTaxonomy'))
 const WorkPlacement = lazyDefault(() => import('../pages/WorkPlacement'))
 const GradeProposals = lazyDefault(() => import('../pages/GradeProposals'))
@@ -76,6 +77,7 @@ export const PAGE_REGISTRY = {
   'instructor-proposals': GradeProposals,
   'instructor-mastery': WeaknessMap,
   'instructor-groups': SmartGroups,
+  'instructor-session-release': SessionRelease,
   'academic-materials': MaterialManagement,
   'system-materials': MaterialManagement,
   'reviewer-queue': ReviewerQueue,

@@ -33,6 +33,7 @@ export const ROLE_MENUS = {
     { id: 'instructor-proposals', label: 'Grade proposals' },
     { id: 'instructor-mastery', label: 'Weakness map' },
     { id: 'instructor-groups', label: 'Smart Group' },
+    { id: 'instructor-session-release', label: 'Session release' },
     { id: 'question-bank', label: 'Question Bank' },
     { id: 'assessment-builder', label: 'Assessment Builder' },
     { id: 'work-placement', label: 'Quiz & Assignments' },

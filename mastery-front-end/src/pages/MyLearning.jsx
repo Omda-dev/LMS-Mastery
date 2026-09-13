@@ -2,6 +2,7 @@ import { ArrowRight, Bot, ClipboardCheck, FileQuestion, Layers3, Lock, Target } 
 import { useEffect, useMemo, useState } from 'react'
 import { listStudentAssessments, listStudentMastery } from '../api/assessmentCore'
 import { fetchCollection, portalPaths } from '../api/portal'
+import { LearningPathPanel } from '../components/learning/LearningPathPanel'
 import { EmptyState, ListSkeleton, PageIntro, Panel, Pill, ProgressBar, SectionHeader, StatCard } from '../components/ui'
 import { canUseAssistant } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
@@ -95,6 +96,11 @@ export default function MyLearning({ onNavigate }) {
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.6fr)]">
         <div className="space-y-4">
+          {/* Group-isolated session release: what this student's own group has
+              reached, which is independent of every other group. onNavigate
+              lets a checkpoint open the existing assessment flow. */}
+          <LearningPathPanel onNavigate={onNavigate} />
+
           <Panel>
             <SectionHeader title="Course content" subtitle="Topics update from released assessment and checked practice evidence." action={<button onClick={() => onNavigate('mastery')} className="text-xs font-bold text-teal-700">Mastery map</button>} />
             {ready.mastery ? (!data.mastery.length ? (
