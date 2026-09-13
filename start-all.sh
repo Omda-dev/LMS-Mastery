@@ -11,6 +11,28 @@ QB_DIR="$ROOT_DIR/AI/QB"
 CHATBOT_PYTHON="$CHATBOT_DIR/.venv/bin/python"
 QB_PYTHON="$QB_DIR/.venv/bin/python"
 
+# Bring the checkout up to date before anything starts. A pull can carry new
+# migrations, new dependencies and new demo data, and without these the app
+# launches into empty or broken screens that read as bugs. Migrations and seeds
+# are safe to re-run, so this is cheap on an already-current checkout.
+echo "Preparing..."
+
+if [[ ! -d "$BACKEND_DIR/vendor" ]]; then
+  echo "  composer install"
+  (cd "$BACKEND_DIR" && composer install --no-interaction)
+fi
+
+if [[ ! -d "$FRONTEND_DIR/node_modules" ]]; then
+  echo "  npm install"
+  (cd "$FRONTEND_DIR" && npm install)
+fi
+
+echo "  php artisan migrate"
+(cd "$BACKEND_DIR" && php artisan migrate --force)
+echo "  php artisan db:seed"
+(cd "$BACKEND_DIR" && php artisan db:seed --force)
+echo ""
+
 echo "Starting AMIT LMS Mastery services..."
 
 (

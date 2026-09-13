@@ -20,6 +20,13 @@ class DatabaseSeeder extends Seeder
             $this->call(PortalDemoSeeder::class);
             $this->call(MasteryDemoSeeder::class);
             $this->call(StudentProgressSeeder::class);
+
+            // The group-isolated learning path needs a group with a released
+            // session, and a diploma with a course of its own — without both, a
+            // developer who has just pulled sees empty screens and reads them as
+            // broken. Both are safe to re-run.
+            $this->call(GroupLearningPathSeeder::class);
+            $this->call(DiplomaSessionContentSeeder::class);
         }
 
     }
