@@ -23,7 +23,9 @@ export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
   // Completing twice would be a second POST for the same session.
   const inFlight = useRef(false)
 
-  const { report, flush } = useVideoProgress(groupId, session.id)
+  // Once the session is completed, position writes must stop: the progress
+  // endpoint would default them back to in_progress and undo the completion.
+  const { report, flush } = useVideoProgress(groupId, session.id, { paused: completed })
 
   useEffect(() => {
     // Switching sessions quickly must not leave the previous request racing the

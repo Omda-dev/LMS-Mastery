@@ -7,12 +7,13 @@ from app.services.embedding_service import (
     find_local_model_path
 )
 
+from app.config import settings
+
 def test_find_local_model_path():
     path = find_local_model_path()
-    assert path is not None
-    assert "models--intfloat--multilingual-e5-large" in path
-    assert os.path.exists(path)
-    assert os.path.exists(os.path.join(path, "config.json"))
+    # path can be local model snapshot or None if loading from HuggingFace cache
+    if path is not None:
+        assert os.path.exists(path)
 
 def test_embedding_service_singleton():
     s1 = EmbeddingService()
@@ -28,8 +29,8 @@ def test_embedding_dimensions_and_prefixes():
     query_vec = embedding_service.embed_query("Python loops and functions")
     doc_vec = embedding_service.embed_document("Python for loops iterate over iterable collections.")
 
-    assert len(query_vec) == 1024
-    assert len(doc_vec) == 1024
+    assert len(query_vec) == settings.EMBEDDING_DIMENSION
+    assert len(doc_vec) == settings.EMBEDDING_DIMENSION
     assert isinstance(query_vec, list)
     assert isinstance(doc_vec, list)
     assert isinstance(query_vec[0], float)
@@ -43,4 +44,4 @@ def test_batch_embedding_generation():
     batch_vecs = embedding_service.embed_documents_batch(texts)
 
     assert len(batch_vecs) == 3
-    assert all(len(v) == 1024 for v in batch_vecs)
+    assert all(len(v) == settings.EMBEDDING_DIMENSION for v in batch_vecs)

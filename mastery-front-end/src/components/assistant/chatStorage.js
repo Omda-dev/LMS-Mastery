@@ -84,3 +84,53 @@ export function formatThreadTime(value) {
   if (elapsedMinutes < 1440) return `${Math.floor(elapsedMinutes / 60)} hr ago`
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
+
+/**
+ * Appends a message straight into stored state, without going through React.
+ *
+ * A reply can arrive after the student has left the assistant page. The page is
+ * gone by then, so setting component state does nothing and the answer is lost.
+ * Writing through to storage means it is simply there when they come back.
+ *
+ * Returns true when the thread was found and written.
+ */
+export function appendStoredMessage(userKey, threadId, message) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(storageKey(userKey)) || 'null')
+    if (!Array.isArray(parsed?.threads)) return false
+
+    let found = false
+    const threads = parsed.threads.map((thread) => {
+      if (thread?.id !== threadId) return thread
+      found = true
+      return {
+        ...thread,
+        updatedAt: new Date().toISOString(),
+        messages: [...(thread.messages || []), message],
+      }
+    })
+
+    if (!found) return false
+    localStorage.setItem(storageKey(userKey), JSON.stringify({ ...parsed, threads }))
+    return true
+  } catch {
+    // Storage being unavailable is not worth failing a reply over.
+    return false
+  }
+}
+
+// Threads with a request still in flight. Module-level so it outlives the page:
+// leaving and coming back should still show the assistant as thinking.
+const pendingThreads = new Set()
+const pendingListeners = new Set()
+
+const notifyPending = () => pendingListeners.forEach((listener) => listener())
+
+export const markThreadPending = (threadId) => { pendingThreads.add(threadId); notifyPending() }
+export const clearThreadPending = (threadId) => { pendingThreads.delete(threadId); notifyPending() }
+export const isThreadPending = (threadId) => pendingThreads.has(threadId)
+
+export function subscribePending(listener) {
+  pendingListeners.add(listener)
+  return () => pendingListeners.delete(listener)
+}

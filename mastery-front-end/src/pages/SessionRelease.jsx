@@ -153,10 +153,15 @@ export default function SessionRelease() {
         />
         {loading ? <TableSkeleton columns={4} /> : (
           !sessions.length ? (
+            // Course sessions live in `course_sessions`, which is populated by
+            // the seeder or a CRM sync — not by the diploma/course/session tree
+            // built in Academic Structure. A group whose course has no rows
+            // there shows nothing here, and that reads as a broken screen unless
+            // it is spelled out.
             <EmptyState
               icon={Lock}
-              title="No sessions for this group"
-              description="This group has no course sessions yet, so there is nothing to release."
+              title="No sessions to release for this group"
+              description="This group's course has no sessions recorded yet. Sessions come from the course catalogue, not from the diploma structure — ask whoever set up the environment to load them before releasing."
             />
           ) : (
             <div className="overflow-x-auto px-5 pb-5 sm:px-6">

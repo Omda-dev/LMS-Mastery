@@ -27,7 +27,7 @@ export const ROLE_HOME = {
 export const ROLE_MENUS = {
   instructor: [
     { id: 'instructor-home', label: 'Home' },
-    { id: 'instructor-scope', label: 'My Scope' },
+    { id: 'instructor-scope', label: 'Your Scope' },
     { id: 'instructor-materials', label: 'Materials' },
     { id: 'instructor-grading', label: 'Grading queue' },
     { id: 'instructor-proposals', label: 'Grade proposals' },
@@ -49,8 +49,9 @@ export const ROLE_MENUS = {
     { id: 'academic-structure', label: 'Academic Structure' },
     { id: 'topic-taxonomy', label: 'Topic Taxonomy' },
     { id: 'academic-materials', label: 'Materials' },
-    { id: 'academic-users', label: 'User assignment' },
+    { id: 'academic-users', label: 'User Assign' },
     { id: 'academic-smart-groups', label: 'Smart Group' },
+    { id: 'instructor-session-release', label: 'Session release' },
     { id: 'question-bank', label: 'Question Bank' },
     { id: 'question-review', label: 'Question review' },
     { id: 'assessment-builder', label: 'Assessment Builder' },
@@ -62,6 +63,7 @@ export const ROLE_MENUS = {
     { id: 'system-users', label: 'User Management' },
     { id: 'system-health', label: 'System Health' },
     { id: 'system-security', label: 'Security & Audit' },
+    { id: 'instructor-session-release', label: 'Session release' },
     { id: 'system-settings', label: 'Platform settings' },
   ],
 }

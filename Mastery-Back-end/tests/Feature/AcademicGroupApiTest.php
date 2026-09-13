@@ -205,6 +205,36 @@ class AcademicGroupApiTest extends TestCase
         ])->assertUnprocessable()->assertJsonValidationErrors('name');
     }
 
+    public function test_academic_administrator_can_toggle_and_delete_a_group(): void
+    {
+        $admin = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $diploma = AcademicNode::query()->create([
+            'level' => 'diploma',
+            'title' => 'Web Development',
+            'status' => 'active',
+        ]);
+        $group = Group::query()->create([
+            'name' => 'Cohort A',
+            'academic_node_id' => $diploma->id,
+            'status' => 'active',
+        ]);
+        Sanctum::actingAs($admin, ['*']);
+
+        $this->patchJson("/api/academic/groups/{$group->id}", ['status' => 'planned'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'planned');
+
+        $this->patchJson("/api/academic/groups/{$group->id}", ['status' => 'active'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'active');
+
+        $this->deleteJson("/api/academic/groups/{$group->id}")
+            ->assertOk()
+            ->assertJsonPath('data.deleted', true);
+
+        $this->assertDatabaseMissing('groups', ['id' => $group->id]);
+    }
+
     private function userWithRole(RoleEnum $role): User
     {
         $user = User::factory()->create();

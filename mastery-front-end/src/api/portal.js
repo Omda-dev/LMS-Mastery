@@ -117,7 +117,17 @@ export const updateAcademicNode = (id, titleOrBody) => {
   return apiRequest(`${portalPaths.structureCreate}/${id}`, { method: 'PATCH', body })
 }
 
-export const updateAcademicGroup = (id, name) => apiRequest(`/api/academic/groups/${id}`, { method: 'PATCH', body: { name, title: name } })
+export const updateAcademicGroup = (id, nameOrBody) => {
+  const body = typeof nameOrBody === 'string'
+    ? { name: nameOrBody, title: nameOrBody }
+    : {
+        ...(nameOrBody.name ? { name: nameOrBody.name, title: nameOrBody.name } : {}),
+        ...(nameOrBody.status ? { status: nameOrBody.status } : {}),
+      }
+  return apiRequest(`/api/academic/groups/${id}`, { method: 'PATCH', body })
+}
+
+export const deleteAcademicGroup = (id) => apiRequest(`/api/academic/groups/${id}`, { method: 'DELETE' })
 
 export const deleteAcademicNode = (id) => apiRequest(`${portalPaths.structureCreate}/${id}`, { method: 'DELETE' })
 

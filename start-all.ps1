@@ -20,6 +20,30 @@ function Start-Service-Window([string]$title, [string]$command) {
     )
 }
 
+# Bring the checkout up to date before anything starts. A pull can carry new
+# migrations, new dependencies and new demo data, and without these the app
+# launches into empty or broken screens that read as bugs. Migrations and seeds
+# are safe to re-run, so this is cheap on an already-current checkout.
+Write-Host "Preparing..." -ForegroundColor Cyan
+
+if (-not (Test-Path (Join-Path $back 'vendor'))) {
+    Write-Host "  composer install" -ForegroundColor DarkGray
+    Push-Location $back; composer install --no-interaction; Pop-Location
+}
+
+if (-not (Test-Path (Join-Path $front 'node_modules'))) {
+    Write-Host "  npm install" -ForegroundColor DarkGray
+    Push-Location $front; npm install; Pop-Location
+}
+
+Push-Location $back
+Write-Host "  php artisan migrate" -ForegroundColor DarkGray
+php artisan migrate --force
+Write-Host "  php artisan db:seed" -ForegroundColor DarkGray
+php artisan db:seed --force
+Pop-Location
+Write-Host ""
+
 # Laravel API - Port 8000
 if (Test-Port 8000) {
     Write-Host "Laravel :8000 already running - skip" -ForegroundColor DarkYellow

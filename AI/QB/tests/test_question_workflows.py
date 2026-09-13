@@ -35,8 +35,9 @@ def test_question_generation_and_draft_workflow(db_session, seed_data):
     assert all(q.status == QuestionStatus.DRAFT for q in questions)
     assert sum(q.mark for q in questions) == 10
 
-    # Verify questions have 1024-dim embedding computed
-    assert all(q.embedding is not None and len(q.embedding) == 1024 for q in questions)
+    # Verify questions have embedding computed matching settings.EMBEDDING_DIMENSION
+    from app.config import settings
+    assert all(q.embedding is not None and len(q.embedding) == settings.EMBEDDING_DIMENSION for q in questions)
 
     # Verify junction table entries exist linking exam to question_bank items
     exam_links = db_session.query(ExamQuestion).filter(ExamQuestion.exam_id == exam.id).all()

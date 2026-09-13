@@ -12,6 +12,7 @@ use App\Services\Chatbot\ChatbotService;
 use App\Services\LearningPathService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 
 class StudentLearningPathController extends Controller
 {
@@ -160,7 +161,7 @@ class StudentLearningPathController extends Controller
         if (! $thread) {
             $thread = $this->chatbotService->createThread($request->user(), [
                 'session_id' => $threadId,
-                'diploma_id' => (string) ($group->academic_node_id ?? 'default_diploma'),
+                'diploma_id' => $this->diplomaSlugFor($student, $group),
                 'module_id' => (int) ceil($session->sequence / 5),
                 'group_id' => $group->id,
                 'session_name' => 'Session '.$session->sequence.' Assistant',
@@ -179,5 +180,28 @@ class StudentLearningPathController extends Controller
             'citations' => $result['citations'] ?? [],
             'refused' => $result['refused'] ?? false,
         ], 'Session AI response generated successfully');
+    }
+
+    /**
+     * The AI service stores documents under a diploma slug — "full_stack",
+     * "ai" — so a raw academic_node_id UUID matches nothing and retrieval comes
+     * back empty, which reads to the student as "I have not read this session".
+     *
+     * Derived the same way ChatController does it: the diploma title, slugged
+     * with underscores. The route's own group is preferred so the answer stays
+     * tied to the session being viewed, with the student's chat placement as a
+     * fallback for a group that carries no academic node.
+     */
+    private function diplomaSlugFor($student, Group $group): string
+    {
+        $title = $group->academicNode?->title;
+
+        if (blank($title)) {
+            $title = $student?->chatPlacement()['diploma_name'] ?? null;
+        }
+
+        $slug = Str::slug((string) $title, '_');
+
+        return $slug !== '' ? $slug : 'default_diploma';
     }
 }

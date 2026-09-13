@@ -1,7 +1,7 @@
 import { Check, ChevronDown, Eye, EyeOff } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { COUNTRY_CODES } from '../../auth/register/countryCodes.js'
-import { digitsOnly } from '../../auth/register/registrationValidation'
+import { ALLOWED_EMAIL_DOMAINS, EMAIL_INPUT_MAX, clampRegisterEmail, digitsOnly, stripEnglishName, stripEnglishPassword } from '../../auth/register/registrationValidation'
 import { PasswordStrength } from './PasswordStrength'
 
 function CountryFlag({ iso, flag }) {
@@ -95,7 +95,10 @@ function PasswordField({ label, name, value, error, describedBy, onChange }) {
           minLength={8}
           maxLength={15}
           value={value}
-          onChange={(event) => onChange(event.target.value.slice(0, 15))}
+          lang="en"
+          dir="ltr"
+          spellCheck="false"
+          onChange={(event) => onChange(stripEnglishPassword(event.target.value).slice(0, 15))}
           aria-invalid={Boolean(error)}
           aria-describedby={describedBy}
         />
@@ -114,14 +117,50 @@ export function RegisterForm({ values, errors, formError, submitting, onChange, 
       <label className="register-field">
         <span>Name</span>
         <div className="register-input-wrap">
-          <input type="text" name="name" autoComplete="name" maxLength={25} value={values.name} onChange={(event) => onChange('name', event.target.value)} aria-invalid={Boolean(errors.name)} aria-describedby={errors.name ? 'register-name-error' : undefined} />
+          <input
+            type="text"
+            name="name"
+            lang="en"
+            dir="ltr"
+            autoComplete="name"
+            autoCorrect="off"
+            spellCheck="false"
+            maxLength={25}
+            value={values.name}
+            onChange={(event) => onChange('name', stripEnglishName(event.target.value))}
+            aria-invalid={Boolean(errors.name)}
+            aria-describedby={errors.name ? 'register-name-error' : undefined}
+          />
         </div>
         {errors.name && <p id="register-name-error" className="register-error">{errors.name}</p>}
       </label>
       <label className="register-field">
         <span>Email</span>
         <div className="register-input-wrap">
-          <input type="email" name="email" inputMode="email" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck="false" maxLength={254} value={values.email} onChange={(event) => onChange('email', event.target.value)} aria-invalid={Boolean(errors.email)} aria-describedby={errors.email ? 'register-email-error' : undefined} />
+          <input
+            type="email"
+            name="email"
+            lang="en"
+            dir="ltr"
+            inputMode="email"
+            autoComplete="username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck="false"
+            maxLength={EMAIL_INPUT_MAX}
+            value={values.email}
+            onChange={(event) => onChange('email', clampRegisterEmail(event.target.value))}
+            aria-invalid={Boolean(errors.email)}
+            aria-describedby={errors.email ? 'register-email-error register-email-hint' : 'register-email-hint'}
+          />
+        </div>
+        <div id="register-email-hint" className="register-allowed-emails">
+          <span className="register-allowed-label">Allowed emails</span>
+          <ul className="register-allowed-list">
+            {ALLOWED_EMAIL_DOMAINS.map((domain) => (
+              <li key={domain} className="register-allowed-domain">@{domain}</li>
+            ))}
+          </ul>
         </div>
         {errors.email && <p id="register-email-error" className="register-error">{errors.email}</p>}
       </label>

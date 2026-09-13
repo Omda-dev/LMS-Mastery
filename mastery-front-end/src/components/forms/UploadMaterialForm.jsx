@@ -249,9 +249,18 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
     && (mode === 'single' ? (session && file) : folderFiles.length > 0)
   ) && !submitting
 
+  // An upload in flight must not be interrupted. The request is already on its
+  // way to the server and there is nothing to call back, so closing the modal
+  // would leave the student's material half-ingested with nobody watching.
+  const requestClose = () => { if (!submitting) resetAndClose() }
+
   return (
-    <Modal title="Upload Learning Material & AI Ingestion" onClose={resetAndClose}>
+    <Modal title="Upload Learning Material & AI Ingestion" onClose={requestClose}>
       <form onSubmit={submit} className="space-y-4 bg-white">
+        {/* Everything inside is locked while the upload runs: no changing the
+            target, no swapping the file, no second submission. `contents` keeps
+            the fieldset out of the layout so spacing is unchanged. */}
+        <fieldset disabled={submitting} className="contents">
         {/* Upload Mode Selector */}
         <div className="flex rounded-xl border border-slate-200 p-1 bg-slate-50">
           <button
@@ -380,11 +389,19 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
 
         {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
         <div className="flex justify-end gap-2 pt-1">
-          <button type="button" onClick={resetAndClose} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700">Cancel</button>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={requestClose}
+            className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Cancel
+          </button>
           <button type="submit" disabled={!canSubmit} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-60">
             {submitting ? 'Uploading & Ingesting AI…' : 'Upload & Process AI'}
           </button>
         </div>
+        </fieldset>
       </form>
     </Modal>
   )

@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import Column, String, Integer, Text, DateTime, ForeignKey, JSON, UniqueConstraint
 from sqlalchemy.orm import relationship
 from app.database import Base
+from app.config import settings
 
 try:
     from pgvector.sqlalchemy import Vector
@@ -107,9 +108,9 @@ class QuestionEmbedding(Base):
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     question_id = Column(String(36), ForeignKey("question_bank.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
     if HAS_PGVECTOR:
-        embedding = Column(Vector(1024), nullable=False)
+        embedding = Column(Vector(settings.EMBEDDING_DIMENSION), nullable=False)
     else:
-        embedding = Column(JSON, nullable=False) # 1024-dim vector / JSON array
+        embedding = Column(JSON, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     question = relationship("Question", back_populates="vector_embedding")

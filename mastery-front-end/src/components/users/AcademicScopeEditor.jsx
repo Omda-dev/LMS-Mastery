@@ -4,6 +4,8 @@ import { normalizeRoleId } from '../../context/roles'
 
 const sameId = (left, right) => left != null && right != null && String(left) === String(right)
 const sortedIds = (values) => [...new Set(values.map(String))].sort()
+const isGroupActive = (group) => String(group?.status || 'active').toLowerCase() === 'active'
+const ACTIVE_GROUP_MESSAGE = 'Group must be active.'
 
 export function mergeAcademicScope(user, saved, submitted, options = {}) {
   const fromApi = saved && typeof saved === 'object' && !Array.isArray(saved) && (saved.id || saved.email || saved.academic_scope) ? saved : {}
@@ -23,7 +25,7 @@ const ScopeSelect = ({ value, onChange, disabled, placeholder, emptyLabel, optio
   <label className={`relative ${width} shrink-0`}>
     <select value={value} disabled={disabled} aria-label={placeholder} onChange={onChange} className="h-9 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 pr-8 text-[12px] font-semibold text-ink-950 outline-none transition hover:border-slate-300 focus:border-mint-400 focus:bg-white focus:ring-4 focus:ring-teal-500/5 disabled:bg-slate-50 disabled:text-slate-400">
       <option value="">{options.length ? placeholder : emptyLabel}</option>
-      {options.map((item) => <option key={item.id} value={String(item.id)}>{item.name || item.title}</option>)}
+      {options.map((item) => <option key={item.id} value={String(item.id)}>{item.name || item.title}{isGroupActive(item) ? '' : ' — not active yet'}</option>)}
     </select>
     <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
   </label>
@@ -69,6 +71,12 @@ export function AcademicScopeEditor({ user, options, busy = false, onSave }) {
 
   const persist = async () => {
     if (!diplomaId || !groupIds.length || busy) return
+    const inactive = selectedGroups.find((group) => !isGroupActive(group))
+    if (inactive) {
+      setLocalError(ACTIVE_GROUP_MESSAGE)
+      setSaved(false)
+      return
+    }
     setLocalError(''); setSaved(false)
     try {
       await onSave(isInstructor
@@ -84,7 +92,7 @@ export function AcademicScopeEditor({ user, options, busy = false, onSave }) {
   return <div className="flex flex-col items-start gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <ScopeSelect value={diplomaId} disabled={busy} placeholder="Diploma" emptyLabel="No diplomas" options={diplomas} width="w-[150px]" onChange={changeDiploma} />
-      {isInstructor ? <ScopeSelect value={groupToAdd} disabled={busy || !diplomaId} placeholder="Add group" emptyLabel={diplomaId ? 'No groups' : 'Group'} options={availableGroups} width="w-[132px]" onChange={(event) => { const value = event.target.value; if (value) setGroupIds((current) => [...current, value]); setGroupToAdd(''); setSaved(false) }} /> : <ScopeSelect value={groupIds[0] || ''} disabled={busy || !diplomaId} placeholder="Group" emptyLabel={diplomaId ? 'No groups' : 'Group'} options={groups} width="w-[132px]" onChange={(event) => { setGroupIds(event.target.value ? [event.target.value] : []); setSaved(false) }} />}
+      {isInstructor ? <ScopeSelect value={groupToAdd} disabled={busy || !diplomaId} placeholder="Add group" emptyLabel={diplomaId ? 'No groups' : 'Group'} options={availableGroups} width="w-[132px]" onChange={(event) => { const value = event.target.value; setGroupToAdd(''); if (!value) return; const group = availableGroups.find((item) => sameId(item.id, value)); if (!isGroupActive(group)) { setLocalError(ACTIVE_GROUP_MESSAGE); return } setLocalError(''); setGroupIds((current) => [...current, value]); setSaved(false) }} /> : <ScopeSelect value={groupIds[0] || ''} disabled={busy || !diplomaId} placeholder="Group" emptyLabel={diplomaId ? 'No groups' : 'Group'} options={groups} width="w-[132px]" onChange={(event) => { const value = event.target.value; const group = groups.find((item) => sameId(item.id, value)); if (value && !isGroupActive(group)) { setLocalError(ACTIVE_GROUP_MESSAGE); setGroupIds([]); setSaved(false); return } setLocalError(''); setGroupIds(value ? [value] : []); setSaved(false) }} />}
       {dirty || busy ? <button type="button" disabled={busy || !diplomaId || !groupIds.length} onClick={persist} className="h-9 rounded-lg bg-ink-900 px-3 text-[11px] font-bold text-white disabled:opacity-50">{busy ? 'Saving…' : 'Save'}</button> : saved ? <span className="inline-flex h-9 items-center gap-1 rounded-lg bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-700"><Check size={13} /> Saved</span> : null}
     </div>
     {isInstructor && !!selectedGroups.length && <div className="flex max-w-[340px] flex-wrap gap-1.5 pt-1">{selectedGroups.map((group) => <span key={group.id} className="inline-flex items-center gap-1 rounded-md border border-mint-200 bg-mint-50 px-2 py-1 text-[10px] font-bold text-mint-800">{group.name || group.title}<button type="button" disabled={busy} aria-label={`Remove ${group.name || group.title}`} onClick={() => { setGroupIds((current) => current.filter((id) => id !== String(group.id))); setSaved(false) }} className="rounded text-mint-700 hover:bg-mint-100 disabled:opacity-50"><X size={11} /></button></span>)}</div>}

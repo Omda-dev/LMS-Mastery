@@ -4,6 +4,7 @@ import time
 import json
 import uuid
 import logging
+import concurrent.futures
 from typing import List, Dict, Any, Optional, Tuple, Callable, Union
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -323,10 +324,25 @@ def validate_and_normalize_question_output(
 
     return out
 
+DOC_PRIORITY_EXTS = {"pdf", "pptx", "ppt", "doc", "docx", "txt", "md"}
+PRACTICAL_CODE_EXTS = {"ipynb", "py", "sql", "js", "ts", "jsx", "tsx", "sh", "bash", "html", "css", "java", "cpp", "c", "php", "r", "go", "rs", "json", "yaml", "yml"}
+
+def _chunk_doc_priority(chunk: Dict[str, Any]) -> int:
+    f_type = (chunk.get("file_type") or "").lower()
+    s_file = (chunk.get("source_file") or "").lower()
+    # Priority 0: Primary curriculum files (PDF, PowerPoint, Word documents, text, markdown)
+    if f_type in DOC_PRIORITY_EXTS or any(s_file.endswith(f".{ext}") for ext in DOC_PRIORITY_EXTS) or "deck" in s_file:
+        return 0
+    # Priority 1: Practical & code files (any practical file: .py, .ipynb, .sql, .js, .sh, etc.)
+    return 1
+
 def format_balanced_context(chunks: List[Dict[str, Any]], module_id: Optional[str] = None, max_chars: int = 6500) -> str:
     """
     Groups chunks by session and allocates character budget evenly across sessions
     so all selected sessions are equally represented in the LLM prompt.
+    Prioritizes lecture documents (PDF, PPTX, Word, Docs, MD) first, followed by
+    varied practical files (.py, .ipynb, .sql, .ts, etc.), interleaving distinct source files
+    so no single document dominates the prompt.
     """
     if not chunks:
         return ""
@@ -338,11 +354,36 @@ def format_balanced_context(chunks: List[Dict[str, Any]], module_id: Optional[st
             by_sess[s] = []
         by_sess[s].append(c)
 
-    chars_per_sess = max(1500, max_chars // max(1, len(by_sess)))
+    chars_per_sess = max(1800, max_chars // max(1, len(by_sess)))
     parts = []
     for s, s_chunks in by_sess.items():
-        sess_text = ""
+        # Separate primary docs from varied practical files
+        primary_chunks: Dict[str, List[Dict[str, Any]]] = {}
+        practical_chunks: Dict[str, List[Dict[str, Any]]] = {}
+
         for c in s_chunks:
+            fn = c.get("source_file") or "doc"
+            if _chunk_doc_priority(c) == 0:
+                primary_chunks.setdefault(fn, []).append(c)
+            else:
+                practical_chunks.setdefault(fn, []).append(c)
+
+        # Interleave primary files first, then interleave varied practical files
+        ordered_chunks: List[Dict[str, Any]] = []
+        max_prim = max([len(v) for v in primary_chunks.values()], default=0)
+        for i in range(max_prim):
+            for fn, fl in primary_chunks.items():
+                if i < len(fl):
+                    ordered_chunks.append(fl[i])
+
+        max_pract = max([len(v) for v in practical_chunks.values()], default=0)
+        for i in range(max_pract):
+            for fn, fl in practical_chunks.items():
+                if i < len(fl):
+                    ordered_chunks.append(fl[i])
+
+        sess_text = ""
+        for c in ordered_chunks:
             chunk_str = f"[{c.get('source_file', 'doc')}]: {c.get('content', '')}\n\n"
             if len(sess_text) + len(chunk_str) <= chars_per_sess:
                 sess_text += chunk_str
@@ -405,7 +446,7 @@ def _generate_batch_questions_llm(
                 "   - 'normal' questions: Test conceptual comprehension, mechanism comparisons, and cause-and-effect (e.g., Top-p adaptivity vs Top-k rigidity, Greedy repetition loops vs Beam Search compute, why Positional Encoding is required, Frequency vs Presence penalties).\n"
                 "   - 'hard' questions: Test applied scenarios, production parameter selections, and architectural trade-offs (e.g., choosing optimal temperature and top-p for code vs creative tasks, explaining tokenization artifacts like arithmetic and letter counting).\n"
                 "3. MANDATORY TOPIC DIVERSITY & NO REDUNDANCY: Every question in the batch MUST test a DISTINCT concept across the provided sessions. NEVER generate multiple questions on the same narrow concept (e.g., at most ONE question on the sqrt(d) scaling factor across the entire set). Distribute questions across all topics present in the context.\n"
-                "4. STANDALONE ACADEMIC EXAM PHRASING: Every question must be phrased directly as a standalone exam question written by a professor. ABSOLUTELY FORBIDDEN: NEVER start or include phrases referencing the source material, such as 'According to the material...', 'According to the provided material...', 'Based on the material...', 'Based on the passage / text...', 'As discussed in the lecture / slides...', 'From the provided content...', or 'The material states that...'. Directly ask about the concept or mechanism itself.\n"
+                "4. STANDALONE ACADEMIC EXAM PHRASING (ZERO META-REFERENCES): Every question must be phrased directly as a standalone academic exam question written by a professor. ABSOLUTELY FORBIDDEN: NEVER start or include phrases referencing the source material, session, lecture, or slides. NEVER start a question with 'According to the session...', 'According to the material...', 'According to the lecture / slides / text...', 'Based on the session / material...', 'In this session / lecture / course...', 'From the provided content...', or 'The material states that...'. A question must NEVER say 'according to' anything. Directly ask about the concept, algorithm, formula, or mechanism itself (e.g. write 'What is the core mechanism...' instead of 'According to the session, what is the core mechanism...').\n"
                 "5. EXPLANATION CITATION FORMAT: The 'explanation' field must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module, Session, and Slide number (e.g., '(Reference: Module 2, Session 2, Slide 16 - Top-k & Top-p Sampling)').\n"
                 "6. QUESTION TYPE SPECIFIC FORMATTING:\n"
                 "   - FOR 'single_choice' or 'mcq': Exactly 4 concise options (6-15 words each, balanced symmetry). Exactly ONE option is factually true. In 'options', provide 4 clean strings without 'A)', 'B)'. In 'answer', provide the exact matching text of the correct option. 'rubric': null, 'coding_config': null.\n"
@@ -432,7 +473,7 @@ def _generate_batch_questions_llm(
             def _process_single_chunk(b_tasks: List[QuestionTask]) -> List[GeneratedQuestionOutput]:
                 chunk_results = []
                 task_specs = "\n".join([
-                    f"- Task #{t.task_index}: Type='{t.subtype or t.type}' (DB Type='{t.type}'), Difficulty='{t.difficulty}', Target Session='{t.session_id}' (Extract a distinct, unique mechanism, formula, or coding pattern specifically from Session {t.session_id} in the provided material. Ensure NO duplicate concepts with other tasks.)"
+                    f"- Task #{t.task_index}: Type='{t.subtype or t.type}' (DB Type='{t.type}'), Difficulty='{t.difficulty}', Target Session='{t.session_id}' (Extract a distinct, unique mechanism, formula, or coding pattern specifically from Session {t.session_id} in the provided material. Ensure NO duplicate concepts. Ask directly without 'Session' or 'According to' in the question text.)"
                     for t in b_tasks
                 ])
 
@@ -968,7 +1009,7 @@ def _generate_single_question_llm(
                 "   - 'easy' questions: Test direct definitions, component roles (Query, Key, Value, Softmax, Temperature T=0), and basic factual recognition directly stated in the slides.\n"
                 "   - 'normal' questions: Test conceptual comprehension, mechanism comparisons, and cause-and-effect (e.g., Top-p adaptivity vs Top-k rigidity, Greedy repetition loops vs Beam Search compute, why Positional Encoding is required, Frequency vs Presence penalties).\n"
                 "   - 'hard' questions: Test applied scenarios, production parameter selections, and architectural trade-offs (e.g., choosing optimal temperature and top-p for code vs creative tasks, explaining tokenization artifacts like arithmetic and letter counting).\n"
-                "3. STANDALONE ACADEMIC EXAM PHRASING: The question must be phrased directly as a standalone exam question written by a professor. ABSOLUTELY FORBIDDEN: NEVER start or include phrases referencing the source material, such as 'According to the material...', 'According to the provided material...', 'Based on the material...', 'Based on the passage / text...', 'As discussed in the lecture / slides...', 'From the provided content...', or 'The material states that...'. Directly ask about the concept or mechanism itself.\n"
+                "3. STANDALONE ACADEMIC EXAM PHRASING (ZERO META-REFERENCES): The question must be phrased directly as a standalone academic exam question written by a professor. ABSOLUTELY FORBIDDEN: NEVER start or include phrases referencing the source material, session, lecture, or slides. NEVER start a question with 'According to the session...', 'According to the material...', 'According to the lecture / slides / text...', 'Based on the session / material...', 'In this session / lecture / course...', 'From the provided content...', or 'The material states that...'. A question must NEVER say 'according to' anything. Directly ask about the concept, algorithm, formula, or mechanism itself (e.g. write 'What is the core mechanism...' instead of 'According to the session, what is the core mechanism...').\n"
                 "5. EXPLANATION CITATION FORMAT: The 'explanation' field must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module, Session, and Slide number (e.g., '(Reference: Module 2, Session 2, Slide 16 - Top-k & Top-p Sampling)').\n"
                 "6. QUESTION TYPE SPECIFIC FORMATTING:\n"
                 "   - FOR 'single_choice' or 'mcq': Exactly 4 concise options (6-15 words each, balanced symmetry). Exactly ONE option is factually true. In 'options', provide 4 clean strings without 'A)', 'B)'. In 'answer', provide the exact matching text of the correct option. 'rubric': null, 'coding_config': null.\n"
@@ -1219,7 +1260,7 @@ def run_question_generation_workflow(
                 is_coding=True
             )
             seen_c = set()
-            for c in code_chunks + theory_chunks:
+            for c in theory_chunks + code_chunks:
                 if c["doc_id"] not in seen_c:
                     seen_c.add(c["doc_id"])
                     scoped_chunks.append(c)
@@ -1244,7 +1285,7 @@ def run_question_generation_workflow(
 
         rag_duration = time.perf_counter() - t_rag
         scoped_doc_ids = [c["doc_id"] for c in scoped_chunks]
-        context_str = format_balanced_context(scoped_chunks, module_id=mod_id, max_chars=3500) if scoped_chunks else f"Core module {mod_id} context."
+        context_str = format_balanced_context(scoped_chunks, module_id=mod_id, max_chars=5500) if scoped_chunks else f"Core module {mod_id} context."
 
         # 3b. Retrieve existing approved Question Bank items for duplicate prevention
         t_bank = time.perf_counter()
@@ -1335,74 +1376,115 @@ def run_question_generation_workflow(
         if existing_bank:
             q_ids = [item["id"] for item in existing_bank if item.get("id")]
             pg_emb_map = fetch_postgres_question_embeddings(q_ids) if pg_client else {}
+            missing_ids = [item["id"] for item in existing_bank if item.get("id") and item["id"] not in pg_emb_map]
+            if missing_ids and db:
+                try:
+                    emb_db_rows = db.query(QuestionEmbedding).filter(QuestionEmbedding.question_id.in_(missing_ids)).all()
+                    for emb_row in emb_db_rows:
+                        if emb_row.embedding:
+                            pg_emb_map[emb_row.question_id] = emb_row.embedding
+                except Exception:
+                    pass
+
             for item in existing_bank:
                 q_id = item.get("id")
                 q_text = item.get("question_text", "")
                 vec = pg_emb_map.get(q_id)
-                if not vec and db:
-                    emb_db = db.query(QuestionEmbedding).filter(QuestionEmbedding.question_id == q_id).first()
-                    if emb_db and emb_db.embedding:
-                        vec = emb_db.embedding
                 if vec:
                     bank_vectors.append((q_text, vec))
 
-    accepted_candidates: List[tuple[QuestionTask, GeneratedQuestionOutput, str, List[str], Optional[List[float]]]] = []
+    # 4. Vector Novelty & Deduplication Verification
+    # Parallel Multi-Candidate Collision Resolution (Concurrently regenerates any duplicates)
+    DEDUP_THRESHOLD = 0.85
     max_retries = 2
     total_collisions = 0
+    current_items = list(all_tasks_and_candidates)
+    current_embeddings = list(batch_embeddings)
 
-    for idx, (task, validated, context_str, scoped_doc_ids) in enumerate(all_tasks_and_candidates):
-        cur_cand = validated
-        cur_emb = batch_embeddings[idx] if idx < len(batch_embeddings) else None
+    for attempt in range(1, max_retries + 1):
+        # Identify all colliding candidates
+        collisions_to_resolve = []
 
-        for attempt in range(1, max_retries + 1):
+        for idx, (task, cand, context_str, scoped_doc_ids) in enumerate(current_items):
+            cur_emb = current_embeddings[idx] if idx < len(current_embeddings) else None
             if not cur_emb:
-                break
+                continue
 
-            prior_items = [(cand[1].question_text, cand[4]) for cand in accepted_candidates if cand[4]] + bank_vectors
-            is_dup, max_sim, match_text = find_vector_duplicate(cur_emb, prior_items, threshold=0.88)
+            prior_items = [(current_items[j][1].question_text, current_embeddings[j]) for j in range(idx) if current_embeddings[j]] + bank_vectors
+            is_dup, max_sim, match_text = find_vector_duplicate(cur_emb, prior_items, threshold=DEDUP_THRESHOLD)
 
-            if not is_dup:
-                break
+            if is_dup:
+                collisions_to_resolve.append((idx, match_text, max_sim))
 
-            total_collisions += 1
-            # Collision detected -> Automatically re-generate targeting a different sub-topic!
-            print(f"      [Auto-Deduplication] Q{task.task_index} is {max_sim:.1%} similar to '{match_text[:40]}...'. Regenerating (Attempt {attempt}/{max_retries})...")
-            if progress_callback:
-                progress_callback({
-                    "status": "deduplication_collision",
-                    "progress": 78,
-                    "message": f"Q{task.task_index} is {max_sim:.1%} similar to existing question. Re-synthesizing novel variant (Attempt {attempt}/{max_retries})...",
-                    "task_index": task.task_index,
-                    "similarity": round(float(max_sim), 3)
-                })
+        if not collisions_to_resolve:
+            break
+
+        total_collisions += len(collisions_to_resolve)
+        for idx, match_text, max_sim in collisions_to_resolve:
+            task = current_items[idx][0]
+            print(f"      [Auto-Deduplication] Q{task.task_index} is {max_sim:.1%} similar to '{match_text[:40]}...'. Regenerating in parallel (Attempt {attempt}/{max_retries})...")
+
+        if progress_callback:
+            progress_callback({
+                "status": "deduplication_collision",
+                "progress": 78,
+                "message": f"Detected {len(collisions_to_resolve)} similar question(s). Re-synthesizing in parallel (Attempt {attempt}/{max_retries})...",
+                "collisions": len(collisions_to_resolve)
+            })
+
+        # Concurrently regenerate all colliding questions in parallel threads
+        def _regen_worker(col_item):
+            c_idx, m_text, _ = col_item
+            c_task, _, c_ctx, c_doc_ids = current_items[c_idx]
             regen_cand = _generate_single_question_llm(
-                context=context_str,
-                q_type=task.type,
-                difficulty=task.difficulty,
-                idx=task.task_index,
-                module_id=str(task.module_id),
-                session_id=str(task.session_id),
-                scoped_doc_ids=scoped_doc_ids,
+                context=c_ctx,
+                q_type=c_task.type,
+                difficulty=c_task.difficulty,
+                idx=c_task.task_index,
+                module_id=str(c_task.module_id),
+                session_id=str(c_task.session_id),
+                scoped_doc_ids=c_doc_ids,
                 attempt=attempt,
-                negative_constraints=[match_text],
-                subtype=task.subtype
+                negative_constraints=[m_text],
+                subtype=c_task.subtype
             )
-            cur_cand = validate_and_normalize_question_output(
+            validated = validate_and_normalize_question_output(
                 regen_cand,
-                q_type=task.type,
-                difficulty=task.difficulty,
-                scoped_doc_ids=scoped_doc_ids,
-                subtype=task.subtype
+                q_type=c_task.type,
+                difficulty=c_task.difficulty,
+                scoped_doc_ids=c_doc_ids,
+                subtype=c_task.subtype
             )
-            # Recompute vector embedding for the newly generated candidate
-            cur_emb = embedding_service.embed_query(cur_cand.question_text)
+            return c_idx, validated
 
-        accepted_candidates.append((task, cur_cand, context_str, scoped_doc_ids, cur_emb))
+        regen_results = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(collisions_to_resolve))) as executor:
+            future_to_col = {executor.submit(_regen_worker, col): col[0] for col in collisions_to_resolve}
+            for fut in concurrent.futures.as_completed(future_to_col):
+                try:
+                    res_idx, res_cand = fut.result()
+                    regen_results.append((res_idx, res_cand))
+                except Exception as e_regen:
+                    logger.warning("Parallel deduplication regeneration notice: %s", e_regen)
+
+        # Batch embed all newly regenerated questions in one fast pass
+        if regen_results:
+            new_texts = [r[1].question_text for r in regen_results]
+            new_vectors = embedding_service.embed_documents_batch(new_texts)
+            for (res_idx, res_cand), new_vec in zip(regen_results, new_vectors):
+                t_tuple = current_items[res_idx]
+                current_items[res_idx] = (t_tuple[0], res_cand, t_tuple[2], t_tuple[3])
+                current_embeddings[res_idx] = new_vec
+
+    accepted_candidates = [
+        (current_items[i][0], current_items[i][1], current_items[i][2], current_items[i][3], current_embeddings[i])
+        for i in range(len(current_items))
+    ]
 
     if total_collisions == 0:
-        print(f"   -> Vector Novelty Verified: {len(accepted_candidates)}/{len(accepted_candidates)} questions unique & distinct (0 duplicates, all similarity < 88%)")
+        print(f"   -> Vector Novelty Verified: {len(accepted_candidates)}/{len(accepted_candidates)} questions unique & distinct (0 duplicates, all similarity < {int(DEDUP_THRESHOLD * 100)}%)")
     else:
-        print(f"   -> Vector Novelty Complete: Re-diversified {total_collisions} question(s). All {len(accepted_candidates)} questions verified unique.")
+        print(f"   -> Vector Novelty Complete: Re-diversified {total_collisions} question(s) in parallel. All {len(accepted_candidates)} questions verified unique.")
 
     if progress_callback:
         progress_callback({

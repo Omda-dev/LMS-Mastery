@@ -16,12 +16,20 @@ const FLUSH_INTERVAL_MS = 10000
  * Nothing is sent unless the position actually moved, so pausing a video twice
  * does not produce two identical writes.
  */
-export function useVideoProgress(groupId, sessionId) {
+export function useVideoProgress(groupId, sessionId, { paused = false } = {}) {
   const latest = useRef(0)
   const lastSent = useRef(null)
   const sending = useRef(false)
+  // Kept in a ref as well so the interval and the visibility listener see the
+  // current value without being rebuilt.
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
 
   const flush = useCallback(async (status) => {
+    // The progress endpoint defaults a status-less write to in_progress, so a
+    // routine position flush after the student completed the session would
+    // silently undo the completion. Once paused, nothing more is written.
+    if (pausedRef.current) return
     if (!groupId || !sessionId) return
     const position = latest.current
     // A repeat of the last written position carries no new information, unless

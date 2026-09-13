@@ -108,7 +108,7 @@ export default function AcademicSmartGroups() {
   })
 
   return <div className="animate-in">
-    <PageIntro eyebrow="Academic administrator" title="Smart Group" description="Review Instructor or AI proposals. Only approved groups can guide a student’s practice and revision." />
+    <PageIntro title="Smart Group" description="Review Instructor or AI proposals. Only approved groups can guide a student’s practice and revision." />
     {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
     <div className="mb-6 grid gap-4 sm:grid-cols-3">
       <StatCard icon={ShieldCheck} label="Awaiting approval" value={loading ? '…' : String(pending.length)} hint="Academic decision required" tone="amber" />

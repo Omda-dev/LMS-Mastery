@@ -217,10 +217,11 @@ class UserController extends Controller
                 ->whereNotNull('academic_node_id')
                 ->with('academicNode:id,title')
                 ->orderBy('name')
-                ->get(['id', 'name', 'academic_node_id'])
+                ->get(['id', 'name', 'academic_node_id', 'status'])
                 ->map(fn (Group $group) => [
                     'id' => $group->id,
                     'name' => $group->name,
+                    'status' => $group->status,
                     'diploma_node_id' => $group->academic_node_id,
                     'diploma' => $group->academicNode?->title,
                 ])
@@ -265,6 +266,10 @@ class UserController extends Controller
             422,
             'Every selected group must belong to the selected diploma.'
         );
+
+        if ($groups->contains(fn (Group $group) => strtolower((string) $group->status) !== 'active')) {
+            return $this->error('Group must be active.', 422);
+        }
 
         DB::transaction(function () use ($user, $diploma, $groups, $isInstructor) {
             if ($isInstructor) {

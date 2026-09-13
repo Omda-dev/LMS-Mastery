@@ -36,12 +36,29 @@ class AcademicStructureController extends Controller
     {
         $this->authorizeViewer($request);
 
-        $diplomas = AcademicNode::query()
+        $nodes = AcademicNode::query()
             ->where('level', 'diploma')
             ->with(['children.children', 'groups'])
             ->orderBy('created_at')
-            ->get()
-            ->map(fn (AcademicNode $diploma) => $this->diplomaData($request, $diploma));
+            ->get();
+
+        $allowedGroupIds = null;
+        $isScopedInstructor = $request->user()->hasRole(RoleEnum::INSTRUCTOR->value)
+            && ! $request->user()->hasAnyRole([
+                RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+                RoleEnum::ADMINISTRATOR->value,
+            ]);
+
+        if ($isScopedInstructor) {
+            $assignments = $request->user()->academicScopeAssignments()->get();
+            $allowedDiplomaIds = $assignments->pluck('diploma_node_id')->filter()->unique()->all();
+            $allowedGroupIds = $assignments->pluck('group_id')->filter()->unique()->all();
+            $nodes = $nodes->whereIn('id', $allowedDiplomaIds)->values();
+        }
+
+        $diplomas = $nodes->map(
+            fn (AcademicNode $diploma) => $this->diplomaData($request, $diploma, $allowedGroupIds)
+        );
 
         return $this->success($diplomas, 'Academic structure retrieved successfully');
     }
@@ -265,7 +282,7 @@ class AcademicStructureController extends Controller
         );
     }
 
-    private function diplomaData(Request $request, AcademicNode $diploma): array
+    private function diplomaData(Request $request, AcademicNode $diploma, ?array $allowedGroupIds = null): array
     {
         $canManage = $this->canManageStructure($request);
         $canDelete = $this->canDelete($request);
@@ -283,6 +300,7 @@ class AcademicStructureController extends Controller
                 'permissions' => ['update' => $canManage, 'delete' => $canDelete || $canRequestDelete, 'review_deletion' => $canDelete],
             ]);
         $groups = $diploma->groups
+            ->when($allowedGroupIds !== null, fn ($collection) => $collection->whereIn('id', $allowedGroupIds))
             ->sortBy('name')
             ->values()
             ->map(fn ($group) => [

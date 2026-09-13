@@ -253,11 +253,11 @@ def ensure_postgres_tables_exist(conn_str: str):
                 """)
 
                 if has_vector:
-                    cur.execute("""
+                    cur.execute(f"""
                     CREATE TABLE IF NOT EXISTS public.question_bank_embeddings (
                         id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::TEXT,
                         question_id TEXT NOT NULL REFERENCES public.question_bank(id) ON DELETE CASCADE,
-                        embedding vector(1024) NOT NULL,
+                        embedding vector({settings.EMBEDDING_DIMENSION}) NOT NULL,
                         created_at TIMESTAMPTZ DEFAULT NOW(),
                         UNIQUE (question_id)
                     );
