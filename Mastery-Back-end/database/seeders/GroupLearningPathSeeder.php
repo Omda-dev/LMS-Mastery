@@ -13,7 +13,6 @@ use App\Models\Diploma;
 use App\Models\Group;
 use App\Models\LearningCheckpoint;
 use App\Models\Playlist;
-use App\Models\PlaylistItem;
 use App\Models\Student;
 use App\Models\User;
 use Illuminate\Database\Seeder;
@@ -166,32 +165,15 @@ class GroupLearningPathSeeder extends Seeder
             $studentB->groups()->attach($group2->id, ['id' => (string) str()->uuid(), 'status' => 'active', 'enrolled_at' => now()]);
         }
 
-        // 5. Playlist & Playlist Items
-        $playlist = Playlist::query()->firstOrCreate(
+        // 5. Playlist
+        //
+        // The playlist is created empty. It used to seed two items with made-up
+        // ids ("v1111", "v2222"), which reach the student as a player that
+        // cannot load anything — a broken screen is worse than an honest empty
+        // one. Real videos are attached through POST /api/academic/playlists/sync.
+        Playlist::query()->firstOrCreate(
             ['title' => 'Web Dev Playlist'],
             ['provider' => 'youtube']
-        );
-
-        PlaylistItem::query()->firstOrCreate(
-            ['playlist_id' => $playlist->id, 'course_session_id' => $session1->id],
-            [
-                'title' => 'Session 1 Intro Video',
-                'video_id' => 'v1111',
-                'url' => 'https://youtube.com/watch?v=v1111',
-                'duration_seconds' => 600,
-                'sequence' => 1,
-            ]
-        );
-
-        PlaylistItem::query()->firstOrCreate(
-            ['playlist_id' => $playlist->id, 'course_session_id' => $session2->id],
-            [
-                'title' => 'Session 2 Deep Dive Video',
-                'video_id' => 'v2222',
-                'url' => 'https://youtube.com/watch?v=v2222',
-                'duration_seconds' => 1200,
-                'sequence' => 2,
-            ]
         );
 
         // 6. Checkpoint & Assessment
