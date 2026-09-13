@@ -5,9 +5,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * خدمة الـ AI بتكتب chat_logs ومعاها thread_id دايماً، لكن ChatController
- * بيسجّل السطر من غيره — فالقيد NOT NULL كان بيوقع الطلب كله.
- * خدمة الـ AI مش متأثرة: هي بتبعت القيمة أصلاً.
+ * The AI service always writes chat_logs with a thread_id, but ChatController
+ * records the row without one — so the NOT NULL constraint failed the whole
+ * request. The AI service is unaffected: it sends the value regardless.
  */
 return new class extends Migration
 {

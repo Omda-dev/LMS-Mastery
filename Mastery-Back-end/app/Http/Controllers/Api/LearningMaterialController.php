@@ -44,8 +44,9 @@ class LearningMaterialController extends Controller
             404,
         );
 
-        // ?inline=1 بيخلي المتصفح يعرض الملف بدل ما ينزّله — بيستخدمها العارض
-        // جوه الشات عشان يفتح الـ PDF والصور من غير ما يعدّيها على blob.
+        // ?inline=1 makes the browser display the file rather than download it.
+        // The in-chat viewer uses it to open PDFs and images without routing them
+        // through a blob.
         if ($request->boolean('inline')) {
             return Storage::disk($material->disk)->response(
                 $material->path,
@@ -61,10 +62,11 @@ class LearningMaterialController extends Controller
     }
 
     /**
-     * المواد القديمة متخزنة بامتداد .bin، فلو سبنا لارافيل يخمّن النوع من المسار
-     * هيطلع application/octet-stream، وساعتها كروم بينزّل الملف بدل ما يعرضه —
-     * فالـ iframe بيفضل فاضي والطلب بيبان 204 في تبويب الشبكة. النوع المتسجل وقت
-     * الرفع أدق، وامتداد الاسم الأصلي احتياطي وراه.
+     * Older material is stored with a .bin path, so letting Laravel guess the
+     * type from it yields application/octet-stream — and Chrome then downloads
+     * the file instead of showing it, leaving the iframe blank and the request
+     * reported as 204. The type recorded at upload is more accurate, with the
+     * original filename's extension behind it as a fallback.
      */
     private function inlineMimeType(LearningMaterial $material): string
     {
@@ -170,8 +172,8 @@ class LearningMaterialController extends Controller
         $ingestFiles = [];
         $ingestRelativePaths = [];
 
-        // اللي بيقدر يعتمد المواد أصلاً مش محتاج يعتمد رفعه بنفسه،
-        // فبنسجّل المراجعة على طول باسمه.
+        // Someone who can approve material has no need to approve their own
+        // upload, so the review is recorded in their name straight away.
         $selfApproves = app(LearningMaterialPolicy::class)->approve(
             $request->user(),
             new LearningMaterial(),
@@ -341,26 +343,27 @@ class LearningMaterialController extends Controller
             $attributes['size_bytes'] = $replacement->getSize();
             $attributes['processing_error'] = null;
 
-            // الاسم يتبع الملف الجديد ما لم يكتبه المستخدم صراحةً.
+            // The name follows the new file unless the user set one explicitly.
             if (! isset($validated['name'])) {
                 $attributes['name'] = $originalName;
             }
 
-            // المحتوى اتغيّر، فالاعتماد القديم مبقاش ساري — إلا لو الرافع
-            // بيقدر يعتمد أصلاً.
+            // The content changed, so the previous approval no longer holds —
+            // unless the uploader can approve in the first place.
             $selfApproves = app(LearningMaterialPolicy::class)->approve($request->user(), $material);
             $attributes['reviewed_by'] = $selfApproves ? $request->user()->id : null;
             $attributes['reviewed_at'] = $selfApproves ? now() : null;
 
-            // مكان الملف القديم في الفهرس، عشان الجديد ياخد نفس الموديول
-            // والسيشن بالظبط ويحل محله فعلياً.
+            // Where the old file sat in the index, so the new one takes exactly
+            // the same module and session and genuinely replaces it.
             $location = $this->aiDocumentLocation($oldSourceFile, $session->title);
 
-            // شيل قطع الملف القديم من فهرس الشات بوت وإلا هيفضل يجاوب منها.
+            // Drop the old file's chunks from the chatbot index, or it will keep
+            // answering from them.
             $this->purgeAiDocuments($oldSourceFile);
 
-            // الفهرسة قبل store() — الأخيرة بتنقل الملف المؤقت فما بيبقاش
-            // متاح للقراءة بعدها.
+            // Index before store(): store() moves the temporary file, after which
+            // it can no longer be read.
             $ingestResult = app(AiIngestionService::class)->ingestFiles(
                 diplomaId: strtolower(str_replace(' ', '_', $diploma->title)),
                 files: [$replacement],
@@ -402,12 +405,13 @@ class LearningMaterialController extends Controller
     }
 
     /**
-     * الموديول والسيشن اللي الملف متفهرس تحتهم في الشات بوت.
+     * The module and session a file is indexed under in the chatbot.
      *
-     * خدمة الـ AI بتخزّن session_id بصيغة "{module}_{index}"، وبتحتاج الـ index
-     * لوحده عشان تبني مسار "Module X / Session Y" للملف الفردي.
-     * لو الملف مش متفهرس، بنستنتج رقم السيشن من عنوانه (مثلاً "Session 2" → 2)
-     * وناخد الموديول من أي ملف تاني في نفس السيشن.
+     * The AI service stores session_id as "{module}_{index}", and needs the index
+     * on its own to build the "Module X / Session Y" path for a single file.
+     * When a file is not indexed, the session number is inferred from its title
+     * (for example "Session 2" -> 2) and the module taken from any other file in
+     * the same session.
      *
      * @return array{module_id: int|null, session_index: string|null}
      */
@@ -428,7 +432,8 @@ class LearningMaterialController extends Controller
                 : null;
 
             if (! $row && $sessionTitle && preg_match('/(\d+)/', $sessionTitle, $matches)) {
-                // مش متفهرس قبل كده — نلحقه بنفس موديول باقي ملفات السيشن.
+                // Not indexed before — attach it to the same module as the rest
+                // of the session's files.
                 $index = $matches[1];
                 $row = DB::table('documents')
                     ->select('module_id', 'session_id')
@@ -456,8 +461,8 @@ class LearningMaterialController extends Controller
     }
 
     /**
-     * حذف قطع ملف من جدول documents اللي بيقرا منه الشات بوت.
-     * الجدول ده بتكتبه خدمة الـ AI وبيعيش في نفس قاعدة البيانات.
+     * Deletes a file's chunks from the documents table the chatbot reads from.
+     * That table is written by the AI service and lives in the same database.
      */
     private function purgeAiDocuments(?string $sourceFile): void
     {

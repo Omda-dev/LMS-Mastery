@@ -37,10 +37,10 @@ const matchesMaterialQuery = (item, query) => {
   return query.split(/\s+/).filter(Boolean).every((token) => haystack.includes(token))
 }
 
-// الاعتماد بيتحدد من reviewed_at، مش من status.
-// status بتتكتب تلقائياً من خدمة الـ AI (indexed / skipped / failed) وملهاش
-// علاقة بالمراجعة الأكاديمية، فمادة "skipped" أو "indexed" تفضل مستنية اعتماد
-// لحد ما الأكاديمي أو المراجِع يعتمدها فعلاً.
+// Approval is decided by reviewed_at, not by status.
+// status is written automatically by the AI service (indexed / skipped / failed)
+// and has nothing to do with academic review, so a "skipped" or "indexed"
+// material stays pending until an academic or reviewer actually approves it.
 const isReviewed = (item) => Boolean(item.reviewed_at || item.reviewer?.name || item.reviewer_name)
 
 const needsReview = (item) => !isReviewed(item)
@@ -61,8 +61,8 @@ const formatUploadTime = (value) => {
   return `${day} ${month} ${year}, ${time}`
 }
 
-// الشارة بتعرض حالة الاعتماد — دي اللي تهم المدرّس والأكاديمي.
-// حالة الفهرسة بتظهر كسطر ثانوي تحتها.
+// The badge shows approval state — that is what the instructor and the academic
+// care about. Indexing state appears as a secondary line beneath it.
 const approvalLabel = (item) => {
   if (String(item.status || '').toLowerCase() === 'failed') return 'Rejected'
   return isReviewed(item) ? 'Approved' : 'Pending approval'
@@ -73,7 +73,7 @@ const approvalTone = (item) => {
   return isReviewed(item) ? 'mint' : 'amber'
 }
 
-// "Skipped" معناها إن نفس المحتوى متفهرس قبل كده، مش إن حاجة فشلت.
+// "Skipped" means the same content was already indexed, not that anything failed.
 const indexingLabel = (status) => {
   const value = String(status || '').toLowerCase()
   if (value === 'skipped') return 'Already indexed'

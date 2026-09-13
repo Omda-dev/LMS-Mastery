@@ -6,13 +6,13 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * التوفيق بين شكلين مختلفين لجدول chat_messages:
+ * Reconciles two different shapes of the chat_messages table:
  *
- *  - خدمة الـ AI (sql/schema.sql) بتكتب وتقرا عمود `messages` (jsonb).
- *  - ChatController بيكتب صف لكل رسالة بأعمدة `role` و `content`.
+ *  - The AI service (sql/schema.sql) reads and writes a `messages` column (jsonb).
+ *  - ChatController writes one row per message, with `role` and `content`.
  *
- * الميجريشن بتخلي العمودين الجديدين اختياريين وبتدي `messages` قيمة افتراضية
- * عشان الكتابة من أي ناحية ما تكسرش قيد NOT NULL.
+ * This makes the two newer columns optional and gives `messages` a default, so
+ * a write from either side cannot break a NOT NULL constraint.
  */
 return new class extends Migration
 {
@@ -36,7 +36,7 @@ return new class extends Migration
             DB::statement('ALTER TABLE chat_messages ALTER COLUMN messages DROP NOT NULL');
         }
 
-        // خدمة الـ AI بتعمل thread_id NOT NULL، وLaravel بيسيبه فاضي أحياناً.
+        // The AI service declares thread_id NOT NULL; Laravel sometimes leaves it empty.
         if (Schema::hasColumn('chat_messages', 'thread_id')) {
             DB::statement('ALTER TABLE chat_messages ALTER COLUMN thread_id DROP NOT NULL');
         }

@@ -173,8 +173,9 @@ class ChatController extends Controller
         ));
         $rawMaterialNames = array_values(array_diff($materialIds, $materialRecordIds));
 
-        // خدمة الـ AI بترجّع تسمية مركّبة: "Module 1 — Session 1 Deck — file.pdf".
-        // اسم الملف هو الجزء الأخير، وهو اللي بيطابق learning_materials.
+        // The AI service returns a compound label: "Module 1 — Session 1 Deck —
+        // file.pdf". The filename is the last part, and that is what matches
+        // learning_materials.
         $extractFilename = static function (string $label): string {
             if (str_contains($label, ' — ')) {
                 $parts = explode(' — ', $label);

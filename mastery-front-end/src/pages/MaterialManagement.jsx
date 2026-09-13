@@ -41,8 +41,9 @@ export default function MaterialManagement() {
   const awaitingApproval = remote.items.filter((item) => ['processing', 'pending', 'in_review', ''].includes(String(item.status || '').toLowerCase())).length
   const pendingDeletion = remote.items.filter((item) => item.deletion_status === 'requested').length
 
-  // رفع الملف الواحد ورفع المجلد الاتنين بيرجّعوا مصفوفة من الـ API،
-  // فلازم نفردها وإلا الصف يتحط كمصفوفة ويظهر من غير اسم.
+  // Both single-file and folder uploads come back from the API as an array, so it
+  // has to be flattened — otherwise the row is stored as an array and renders with
+  // no name.
   const addMaterial = (material) => remote.setItems((items) => [
     ...(Array.isArray(material) ? material : [material]),
     ...items,

@@ -5,7 +5,7 @@ import { Modal } from '../ui'
 
 const fieldClass = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400'
 
-// لازم تفضل مطابقة لـ UpdateLearningMaterialRequest
+// Must stay in step with UpdateLearningMaterialRequest
 const ALLOWED_EXTENSIONS = [
   'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'tsv',
   'json', 'yaml', 'yml', 'xml', 'ipynb', 'md', 'markdown', 'txt', 'rst',

@@ -13,9 +13,9 @@ use Illuminate\Validation\Rule;
 class AcademicStructureController extends Controller
 {
     /**
-     * أسامي الدبلومات والكورسات والسيشنز بتتحول لـ slug وبتتبعت للـ AI service،
-     * فلازم تفضل لاتينية. مسموح بحروف وأرقام ومسافات و - و _ بس، ولازم يكون فيها
-     * حرف واحد على الأقل عشان اسم زي "123" ما يعديش.
+     * Diploma, course and session titles are slugged and sent to the AI
+     * service, so they have to stay latin: letters, digits, spaces, "-" and "_"
+     * only, with at least one letter so a title like "123" is rejected.
      */
     private const TITLE_PATTERN = '/^(?=.*[A-Za-z])[A-Za-z0-9 _-]+$/';
 

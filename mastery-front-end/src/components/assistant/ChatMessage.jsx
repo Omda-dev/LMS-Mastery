@@ -43,7 +43,7 @@ export function ChatMessage({ message }) {
               <button
                 key={source.id || source.url}
                 onClick={() => setPreview(source)}
-                title="فتح المادة"
+                title="Open material"
                 className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-semibold text-slate-500 transition hover:border-mint-400 hover:text-mint-500"
               >
                 <FileText size={12} />

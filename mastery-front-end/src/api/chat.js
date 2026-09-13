@@ -35,8 +35,9 @@ export const sendChatMessage = async (message, extras = {}) => {
   }
 }
 
-// الباك إند بيرجّع url بادئة بـ /api، و baseURL بتاع axios بينتهي بـ /api كمان،
-// فلازم نشيل البادئة وإلا الطلب يروح على /api/api/... ويرجع 404.
+// The backend returns a url prefixed with /api, and the axios baseURL already
+// ends in /api, so the prefix has to come off — otherwise the request goes to
+// /api/api/... and 404s.
 const materialPath = (source) => String(source?.url || '').replace(/^\/?api\//, '/')
 
 const EXTENSION_TYPES = {
@@ -58,31 +59,34 @@ const EXTENSION_TYPES = {
 export const materialExtension = (source) =>
   (String(source?.title || source?.url || '').split('.').pop() || '').toLowerCase()
 
-// لينك مباشر بيعرض الملف بدل ما ينزّله. الـ PDF والصور بيتفتحوا بيه على طول
-// من غير blob — المتصفح بيجيبه بنفسه بالكوكيز، وبيقدر يجيبه على أجزاء، والعارض
-// بيشتغل معاه عادي حتى لو الملف كبير.
+// A direct link that displays the file rather than downloading it. PDFs and
+// images open straight from it with no blob: the browser fetches it itself with
+// the cookies, can request ranges, and the viewer works even on a large file.
 export const materialInlineUrl = (source) =>
   `${API_BASE_URL}${materialPath(source)}?inline=1`
 
-// التنزيل بقى لينك عادي بدل ما نجيب الملف بجافاسكريبت ونعمله anchor مخفي —
-// الطريقة القديمة بتفشل ساعات لأن الضغطة بتحصل بعد ما الـ fetch يخلص،
-// فالمتصفح بيعتبرها مش نابعة من المستخدم ويمنعها.
+// Downloading is a plain link now, rather than fetching the file in JavaScript
+// and clicking a hidden anchor. That older approach fails intermittently: the
+// click happens after the fetch resolves, so the browser no longer treats it as
+// user-initiated and blocks it.
 export const materialDownloadUrl = (source) => `${API_BASE_URL}${materialPath(source)}`
 
-// الملف بيرجع من الباك إند بـ Content-Disposition: attachment، فلو فتحناه على طول
-// المتصفح ينزّله. بنجيبه blob وناخد نسخة بالنوع الصح عشان نقدر نعرضه جوه النظام.
+// The backend sends the file with Content-Disposition: attachment, so opening it
+// directly would download it. Fetching it as a blob and re-typing that copy is
+// what lets it be displayed inside the portal.
 export const fetchChatMaterial = async (source) => {
   if (!source?.url || source.url === '#') throw new Error('This material has no file attached.')
 
-  // arraybuffer مش blob: بيرجّع البايتات زي ما هي بالظبط، من غير ما نعتمد على
-  // النوع اللي السيرفر بعته — ودا مهم عشان الـ PDF يفضل سليم بايت ببايت.
+  // arraybuffer rather than blob: it returns the bytes exactly as they are,
+  // without depending on the type the server reported — which is what keeps a PDF
+  // intact byte for byte.
   const response = await api.get(materialPath(source), {
     responseType: 'arraybuffer',
     timeout: 120000,
   })
   const extension = materialExtension(source)
   const headerType = String(response.headers?.['content-type'] || '').split(';')[0].trim()
-  // نوع الهيدر بيبقى octet-stream كتير، فالامتداد أدق منه لما يكون معروف.
+  // The header type is often octet-stream, so a known extension is more reliable.
   const type = EXTENSION_TYPES[extension]
     || (headerType && headerType !== 'application/octet-stream' ? headerType : '')
     || 'application/octet-stream'

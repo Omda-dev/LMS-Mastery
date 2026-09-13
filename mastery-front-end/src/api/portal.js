@@ -77,8 +77,8 @@ export const listAcademicGroups = async (diplomaId) => {
 
 export const updateMaterial = (id, body) => apiRequest(`${portalPaths.materials}/${id}`, { method: 'PATCH', body })
 
-// استبدال الملف نفسه لازم multipart، و PHP مبيقراش body مع PATCH،
-// فبنبعت POST مع _method=PATCH (طريقة Laravel المعتادة).
+// Replacing the file itself needs multipart, and PHP does not read a body on
+// PATCH, so this posts with _method=PATCH — the usual Laravel spoofing.
 export const replaceMaterialFile = (id, fields, file) => {
   const formData = new FormData()
   formData.append('_method', 'PATCH')

@@ -13,7 +13,8 @@ import { sessionOptions } from '../../utils/academicOptions'
 export const InstructorHome = ({ onNavigate }) => {
   const remote = useCollection(portalPaths.instructorMaterials)
   const items = remote.items
-  // الرفع بيرجّع مصفوفة من الـ API، فلازم نفردها وإلا الصف يظهر من غير اسم.
+  // An upload comes back from the API as an array, so it has to be flattened —
+  // otherwise the row renders with no name.
   const add = (material) => remote.setItems((current) => [
     ...(Array.isArray(material) ? material : [material]),
     ...current,

@@ -7,7 +7,7 @@ const INLINE_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg']
 
 const TEXT_EXTENSIONS = ['txt', 'md', 'csv', 'json', 'py', 'sql', 'yml', 'yaml', 'log']
 
-// خلايا الـ notebook بتخزن الكود كمصفوفة سطور أو كنص واحد.
+// Notebook cells store their source either as an array of lines or as one string.
 const joinSource = (source) => (Array.isArray(source) ? source.join('') : String(source || ''))
 
 const outputText = (output) => {
@@ -65,8 +65,8 @@ function Unsupported({ extension, href, filename }) {
     <div className="grid place-items-center gap-3 py-14 text-center">
       <FileWarning size={28} className="text-slate-300" />
       <p className="text-sm text-slate-500">
-        {extension ? `ملفات ${extension.toUpperCase()} ` : 'النوع دا '}
-        مش بيتعرض في المتصفح.
+        {extension ? `${extension.toUpperCase()} files ` : 'This file type '}
+        cannot be displayed in the browser.
       </p>
       <a
         href={href}
@@ -74,7 +74,7 @@ function Unsupported({ extension, href, filename }) {
         className="flex items-center gap-1.5 rounded-lg bg-ink-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-ink-950"
       >
         <Download size={13} />
-        تحميل الملف
+        Download file
       </a>
     </div>
   )
@@ -92,10 +92,11 @@ export function MaterialPreview({ source, onClose }) {
       .then(async ({ blob }) => {
         if (cancelled) return
 
-        // الـ PDF والصور كانوا بيتفتحوا من رابط الباك إند مباشرة، والمتصفح كان
-        // بيتعامل مع تنقل الـ iframe كتحميل ويلغيه — فالإطار يفضل فاضي والملف
-        // مينزلش. بنجيب البايتات بنفس الطلب اللي شغال مع باقي الأنواع وبنعرضها
-        // من blob محلي، فمفيش تنقل يتلغي أصلاً.
+        // PDFs and images used to open straight from the backend URL, and the
+        // browser treated the iframe navigation as a download and cancelled it —
+        // leaving the frame blank and nothing downloaded. Fetching the bytes with
+        // the same request the other types already use, and rendering from a local
+        // blob, means there is no navigation to cancel.
         if (INLINE_EXTENSIONS.includes(extension)) {
           objectUrl = URL.createObjectURL(blob)
           setState({
@@ -126,7 +127,7 @@ export function MaterialPreview({ source, onClose }) {
         setState({ status: 'ready', kind: 'unsupported', blob, extension })
       })
       .catch((error) => {
-        if (!cancelled) setState({ status: 'error', message: error.message || 'تعذر فتح الملف.' })
+        if (!cancelled) setState({ status: 'error', message: error.message || 'This file could not be opened.' })
       })
 
     return () => {
@@ -138,11 +139,11 @@ export function MaterialPreview({ source, onClose }) {
   const actionClass = 'flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-500 transition hover:border-mint-400 hover:text-mint-500'
 
   return (
-    <Modal title={source.title || 'المادة'} onClose={onClose} maxWidth="max-w-5xl">
+    <Modal title={source.title || 'Material'} onClose={onClose} maxWidth="max-w-5xl">
       {state.status === 'loading' && (
         <div className="grid place-items-center gap-3 py-16 text-slate-400">
           <Loader2 size={22} className="animate-spin" />
-          <p className="text-xs">جاري فتح الملف…</p>
+          <p className="text-xs">Opening file…</p>
         </div>
       )}
 
@@ -158,11 +159,11 @@ export function MaterialPreview({ source, onClose }) {
           <div className="flex justify-end gap-2">
             <a href={materialInlineUrl(source)} target="_blank" rel="noopener" className={actionClass}>
               <ExternalLink size={13} />
-              تبويب جديد
+              New tab
             </a>
             <a href={materialDownloadUrl(source)} download={source.title || ''} className={actionClass}>
               <Download size={13} />
-              تحميل
+              Download
             </a>
           </div>
 
@@ -182,7 +183,7 @@ export function MaterialPreview({ source, onClose }) {
             <div className="max-h-[72vh] overflow-y-auto rounded-xl border border-slate-200">
               {state.cells.length
                 ? state.cells.map((cell, index) => <NotebookCell key={index} cell={cell} />)
-                : <p className="p-6 text-center text-sm text-slate-400">الـ notebook فاضي.</p>}
+                : <p className="p-6 text-center text-sm text-slate-400">This notebook is empty.</p>}
             </div>
           )}
 

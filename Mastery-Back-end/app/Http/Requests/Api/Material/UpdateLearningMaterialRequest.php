@@ -46,7 +46,7 @@ class UpdateLearningMaterialRequest extends FormRequest
         $allowedExtensions = 'pdf,doc,docx,ppt,pptx,xls,xlsx,csv,tsv,json,yaml,yml,xml,ipynb,md,markdown,txt,rst,py,java,cpp,c,cs,js,ts,jsx,tsx,go,rs,sh,kt,swift,php,rb,sql,html,css';
 
         return [
-            // استبدال الملف اختياري — التعديل بيشتغل على البيانات لوحدها برضه.
+            // Replacing the file is optional — an edit may change metadata alone.
             'file' => [
                 'sometimes',
                 'file',
