@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\QuestionDifficulty;
+use App\Enums\QuestionReviewAction;
 use App\Enums\QuestionSource;
 use App\Enums\QuestionStatus;
 use App\Enums\QuestionType;
@@ -11,6 +12,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Question extends Model
 {
@@ -99,6 +101,32 @@ class Question extends Model
         return $this->hasMany(QuestionReview::class);
     }
 
+    /**
+     * Editor-metadata source (product intent §5): the most recent
+     * AI_GENERATED_QUESTION_EDITED audit row for this question, if any —
+     * derived from the existing question_reviews history rather than a new
+     * column. "Latest of many" so it stays eager-loadable in one extra query
+     * (->with(['creator', 'reviewer', 'latestAiEdit.reviewer'])) instead of
+     * N+1 per row in a list response (QuestionController::index(),
+     * QuestionReviewController::index()).
+     */
+    public function latestAiEdit(): HasOne
+    {
+        // Deliberately NOT ->latestOfMany(): Eloquent's ofMany()/latestOfMany()
+        // always also aggregates MAX($this->getKeyName()) as an internal
+        // tiebreaker, and question_reviews' primary key is a UUID (HasUuids)
+        // — Postgres has no MAX(uuid), so that call 500s. Instead this uses
+        // the classic hasOne()+orderByDesc() "latest related row" pattern:
+        // eager-loading a HasOne runs ONE query across every parent
+        // (`WHERE question_id IN (...) ORDER BY reviewed_at DESC`), and
+        // HasOne::match() keeps only the first row per question_id from that
+        // ordered result — i.e. the latest one — with no N+1 and no UUID
+        // aggregate involved.
+        return $this->hasOne(QuestionReview::class)
+            ->where('action', QuestionReviewAction::AI_GENERATED_QUESTION_EDITED->value)
+            ->orderByDesc('reviewed_at');
+    }
+
     public function exposures(): HasMany
     {
         return $this->hasMany(QuestionExposure::class);
@@ -157,17 +185,28 @@ class Question extends Model
         return array_values($this->options);
     }
 
+    /**
+     * Generation-acceptance audit fix: this used to also treat
+     * `status=draft AND source IN [ai, ai_generated]` as practice-eligible.
+     * That combination was unreachable by any real code path before the
+     * generation-acceptance workflow existed (the only writer of
+     * source=ai, QuestionBankQuestionMapper, always wrote status=in_review)
+     * — it was a speculative branch that never had real data. Direct AI
+     * generation (DirectQuestionGenerationController) is now the first
+     * production path that creates draft+ai rows, and there they mean "a
+     * Question Bank draft awaiting the generating user's own
+     * QuestionController::acceptGenerated() decision" — the opposite of
+     * "safe to show a student right now". A question generation-accepted to
+     * IN_REVIEW is likewise never eligible here (in_review was never in
+     * this scope, before or after this fix).
+     *
+     * Only the two genuinely intentional statuses remain eligible:
+     * APPROVED (normal governance) and PRACTICE (reserved for a future,
+     * deliberate practice-only AI workflow — QuestionStatus::PRACTICE is
+     * defined but not yet written anywhere; do not remove it).
+     */
     public function scopeEligibleForPractice(Builder $query): Builder
     {
-        return $query->where(function (Builder $inner) {
-            $inner->whereIn('status', [QuestionStatus::APPROVED->value, QuestionStatus::PRACTICE->value])
-                ->orWhere(function (Builder $aiDraft) {
-                    $aiDraft->where('status', QuestionStatus::DRAFT->value)
-                        ->whereIn('source', [
-                            QuestionSource::AI->value,
-                            QuestionSource::AI_GENERATED->value,
-                        ]);
-                });
-        });
+        return $query->whereIn('status', [QuestionStatus::APPROVED->value, QuestionStatus::PRACTICE->value]);
     }
 }

@@ -170,20 +170,36 @@ class QuestionGovernanceApiTest extends TestCase
         ]);
     }
 
+    /**
+     * Generation-acceptance audit fix: `status=draft AND source=ai` used to
+     * also be practice-eligible — safe only while that combination was
+     * unreachable by any real code path. Direct AI generation
+     * (DirectQuestionGenerationController) now genuinely produces it, where
+     * it means "awaiting the generating user's own acceptance", not "safe
+     * for a student to see" — so it must be excluded here. `in_review`
+     * (the post-acceptance status) was never eligible either way. Only the
+     * two genuinely intentional statuses, APPROVED and the still-reserved
+     * PRACTICE, remain eligible.
+     */
     public function test_practice_and_graded_eligibility_scopes_follow_governance(): void
     {
         [$instructor, $topic] = $this->instructorAndTopic();
         $approved = $this->question($instructor, $topic, QuestionStatus::APPROVED);
+        $practiceStatus = $this->question($instructor, $topic, QuestionStatus::PRACTICE, 'ai');
         $aiDraft = $this->question($instructor, $topic, QuestionStatus::DRAFT, 'ai');
+        $aiInReview = $this->question($instructor, $topic, QuestionStatus::IN_REVIEW, 'ai');
         $humanDraft = $this->question($instructor, $topic, QuestionStatus::DRAFT);
         $aiRejected = $this->question($instructor, $topic, QuestionStatus::REJECTED, 'ai');
 
         $owned = Question::query()->where('created_by', $instructor->id);
 
         $this->assertEqualsCanonicalizing([$approved->id], (clone $owned)->eligibleForGraded()->pluck('id')->all());
-        $this->assertEqualsCanonicalizing([$approved->id, $aiDraft->id], (clone $owned)->eligibleForPractice()->pluck('id')->all());
-        $this->assertNotContains($humanDraft->id, (clone $owned)->eligibleForPractice()->pluck('id')->all());
-        $this->assertNotContains($aiRejected->id, (clone $owned)->eligibleForPractice()->pluck('id')->all());
+        $eligibleForPractice = (clone $owned)->eligibleForPractice()->pluck('id')->all();
+        $this->assertEqualsCanonicalizing([$approved->id, $practiceStatus->id], $eligibleForPractice);
+        $this->assertNotContains($aiDraft->id, $eligibleForPractice, 'An unaccepted AI generation draft must not be practice-visible.');
+        $this->assertNotContains($aiInReview->id, $eligibleForPractice, 'A generation-accepted (in_review) AI question must not become practice-visible merely because it was accepted.');
+        $this->assertNotContains($humanDraft->id, $eligibleForPractice);
+        $this->assertNotContains($aiRejected->id, $eligibleForPractice);
     }
 
     private function instructorAndTopic(): array

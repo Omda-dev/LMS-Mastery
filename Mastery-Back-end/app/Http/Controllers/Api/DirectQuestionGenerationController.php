@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\QuestionStatus;
 use App\Exceptions\QuestionBankGenerationException;
 use App\Exceptions\QuestionBankServiceException;
 use App\Exceptions\QuestionBankTargetException;
@@ -28,9 +29,18 @@ use Symfony\Component\HttpFoundation\Response as HttpResponse;
  * assessment. Phase QB-UX-3: one or more Topics, each with its own difficulty
  * counts and session scope (all Topics must share one diploma — see
  * QuestionBankGenerationRequestBuilder::resolveSingleDiploma()). Same
- * services, same importer, same governance as the assessment-driven
- * endpoint: generated questions land as source = ai, status = in_review and
- * enter the existing QuestionReview queue.
+ * services, same importer as the assessment-driven endpoint, but a
+ * DELIBERATELY DIFFERENT initial status: generated questions land as
+ * source = ai, status = DRAFT (not in_review) — this is the "generation
+ * acceptance" workflow (see QuestionController::acceptGenerated()). The
+ * generating Instructor/Academic reviews/edits each one in
+ * GenerateWithAiModal's results screen and explicitly accepts the ones they
+ * want, which is what actually moves a question into the governance
+ * QuestionReview queue (draft -> in_review). A question never touched in the
+ * modal simply stays draft — never silently deleted, never governance-
+ * approved. This is intentionally NOT the same initial status
+ * AiQuestionGenerationController (assessment-blueprint-driven generation)
+ * uses — that endpoint is unchanged and still imports straight to in_review.
  */
 class DirectQuestionGenerationController extends Controller
 {
@@ -82,8 +92,10 @@ class DirectQuestionGenerationController extends Controller
             return $this->error($e->getMessage(), $e->status, ['reason' => $e->reason]);
         }
 
-        // 4. Import inline (shared importer, shared governance rules).
-        $result = $this->importer->import($aiResponse, $plan, $request->user());
+        // 4. Import inline (shared importer, shared mapper) — DRAFT, not the
+        //    importer's IN_REVIEW default, so this batch starts in the
+        //    generation-acceptance workflow (see class docblock).
+        $result = $this->importer->import($aiResponse, $plan, $request->user(), QuestionStatus::DRAFT);
 
         return $this->respondWithGeneratedQuestions($result, $request);
     }
@@ -162,7 +174,10 @@ class DirectQuestionGenerationController extends Controller
                     $status = $event['status'] ?? null;
 
                     if ($status === 'completed') {
-                        $emit($this->completedEventPayload($importer->import($event, $plan, $user)));
+                        // Same draft-first semantics as generate() above — see
+                        // this class's docblock. Streaming and non-streaming
+                        // direct generation must stay aligned.
+                        $emit($this->completedEventPayload($importer->import($event, $plan, $user, QuestionStatus::DRAFT)));
 
                         return;
                     }
@@ -222,7 +237,7 @@ class DirectQuestionGenerationController extends Controller
         }
 
         return array_merge(['status' => 'completed', 'progress' => 100], $result->counts(), [
-            'message' => 'Questions generated and queued for review',
+            'message' => 'Questions generated — edit or accept each one to send it to review',
             'skipped' => $result->skipped,
             'questions' => AiGeneratedQuestionResource::collection($result->imported)->resolve(request()),
         ]);

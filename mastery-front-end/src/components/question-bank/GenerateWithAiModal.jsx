@@ -1,7 +1,9 @@
-import { AlertTriangle, CheckCircle2, Loader2, Sparkles, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Loader2, Pencil, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { acceptGeneratedQuestion } from '../../api/assessmentCore'
 import { generateQuestionsWithAi, streamQuestionsWithAi } from '../../api/questionBank'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, nestedFieldError } from '../../domain/formErrors'
+import { mergeUpdatedQuestion, resolveAcceptanceState } from '../../domain/generationAcceptance'
 import { FieldError, Modal, Pill } from '../ui'
 import {
   createEmptyGenerationForm,
@@ -13,6 +15,7 @@ import {
   topicSubtotal,
   validateGenerationForm,
 } from './aiGeneration'
+import { QuestionEditor } from './QuestionEditor'
 import { TYPE_LABELS } from './questionForm'
 
 const inputClass = 'h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400'
@@ -153,7 +156,15 @@ function CountGrid({ title, entries, counts, total, onChange, disabled, error })
   )
 }
 
-function ResultCard({ question }) {
+// Generation acceptance (product intent): each card's own "Approve" is the
+// generating user accepting THIS AI-generated question into the existing
+// review workflow (draft -> in_review) — it is NOT governance approval
+// (that stays Content Reviewer/Academic Administrator, later, in Question
+// Review). The title/tooltip below exist specifically so the two are never
+// confused.
+function ResultCard({ question, acceptance, onEdit, onApprove }) {
+  const state = resolveAcceptanceState(question, acceptance)
+
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3">
       <p className="line-clamp-2 text-xs font-semibold text-ink-950" title={question.text}>{question.text}</p>
@@ -161,7 +172,28 @@ function ResultCard({ question }) {
         <Pill tone="slate">{TYPE_LABELS[question.type] || question.type}</Pill>
         <Pill tone="slate">{question.topic?.name || 'Topic'}</Pill>
         <Pill tone="slate">{capitalize(question.difficulty)}</Pill>
-        <Pill tone="amber">In Review</Pill>
+        {state.accepted ? <Pill tone="mint">Accepted · In review</Pill> : <Pill tone="amber">Draft · awaiting your review</Pill>}
+      </div>
+      {state.error && <p className="mt-2 text-[11px] font-semibold text-rose-600">{state.error}</p>}
+      <div className="mt-3 flex justify-end gap-2 border-t border-slate-100 pt-2.5">
+        <button
+          type="button" disabled={state.accepted || state.busy} onClick={() => onEdit(question)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 transition hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Pencil size={12} /> Edit
+        </button>
+        <button
+          type="button" disabled={state.accepted || state.busy} onClick={() => onApprove(question)}
+          title="Accept this AI-generated question into the existing Question Bank review workflow — this is not the final governance approval."
+          // Branded disabled state, never a generic gray: mint/emerald for
+          // the completed ("accepted") case (a positive outcome, distinct
+          // from the burgundy "blocked" disabled pattern used elsewhere in
+          // this app), consistent with this codebase's `Pill tone="mint"`
+          // convention for approved/ready states.
+          className="rounded-lg border-2 px-3 py-1.5 text-[11px] font-bold shadow-sm transition disabled:cursor-not-allowed disabled:shadow-none enabled:border-transparent enabled:bg-ink-900 enabled:text-white enabled:hover:bg-ink-800 disabled:border-mint-400 disabled:bg-mint-50 disabled:text-mint-700"
+        >
+          {state.label}
+        </button>
       </div>
     </div>
   )
@@ -169,21 +201,22 @@ function ResultCard({ question }) {
 
 // Compact post-generation summary (Part M/N) — replaces the old full
 // QuestionTable reuse. Never shows Marks/Source/Language/Answer/Explanation/
-// generation brief; only what a "sent to review" confirmation needs.
-function ResultsView({ result, onGenerateMore, onNavigate, onClose }) {
+// generation brief; only what an "accept this one" decision needs.
+function ResultsView({ result, acceptanceById, onEdit, onApprove, onGenerateMore, onNavigate, onClose }) {
   return (
     <Modal title={result.benignNoop ? 'Nothing new to add' : 'AI generation complete'} onClose={onClose} maxWidth="max-w-[960px]">
       <div className="space-y-4">
         {result.benignNoop ? (
           <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
             <AlertTriangle size={18} className="mt-0.5 shrink-0 text-slate-400" />
-            <p>No new questions were added because these AI questions were already imported and are in review.</p>
+            <p>No new questions were added because these AI questions are already in your Question Bank.</p>
           </div>
         ) : (
           <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
             <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-emerald-600" />
             <div className="space-y-1 text-sm text-emerald-800">
-              <p className="font-bold">{result.totalImported} of {result.totalGenerated} questions sent to review.</p>
+              <p className="font-bold">{result.totalImported} of {result.totalGenerated} questions generated.</p>
+              <p className="text-xs font-semibold text-emerald-700">Edit any of them, then Approve the ones you want to send into the review workflow. Untouched questions stay as drafts — nothing is sent to review automatically.</p>
               {result.partial && (
                 <p className="text-xs font-semibold text-amber-700">
                   {result.totalGenerated - result.totalImported} not imported
@@ -197,7 +230,12 @@ function ResultsView({ result, onGenerateMore, onNavigate, onClose }) {
         {!!result.questions.length && (
           <div className="max-h-[50vh] overflow-y-auto pr-1">
             <div className="grid gap-2 sm:grid-cols-2">
-              {result.questions.map((question) => <ResultCard key={question.id} question={question} />)}
+              {result.questions.map((question) => (
+                <ResultCard
+                  key={question.id} question={question} acceptance={acceptanceById[question.id]}
+                  onEdit={onEdit} onApprove={onApprove}
+                />
+              ))}
             </div>
           </div>
         )}
@@ -219,7 +257,7 @@ function ResultsView({ result, onGenerateMore, onNavigate, onClose }) {
 // (QuestionBank.jsx) and passed down, never re-derived here, so the "Go to
 // question review" action never appears for a role (Instructor) that cannot
 // open that page — no dead link after a successful generation.
-export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGenerated, canReachReview = false }) {
+export function GenerateWithAiModal({ modules = [], topics = [], onClose, onNavigate, onGenerated, canReachReview = false }) {
   const [form, setForm] = useState(createEmptyGenerationForm)
   const [status, setStatus] = useState('configuring')
   const [error, setError] = useState('')
@@ -229,10 +267,24 @@ export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGener
   // (questions/generate-stream) — null until the first event arrives, and
   // only ever set while `status === 'submitting'`.
   const [streamEvent, setStreamEvent] = useState(null)
+  // Generation acceptance: per-question request state for the results
+  // screen's Approve button ({[questionId]: {status: 'accepting'|'error', error?}}) —
+  // a plain object keyed by id, not a Set/Map, so it's trivial to spread and
+  // update one entry without disturbing the others (the exact "editing/
+  // approving Q2 must not affect the other nine" requirement).
+  const [acceptanceById, setAcceptanceById] = useState({})
+  // The generated question currently open in QuestionEditor, or null. Kept
+  // as the canonical (already-persisted) question object itself — editing a
+  // generated draft reuses the exact same endpoint/component as editing any
+  // other question, since it already is a real Question row by this point.
+  const [editingQuestion, setEditingQuestion] = useState(null)
   // A second POST would generate a second batch of questions, so the guard is a
   // ref rather than state: it blocks re-entry before React re-renders.
   const inFlight = useRef(false)
   const abortRef = useRef(null)
+  // Prevents a true double-click from firing two accept-generated requests
+  // before React re-renders the disabled button (mirrors `inFlight` above).
+  const acceptingRef = useRef(new Set())
 
   // Abort an in-flight generation if the modal unmounts (navigation / close).
   useEffect(() => () => abortRef.current?.abort(), [])
@@ -368,19 +420,72 @@ export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGener
     setError('')
     setFieldErrors({})
     setStreamEvent(null)
+    setAcceptanceById({})
+    setEditingQuestion(null)
     setStatus('configuring')
+  }
+
+  // Generation acceptance — NOT governance approval (see this file's other
+  // comments and QuestionController::acceptGenerated()'s docblock). Updates
+  // only this one card's local state; every other generated question in
+  // `result.questions` is untouched.
+  const approveGenerated = async (question) => {
+    if (acceptingRef.current.has(question.id)) return
+    acceptingRef.current.add(question.id)
+    setAcceptanceById((current) => ({ ...current, [question.id]: { status: 'accepting' } }))
+    try {
+      const updated = await acceptGeneratedQuestion(question.id)
+      setResult((current) => current && { ...current, questions: mergeUpdatedQuestion(current.questions, updated) })
+      setAcceptanceById((current) => ({ ...current, [question.id]: { status: 'idle' } }))
+    } catch (failure) {
+      // A 409 means "no longer awaiting acceptance" — most commonly this
+      // exact question already succeeded (a retried request after a dropped
+      // response, or a genuine double click that got through). Treat that
+      // as already-accepted rather than an error: it is the truth.
+      if (failure.status === 409) {
+        setResult((current) => current && {
+          ...current,
+          questions: current.questions.map((entry) => entry.id === question.id ? { ...entry, status: 'in_review' } : entry),
+        })
+        setAcceptanceById((current) => ({ ...current, [question.id]: { status: 'idle' } }))
+      } else {
+        setAcceptanceById((current) => ({ ...current, [question.id]: { status: 'error', error: failure.message || 'Could not accept this question. Try again.' } }))
+      }
+    } finally {
+      acceptingRef.current.delete(question.id)
+    }
+  }
+
+  const editGenerated = (question) => setEditingQuestion(question)
+
+  const editSaved = (saved) => {
+    setEditingQuestion(null)
+    if (!saved) return
+    setResult((current) => current && { ...current, questions: mergeUpdatedQuestion(current.questions, saved) })
   }
 
   const busy = status === 'submitting'
 
   if (status === 'success' && result) {
     return (
-      <ResultsView
-        result={result}
-        onGenerateMore={generateMore}
-        onNavigate={canReachReview ? onNavigate : undefined}
-        onClose={onClose}
-      />
+      <>
+        <ResultsView
+          result={result}
+          acceptanceById={acceptanceById}
+          onEdit={editGenerated}
+          onApprove={approveGenerated}
+          onGenerateMore={generateMore}
+          onNavigate={canReachReview ? onNavigate : undefined}
+          onClose={onClose}
+        />
+        {/* Stacked on top of the results modal — the same established pattern
+            QuestionReview.jsx already uses (ReviewDetails + QuestionEditor
+            simultaneously) — so approving/reviewing the rest of the batch
+            is never lost while one question is being edited. */}
+        {editingQuestion && (
+          <QuestionEditor question={editingQuestion} topics={topics} busy={false} onClose={() => setEditingQuestion(null)} onSaved={editSaved} />
+        )}
+      </>
     )
   }
 
@@ -390,7 +495,7 @@ export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGener
     <Modal title="Generate with AI" onClose={busy ? () => {} : onClose} maxWidth="max-w-[960px]">
       <form onSubmit={submit} className="space-y-5" noValidate>
         <p className="text-[11px] font-semibold text-slate-400">
-          Generated questions enter the existing review workflow as In Review. They are not available for graded work until a reviewer approves them.
+          Generated questions start as drafts on the next screen — edit and approve the ones you want, then a Content Reviewer or Academic Administrator still has to approve them before they're available for graded work.
         </p>
         {error && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
         {busy && streamEvent && streamEvent.status !== 'completed' && streamEvent.status !== 'error' && (

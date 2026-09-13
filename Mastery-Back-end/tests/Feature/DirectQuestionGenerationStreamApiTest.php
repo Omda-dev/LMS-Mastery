@@ -193,7 +193,10 @@ class DirectQuestionGenerationStreamApiTest extends TestCase
         $this->assertSame(1, Question::query()->where('ai_question_id', 'stream-q-1')->count());
         $imported = Question::query()->where('ai_question_id', 'stream-q-1')->firstOrFail();
         $this->assertSame('ai', $imported->source->value);
-        $this->assertSame('in_review', $imported->status->value);
+        // Generation-acceptance workflow: streaming direct generation uses
+        // the same draft-first semantics as non-streaming direct generation
+        // (see DirectQuestionGenerationController's class docblock).
+        $this->assertSame('draft', $imported->status->value);
     }
 
     /**
@@ -253,7 +256,7 @@ class DirectQuestionGenerationStreamApiTest extends TestCase
         $this->assertSame('multiple_response', $imported->type->value);
         $this->assertSame(['correct' => ['Alpha', 'Beta']], $imported->correct_answer);
         $this->assertSame('ai', $imported->source->value);
-        $this->assertSame('in_review', $imported->status->value);
+        $this->assertSame('draft', $imported->status->value);
     }
 
     /**

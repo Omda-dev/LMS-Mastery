@@ -2,6 +2,7 @@
 
 namespace App\Policies;
 
+use App\Enums\QuestionSource;
 use App\Enums\QuestionStatus;
 use App\Enums\RoleEnum;
 use App\Models\Question;
@@ -108,6 +109,33 @@ class QuestionPolicy
     public function approve(User $user, Question $question): bool
     {
         return $this->review($user, $question);
+    }
+
+    /**
+     * Generation acceptance (DRAFT -> IN_REVIEW) — deliberately separate from
+     * `review`/`approve` above. This is "I generated this AI question and
+     * want it sent into the governance queue," never "this question is
+     * officially approved." Reuses the exact same permission model as
+     * generating in the first place (QuestionPolicy::create — Instructor or
+     * Academic Administrator, content.create), plus: the actor must be this
+     * specific question's creator and its source must be AI. A Content
+     * Reviewer never gains this just because they can governance-review
+     * questions — `create()`'s role list excludes them entirely, so
+     * isAcademicReviewer()'s usual "any status, always" bypass (used by
+     * `update()` above) is intentionally NOT reused here.
+     *
+     * Deliberately does NOT also require status === DRAFT here — that check
+     * lives in QuestionController::acceptGenerated()'s lock-then-recheck
+     * instead, exactly mirroring retire()/retireAny() below (whose policies
+     * are likewise status-blind, with "already retired" enforced as the
+     * controller's own 409, not a 403). This is what makes a double
+     * accept/retry deterministic: 409, not "forbidden".
+     */
+    public function acceptGenerated(User $user, Question $question): bool
+    {
+        return $this->create($user)
+            && (int) $user->id === (int) $question->created_by
+            && in_array($question->source, [QuestionSource::AI, QuestionSource::AI_GENERATED], true);
     }
 
     public function delete(User $user, Question $question): bool

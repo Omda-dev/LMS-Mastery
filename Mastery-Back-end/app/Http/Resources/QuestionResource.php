@@ -40,6 +40,18 @@ class QuestionResource extends JsonResource
             ] : null),
             'reviewed_at' => $this->reviewed_at?->toISOString(),
             'rejection_reason' => $this->rejection_reason,
+            // Editor metadata (product intent §5): derived from the existing
+            // question_reviews audit history via Question::latestAiEdit() —
+            // no schema change. Only present when the resource was loaded
+            // with that relation (whenLoaded avoids triggering a lazy query
+            // on every response); null when this AI question was never
+            // edited, even when the relation was loaded.
+            'latest_ai_edit' => $this->whenLoaded('latestAiEdit', fn () => $this->latestAiEdit ? [
+                'user_id' => $this->latestAiEdit->reviewer_id,
+                'name' => $this->latestAiEdit->reviewer?->name,
+                'role' => $this->latestAiEdit->reviewer?->getRoleNames()->first(),
+                'edited_at' => $this->latestAiEdit->reviewed_at?->toISOString(),
+            ] : null),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];

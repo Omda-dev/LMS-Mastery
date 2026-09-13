@@ -2,6 +2,7 @@
 
 namespace App\Services\AI;
 
+use App\Enums\QuestionStatus;
 use App\Exceptions\QuestionBankMappingException;
 use App\Models\Question;
 use App\Models\User;
@@ -22,14 +23,21 @@ use Throwable;
  *   - same id twice in this one response     -> skip (duplicate_in_response)
  *   - an ai_question_id row already exists   -> skip (already_imported) — never
  *        touched; Laravel + QuestionReview own that row from then on
- *   - otherwise -> Question::create (source = ai, status = in_review)
+ *   - otherwise -> Question::create (source = ai, status = $initialStatus)
  *
  * The unique constraint on questions.ai_question_id makes the "already exists"
  * check race-safe: a concurrent insert surfaces as UniqueConstraintViolationException
  * and is also reported as already_imported, never as a new import.
  *
- * No approve/reject call is made anywhere; review-state transitions stay the sole
- * responsibility of QuestionReview.
+ * No approve/reject call is made anywhere; governance review-state transitions
+ * (in_review -> approved/rejected via QuestionReviewController::decide()) stay
+ * the sole responsibility of QuestionReview. Generation-acceptance workflow:
+ * the caller decides the initial status (see import()'s $initialStatus param)
+ * — DirectQuestionGenerationController requests DRAFT so the generating
+ * Instructor/Academic can edit/accept in the results modal first
+ * (QuestionController::acceptGenerated() performs the separate, later
+ * draft -> in_review transition); every other caller keeps the long-standing
+ * default of importing straight to IN_REVIEW.
  */
 class QuestionBankImporter
 {
@@ -54,7 +62,7 @@ class QuestionBankImporter
      * `question_snapshot.marks`, set independently by
      * DeterministicAssemblyService at assembly time — untouched by this class.
      */
-    public function import(array $aiResponse, QuestionBankGenerationPlan $plan, User $user): QuestionBankImportResult
+    public function import(array $aiResponse, QuestionBankGenerationPlan $plan, User $user, QuestionStatus $initialStatus = QuestionStatus::IN_REVIEW): QuestionBankImportResult
     {
         /** @var list<mixed> $items */
         $items = is_array($aiResponse['questions'] ?? null) ? $aiResponse['questions'] : [];
@@ -84,7 +92,7 @@ class QuestionBankImporter
             }
 
             try {
-                $attrs = $this->mapper->toAttributes($item, $topic, (int) $user->id);
+                $attrs = $this->mapper->toAttributes($item, $topic, (int) $user->id, $initialStatus);
             } catch (QuestionBankMappingException $e) {
                 $skipped[] = ['ai_question_id' => $aiQuestionId, 'reason' => $e->reason, 'detail' => $e->getMessage()];
                 continue;

@@ -30,6 +30,17 @@ export const listAcademicModules = async (filters = {}) =>
 export const submitQuestionForReview = async (questionId) =>
   asRecord(`/api/questions/${questionId}/submit-review`, { method: 'POST' })
 
+// Generation acceptance — NOT governance approval (QuestionReviewController's
+// decideQuestionReview() above is the separate, unchanged approve/reject
+// path). This is GenerateWithAiModal's per-item "Approve": the generating
+// Instructor/Academic accepts their own AI-generated draft, moving it
+// draft -> in_review so it enters the existing review queue. A 409 means the
+// question is no longer awaiting acceptance (already accepted elsewhere, or
+// a double click/retry) — callers should treat that as "already accepted",
+// never as a hard failure.
+export const acceptGeneratedQuestion = async (questionId) =>
+  asRecord(`/api/questions/${questionId}/accept-generated`, { method: 'POST' })
+
 async function requestWithFallback(paths, options) {
   let lastError
   for (const path of paths) {

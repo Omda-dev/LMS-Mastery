@@ -316,6 +316,7 @@ export default function QuestionBank({ onNavigate }) {
       {generating && (
         <GenerateWithAiModal
           modules={aiModules}
+          topics={topics}
           onNavigate={onNavigate}
           canReachReview={canReachReview}
           onGenerated={loadQuestionBank}

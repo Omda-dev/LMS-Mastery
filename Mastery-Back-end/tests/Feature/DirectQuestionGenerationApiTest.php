@@ -486,9 +486,17 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->assertSame('medium', $response->json('data.questions.0.difficulty'));
     }
 
-    // ---- import / governance --------------------------------------
+    // ---- import / generation acceptance workflow --------------------
 
-    public function test_imported_question_is_ai_in_review_with_correct_topic(): void
+    /**
+     * Generation-acceptance workflow: direct generation (this endpoint)
+     * deliberately imports as DRAFT, not IN_REVIEW — a genuine behavior
+     * change from before this workflow existed. The assessment-driven
+     * endpoint (AiQuestionGenerationApiTest) is unaffected and still imports
+     * straight to IN_REVIEW; see DirectQuestionGenerationController's class
+     * docblock for why the two intentionally differ.
+     */
+    public function test_imported_question_is_ai_draft_with_correct_topic(): void
     {
         $instructor = $this->instructor();
         Sanctum::actingAs($instructor, ['*']);
@@ -498,7 +506,7 @@ class DirectQuestionGenerationApiTest extends TestCase
 
         $q = Question::query()->where('ai_question_id', 'd-1')->firstOrFail();
         $this->assertSame('ai', $q->source->value);
-        $this->assertSame('in_review', $q->status->value);
+        $this->assertSame('draft', $q->status->value);
         $this->assertSame('medium', $q->difficulty->value);
         $this->assertSame($this->topic->id, $q->topic_id);
         $this->assertSame((int) $instructor->id, (int) $q->created_by);
@@ -529,8 +537,8 @@ class DirectQuestionGenerationApiTest extends TestCase
         $fromB = Question::query()->where('ai_question_id', 'topic-b-q')->firstOrFail();
         $this->assertSame($this->topic->id, $fromA->topic_id);
         $this->assertSame($this->secondTopic->id, $fromB->topic_id);
-        $this->assertSame('in_review', $fromA->status->value);
-        $this->assertSame('in_review', $fromB->status->value);
+        $this->assertSame('draft', $fromA->status->value);
+        $this->assertSame('draft', $fromB->status->value);
         $this->assertSame('ai', $fromA->source->value);
         $this->assertSame('ai', $fromB->source->value);
     }
@@ -671,6 +679,6 @@ class DirectQuestionGenerationApiTest extends TestCase
                 'questions' => [['id', 'ai_question_id', 'text', 'type', 'difficulty', 'status', 'source']],
             ],
         ])->assertJsonPath('data.questions.0.source', 'ai')
-          ->assertJsonPath('data.questions.0.status', 'in_review');
+          ->assertJsonPath('data.questions.0.status', 'draft');
     }
 }

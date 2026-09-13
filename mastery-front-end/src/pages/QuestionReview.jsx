@@ -5,6 +5,7 @@ import { QuestionAnswerKey, QuestionEditor } from '../components/question-bank'
 import { TYPE_LABELS } from '../components/question-bank/questionForm'
 import { EmptyState, ListSkeleton, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
+import { normalizeRoleId, roleLabel } from '../context/roles'
 import { useUser } from '../context/UserContext'
 
 const REOPENABLE = ['approved', 'rejected', 'retired', 'archived']
@@ -28,7 +29,25 @@ function ReviewDetails({ question, canApprove, canReject, canEdit, canArchive, c
           {question.rejection_reason && <p className="rounded-xl bg-rose-50 p-3 text-xs text-rose-700"><strong>Rejection reason:</strong> {question.rejection_reason}</p>}
         </div>
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs"><p><strong>Type:</strong> {TYPE_LABELS[question.type] || question.type}</p><p><strong>Topic:</strong> {question.topic?.name}</p><p><strong>Difficulty:</strong> {question.difficulty}</p><p><strong>Marks:</strong> {question.marks}</p><p><strong>Language:</strong> {question.language}</p><p><strong>Source:</strong> {question.source}</p></div>
+          <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs">
+            <p><strong>Type:</strong> {TYPE_LABELS[question.type] || question.type}</p>
+            <p><strong>Topic:</strong> {question.topic?.name}</p>
+            <p><strong>Difficulty:</strong> {question.difficulty}</p>
+            <p><strong>Marks:</strong> {question.marks}</p>
+            <p><strong>Language:</strong> {question.language}</p>
+            <p><strong>Source:</strong> {question.source}</p>
+            {/* Editor metadata (product intent §5) — derived server-side from
+                the existing question_reviews audit history
+                (Question::latestAiEdit()); present only when this AI
+                question was actually edited after generation. Full history
+                stays available in QuestionReview's own governance actions —
+                this is just the latest editor summary. */}
+            {question.latest_ai_edit && (
+              <p className="col-span-2">
+                <strong>Edited by:</strong> {question.latest_ai_edit.name || 'Unknown'} ({roleLabel(normalizeRoleId(question.latest_ai_edit.role))})
+              </p>
+            )}
+          </div>
         </div>
         <div className="md:col-span-2">
           <QuestionAnswerKey type={question.type} answer={question.answer} explanation={question.explanation} />

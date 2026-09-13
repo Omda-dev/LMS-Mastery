@@ -27,7 +27,8 @@ use App\Models\Topic;
  *                             subtype=numeric      -> numeric
  *                             subtype=short_answer -> short_answer
  *               coding     -> code (grading stays manual/review — no execution added here)
- *   source = ai, status = in_review, ai_question_id = <question_bank.id>
+ *   source = ai, ai_question_id = <question_bank.id>
+ *   status = the caller's $initialStatus (defaults to in_review — see toAttributes()).
  */
 class QuestionBankQuestionMapper
 {
@@ -37,11 +38,17 @@ class QuestionBankQuestionMapper
 
     /**
      * @param  array<string, mixed>  $qbQuestion  one item from the generate response `questions[]`
+     * @param  QuestionStatus  $initialStatus  the status the created Question row starts at. Defaults
+     *   to IN_REVIEW — the long-standing behavior every caller except the direct
+     *   Question Bank generation workflow (GenerateWithAiModal) still relies on.
+     *   DirectQuestionGenerationController explicitly passes DRAFT so the generating
+     *   Instructor/Academic can review/edit/accept in the results modal before the
+     *   question ever reaches the governance queue (see QuestionController::acceptGenerated()).
      * @return array<string, mixed>
      *
      * @throws QuestionBankMappingException  when the item cannot be represented (caller skips it)
      */
-    public function toAttributes(array $qbQuestion, Topic $topic, ?int $createdBy = null): array
+    public function toAttributes(array $qbQuestion, Topic $topic, ?int $createdBy = null, QuestionStatus $initialStatus = QuestionStatus::IN_REVIEW): array
     {
         $aiQuestionId = trim((string) ($qbQuestion['id'] ?? ''));
         if ($aiQuestionId === '') {
@@ -91,7 +98,7 @@ class QuestionBankQuestionMapper
             'default_points' => $mark,
             'language' => 'en',
             'source' => QuestionSource::AI->value,
-            'status' => QuestionStatus::IN_REVIEW->value,
+            'status' => $initialStatus->value,
             'generation_brief' => $this->generationBrief($qbQuestion),
         ];
     }

@@ -277,6 +277,9 @@ Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::put('questions/{question}', [QuestionController::class, 'update']);
     Route::delete('questions/{question}', [QuestionController::class, 'destroy']);
     Route::post('questions/{question}/retire', [QuestionController::class, 'retire']);
+    // Generation acceptance (draft -> in_review) — NOT governance approval.
+    // See QuestionController::acceptGenerated()'s docblock.
+    Route::post('questions/{question}/accept-generated', [QuestionController::class, 'acceptGenerated']);
     Route::post('questions/{question}/submit-review', [QuestionController::class, 'submitForReview']);
     Route::post('questions/{question}/review', [QuestionReviewController::class, 'decide']);
     Route::post('questions/{question}/reopen', [QuestionReviewController::class, 'reopen']);

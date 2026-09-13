@@ -37,7 +37,10 @@ class QuestionReviewController extends Controller
 
         $questions = Question::query()
             ->where('status', $status)
-            ->with(['topic', 'creator', 'reviewer'])
+            // latestAiEdit.reviewer: editor-metadata (product intent §5) —
+            // one extra "latest of many" query for the whole page, not N+1
+            // per row.
+            ->with(['topic', 'creator', 'reviewer', 'latestAiEdit.reviewer'])
             ->oldest()
             ->paginate($perPage);
 
@@ -110,7 +113,7 @@ class QuestionReviewController extends Controller
         }
 
         return $this->success(
-            QuestionResource::make($question->load(['topic', 'creator', 'reviewer'])),
+            QuestionResource::make($question->load(['topic', 'creator', 'reviewer', 'latestAiEdit.reviewer'])),
             $question->status === QuestionStatus::APPROVED ? 'Question approved' : 'Question rejected'
         );
     }
@@ -232,7 +235,7 @@ class QuestionReviewController extends Controller
         }
 
         return $this->success(
-            QuestionResource::make($question->fresh()->load(['topic', 'creator', 'reviewer'])),
+            QuestionResource::make($question->fresh()->load(['topic', 'creator', 'reviewer', 'latestAiEdit.reviewer'])),
             'Question returned to review'
         );
     }

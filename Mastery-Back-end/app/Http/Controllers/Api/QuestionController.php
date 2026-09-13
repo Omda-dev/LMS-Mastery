@@ -53,7 +53,7 @@ class QuestionController extends Controller
         abort_if($source !== null && ! in_array($source, QuestionSource::values(), true), 422, 'Invalid source filter.');
 
         $questions = Question::query()
-            ->with(['topic', 'creator', 'reviewer'])
+            ->with(['topic', 'creator', 'reviewer', 'latestAiEdit.reviewer'])
             ->when($status !== null, fn ($query) => $query->where('status', $status))
             ->when($status === null, fn ($query) => $query->whereNotIn('status', [
                 QuestionStatus::ARCHIVED->value,
@@ -119,9 +119,14 @@ class QuestionController extends Controller
         );
     }
 
-    public function update(UpdateQuestionRequest $request, Question $question): JsonResponse
+    public function update(UpdateQuestionRequest $request, Question $question, QuestionAuditLogger $logger): JsonResponse
     {
         Gate::authorize('update', $question);
+
+        // Captured before the write: source is immutable (UpdateQuestionRequest
+        // prohibits it in the payload, and it is never in the field list
+        // below), so this reflects the question's one true source either way.
+        $isAiSourced = in_array($question->source, [QuestionSource::AI, QuestionSource::AI_GENERATED], true);
 
         $validated = $request->validated();
         $answer = $validated['answer'];
@@ -137,18 +142,32 @@ class QuestionController extends Controller
             'default_points' => $validated['marks'],
         ]);
 
-        app(InAppNotificationService::class)->sendToRoles(
-            [RoleEnum::CONTENT_REVIEWER->value, RoleEnum::ACADEMIC_ADMINISTRATOR->value],
-            'approval',
-            'Question needs review',
-            "{$question->content} was submitted for review.",
-            'question-review',
-            ['questionId' => $question->id],
-            $question->created_by,
-        );
+        // AI edit audit: fires for ANY legitimate path into this endpoint
+        // (generation modal, main Question Bank table, or Question Review's
+        // edit action) — one consistent tracking mechanism, never a second
+        // parallel one. Only for AI-sourced questions (never human-authored),
+        // and only when a meaningful editable field genuinely changed — a
+        // no-op save must not create audit noise. status is deliberately
+        // never part of this: update() never changes it, so from_status and
+        // to_status are always equal here.
+        if ($isAiSourced && $question->wasChanged([
+            'topic_id', 'type', 'difficulty', 'language', 'content', 'options', 'correct_answer', 'explanation', 'default_points',
+        ])) {
+            $logger->log($question, $request->user(), QuestionReviewAction::AI_GENERATED_QUESTION_EDITED, $question->status, $question->status);
+        }
+
+        // Notification regression fix: editing content is not itself a
+        // "this needs review" event — update() never changes `status`, so
+        // it must never notify reviewers. The "Question needs review"
+        // notification now lives only at the two places a question
+        // genuinely transitions INTO in_review: submitForReview() (human
+        // draft/rejected) and acceptGenerated() (AI generation-acceptance).
+        // Editing an already-in_review question (the Reviewer/Academic
+        // "any status" bypass above) intentionally sends nothing here
+        // either — see those two methods' docblocks.
 
         return $this->success(
-            QuestionResource::make($question->fresh()->load(['topic', 'creator', 'reviewer'])),
+            QuestionResource::make($question->fresh()->load(['topic', 'creator', 'reviewer', 'latestAiEdit.reviewer'])),
             'Question updated successfully'
         );
     }
@@ -233,6 +252,66 @@ class QuestionController extends Controller
         ], 'Questions retired successfully');
     }
 
+    /**
+     * Generation acceptance — NOT governance approval. This is the
+     * "GenerateWithAiModal results screen" action: the Instructor/Academic
+     * who generated this AI question accepts it for their own batch,
+     * transitioning DRAFT -> IN_REVIEW so it enters the existing
+     * Academic/Content Reviewer governance queue. It never sets APPROVED,
+     * never touches `source`, never modifies question content, and never
+     * calls QuestionReviewController::decide() — that remains the sole,
+     * unchanged path to APPROVED/REJECTED. See QuestionPolicy::acceptGenerated()
+     * for exactly who may call this.
+     *
+     * Retry-safe: mirrors retire()'s lock-then-recheck pattern. A second call
+     * (double click, or a client retry after a dropped response) finds the
+     * question no longer DRAFT and 409s rather than writing a duplicate
+     * audit row, notification, or re-running the transition.
+     *
+     * Notification regression fix: this is one of the two genuine
+     * "entered in_review" moments (the other is submitForReview() below) —
+     * the correct, and only, place a "Question needs review" notification
+     * should fire for this question, not update() (see that method).
+     */
+    public function acceptGenerated(Question $question, QuestionAuditLogger $logger): JsonResponse
+    {
+        Gate::authorize('acceptGenerated', $question);
+
+        $question = DB::transaction(function () use ($question, $logger) {
+            $locked = Question::query()->lockForUpdate()->findOrFail($question->id);
+            abort_if($locked->status !== QuestionStatus::DRAFT, 409, 'This generated question is no longer awaiting acceptance.');
+
+            $previousStatus = $locked->status;
+            $locked->update(['status' => QuestionStatus::IN_REVIEW]);
+
+            $logger->log($locked, request()->user(), QuestionReviewAction::GENERATION_ACCEPTED, $previousStatus, QuestionStatus::IN_REVIEW);
+
+            return $locked;
+        });
+
+        app(InAppNotificationService::class)->sendToRoles(
+            [RoleEnum::CONTENT_REVIEWER->value, RoleEnum::ACADEMIC_ADMINISTRATOR->value],
+            'approval',
+            'Question needs review',
+            "{$question->content} was submitted for review.",
+            'question-review',
+            ['questionId' => $question->id],
+            $question->created_by,
+        );
+
+        return $this->success(
+            QuestionResource::make($question->fresh()->load(['topic', 'creator', 'reviewer', 'latestAiEdit.reviewer'])),
+            'Generated question accepted and sent to review'
+        );
+    }
+
+    /**
+     * Notification regression fix: this is the human draft/rejected -> in_review
+     * transition — the other genuine "entered in_review" moment besides
+     * acceptGenerated() above. This previously sent no notification of its
+     * own at all (the notification lived, misplaced, on update() instead);
+     * it now fires here, exactly once per genuine transition.
+     */
     public function submitForReview(Question $question): JsonResponse
     {
         Gate::authorize('submitForReview', $question);
@@ -243,6 +322,16 @@ class QuestionController extends Controller
             'reviewed_at' => null,
             'rejection_reason' => null,
         ]);
+
+        app(InAppNotificationService::class)->sendToRoles(
+            [RoleEnum::CONTENT_REVIEWER->value, RoleEnum::ACADEMIC_ADMINISTRATOR->value],
+            'approval',
+            'Question needs review',
+            "{$question->content} was submitted for review.",
+            'question-review',
+            ['questionId' => $question->id],
+            $question->created_by,
+        );
 
         return $this->success(
             QuestionResource::make($question->fresh()->load(['topic', 'creator', 'reviewer'])),
