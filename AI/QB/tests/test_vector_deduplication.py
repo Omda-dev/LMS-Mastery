@@ -77,8 +77,9 @@ def test_workflow_deduplication_against_bank(db_session, seed_data):
         exam=exam
     )
 
+    from app.config import settings
     assert len(questions) == 3
     # Check that all generated questions have valid embeddings
     for q in questions:
         assert q.vector_embedding is not None
-        assert len(q.vector_embedding.embedding) == 1024
+        assert len(q.vector_embedding.embedding) == settings.EMBEDDING_DIMENSION

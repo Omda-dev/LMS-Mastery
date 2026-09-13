@@ -156,7 +156,7 @@ return new class extends Migration
         }
 
         // Matches the service's has_vector / else branches.
-        $embeddingColumn = $hasVector ? 'embedding vector(1024) NOT NULL' : 'embedding JSONB NOT NULL';
+        $embeddingColumn = $hasVector ? 'embedding vector(384) NOT NULL' : 'embedding JSONB NOT NULL';
 
         DB::statement(<<<SQL
             CREATE TABLE public.question_bank_embeddings (

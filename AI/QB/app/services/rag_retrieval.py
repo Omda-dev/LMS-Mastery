@@ -37,7 +37,8 @@ def rewrite_search_query(raw_query: Optional[str], module_name: Optional[str] = 
 def _is_slide_deck(cand: Dict[str, Any]) -> bool:
     source = (cand.get("source_file") or "").lower()
     f_type = (cand.get("file_type") or "").lower()
-    if "deck" in source or f_type in ["pdf", "pptx"]:
+    DOC_TYPES = {"pdf", "pptx", "ppt", "doc", "docx", "txt", "md"}
+    if "deck" in source or f_type in DOC_TYPES or any(source.endswith(f".{ext}") for ext in DOC_TYPES):
         return True
     return False
 

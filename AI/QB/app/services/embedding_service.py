@@ -8,15 +8,16 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-def find_local_model_path(base_folder_name: str = "models--intfloat--multilingual-e5-large") -> Optional[str]:
+def find_local_model_path(base_folder_name: Optional[str] = None) -> Optional[str]:
     """
     Auto-detects the local HuggingFace cache snapshot directory on disk.
-    Searches 'models/models--intfloat--multilingual-e5-large/snapshots/<snapshot_hash>/'
+    Searches models directory and huggingface cache.
     """
+    target = base_folder_name or f"models--{settings.HUGGINGFACE_EMBEDDING_MODEL.replace('/', '--')}"
     possible_roots = [
-        os.path.join(os.getcwd(), "models", base_folder_name),
-        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "models", base_folder_name),
-        os.path.join(os.getcwd(), base_folder_name)
+        os.path.join(os.getcwd(), "models", target),
+        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "models", target),
+        os.path.join(os.getcwd(), target)
     ]
 
     for root in possible_roots:
@@ -35,18 +36,14 @@ def find_local_model_path(base_folder_name: str = "models--intfloat--multilingua
 
 class EmbeddingService:
     """
-    Singleton Embedding Service for 'intfloat/multilingual-e5-large' (1024-dim).
-    
-    Pre-loaded at application startup to:
-    1. Eliminate runtime 'cold start' latency (avoids 3-8s delay on first user request).
-    2. Load directly from local disk snapshot with 0 network calls.
-    3. Ensure single-instance memory residency (no duplicate weight allocations in RAM/GPU).
-    4. Warm up the inference graph for sub-30ms vector generation.
+    Singleton Embedding Service for fast question and text vector embeddings.
+    Dynamically configurable via settings.HUGGINGFACE_EMBEDDING_MODEL and settings.EMBEDDING_DIMENSION.
     """
     _instance: Optional['EmbeddingService'] = None
     _model: Any = None
     _is_loaded: bool = False
     _model_source: str = "unloaded"
+    _model_name: str = ""
 
     def __new__(cls):
         if cls._instance is None:
@@ -54,6 +51,7 @@ class EmbeddingService:
             cls._instance._model = None
             cls._instance._is_loaded = False
             cls._instance._model_source = "unloaded"
+            cls._instance._model_name = settings.HUGGINGFACE_EMBEDDING_MODEL
         return cls._instance
 
     def load_model(self, model_name: Optional[str] = None):
@@ -61,6 +59,9 @@ class EmbeddingService:
         Loads the embedding model into memory from local disk snapshot or hub.
         Called during FastAPI startup / lifespan event.
         """
+        target_name = model_name or settings.HUGGINGFACE_EMBEDDING_MODEL
+        self._model_name = target_name
+
         if self._is_loaded and self._model is not None and self._model != "fallback":
             return
 
@@ -70,16 +71,16 @@ class EmbeddingService:
         if local_path:
             target_model = local_path
             self._model_source = f"local_disk ({local_path})"
-            print(f"\n[Embedding Engine] Preloading 'intfloat/multilingual-e5-large' (1024-dim)...")
+            print(f"\n[Embedding Engine] Preloading '{target_name}' ({settings.EMBEDDING_DIMENSION}-dim)...")
             print(f"[Embedding Engine] Loading weights from local disk: {local_path}")
         else:
-            target_model = model_name or settings.HUGGINGFACE_EMBEDDING_MODEL
+            target_model = target_name
             self._model_source = f"hub ({target_model})"
             print(f"\n[Embedding Engine] Preloading '{target_model}' from Hub / Cache...")
 
         try:
             from sentence_transformers import SentenceTransformer
-            self._model = SentenceTransformer(target_model, local_files_only=bool(local_path))
+            self._model = SentenceTransformer(target_model)
             self._is_loaded = True
             load_duration = time.time() - start_t
             print(f"[Embedding Engine] Model weights loaded successfully in {load_duration:.2f}s.")
@@ -103,19 +104,24 @@ class EmbeddingService:
         except Exception as e:
             print(f"[Embedding Engine] Warmup completed.")
 
+    def _format_text(self, text: str, prefix_type: str = "query") -> str:
+        clean = text.strip()
+        if "e5" in self._model_name.lower():
+            return f"{prefix_type}: {clean}"
+        return clean
+
     def embed_query(self, query_text: str) -> List[float]:
         """
-        Generates 1024-dim embedding for a search query.
-        E5 family requires 'query: ' prefix for optimal asymmetric retrieval.
+        Generates embedding for a search query or question text.
         """
-        formatted = f"query: {query_text.strip()}"
+        formatted = self._format_text(query_text, "query")
         return self._generate_vector(formatted)
 
     def embed_queries_batch(self, query_texts: List[str]) -> List[List[float]]:
         """
         Batch vector generation for multiple queries / questions in a single vectorized forward pass.
         """
-        formatted = [f"query: {t.strip()}" for t in query_texts]
+        formatted = [self._format_text(t, "query") for t in query_texts]
         if self._model is not None and self._model != "fallback":
             try:
                 embeddings = self._model.encode(formatted, normalize_embeddings=True, batch_size=32)
@@ -127,17 +133,16 @@ class EmbeddingService:
 
     def embed_document(self, document_text: str) -> List[float]:
         """
-        Generates 1024-dim embedding for a course passage/chunk.
-        E5 family requires 'passage: ' prefix for document indexing.
+        Generates embedding for a course passage/chunk.
         """
-        formatted = f"passage: {document_text.strip()}"
+        formatted = self._format_text(document_text, "passage")
         return self._generate_vector(formatted)
 
     def embed_documents_batch(self, document_texts: List[str]) -> List[List[float]]:
         """
         Batch vector generation for multiple document chunks.
         """
-        formatted = [f"passage: {t.strip()}" for t in document_texts]
+        formatted = [self._format_text(t, "passage") for t in document_texts]
         if self._model is not None and self._model != "fallback":
             try:
                 embeddings = self._model.encode(formatted, normalize_embeddings=True)
@@ -158,14 +163,15 @@ class EmbeddingService:
 
         return self._deterministic_fallback_vector(text)
 
-    def _deterministic_fallback_vector(self, text: str, dim: int = 1024) -> List[float]:
+    def _deterministic_fallback_vector(self, text: str, dim: Optional[int] = None) -> List[float]:
         """
         Deterministic pseudo-vector for environments without model weights.
         """
+        target_dim = dim or settings.EMBEDDING_DIMENSION
         import hashlib
         h = hashlib.sha256(text.encode('utf-8')).hexdigest()
         np.random.seed(int(h[:8], 16))
-        vec = np.random.randn(dim)
+        vec = np.random.randn(target_dim)
         norm = np.linalg.norm(vec)
         return (vec / (norm + 1e-9)).tolist()
 
