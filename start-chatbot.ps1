@@ -1,25 +1,25 @@
-# تشغيل خدمة الشات بوت (FastAPI) على ويندوز
-#   powershell -ExecutionPolicy Bypass -File .\start-chatbot.ps1
+# Start AMIT Mastery AI ChatBot on Windows
+# powershell -ExecutionPolicy Bypass -File .\start-chatbot.ps1
 
-$ai = Join-Path $PSScriptRoot 'AI\AMIT-LMS-Mastery-mohamed-reedy-mastery-chat-bot 2'
+$ai = Join-Path $PSScriptRoot 'AI\ChatBot'
+$python = Join-Path $ai '.venv\Scripts\python.exe'
 
-# كاش موديلات HuggingFace على D: — القرص C: ضيّق، وبدونها هيعيد تحميل 2.5 جيجا
-$env:HF_HOME = 'D:\hf-cache'
-$env:HF_HUB_CACHE = 'D:\hf-cache\hub'
-$env:HF_HUB_DISABLE_SYMLINKS_WARNING = '1'
-$env:TEMP = 'D:\temp'
-$env:TMP = 'D:\temp'
-
-# ترميز الكونسول الافتراضي (cp1252) مش بيستحمل رموز زي "—" اللي في ردود الشات
-$env:PYTHONUTF8 = '1'
-$env:PYTHONIOENCODING = 'utf-8'
+if (-not (Test-Path $python)) {
+    Write-Host "ChatBot virtual environment not found." -ForegroundColor Yellow
+    Write-Host "Create it with:"
+    Write-Host "  cd AI\ChatBot"
+    Write-Host "  python -m venv .venv"
+    Write-Host "  .\.venv\Scripts\python.exe -m pip install -r requirements.txt"
+    exit 1
+}
 
 Set-Location $ai
 
-Write-Host "=== AMIT Mastery — AI Chatbot ===" -ForegroundColor Cyan
-Write-Host "  http://127.0.0.1:8001/docs" -ForegroundColor Green
-Write-Host "  (Ctrl+C للإيقاف)" -ForegroundColor DarkGray
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+
+Write-Host "=== AMIT Mastery - AI ChatBot ===" -ForegroundColor Cyan
+Write-Host "http://127.0.0.1:8001/docs" -ForegroundColor Green
 Write-Host ""
 
-# run_win.py وليس uvicorn مباشرة: psycopg غير المتزامن لا يعمل مع ProactorEventLoop
-& '.\venv\Scripts\python.exe' run_win.py
+& $python run_win.py
