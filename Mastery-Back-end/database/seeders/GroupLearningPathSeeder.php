@@ -86,7 +86,11 @@ class GroupLearningPathSeeder extends Seeder
             ['code' => 'web-dev', 'name' => 'Web Dev Diploma']
         );
 
-        $course = Course::query()->firstOrCreate(
+        // updateOrCreate for the same reason as the groups below: a course that
+        // already exists must still be pointed at its academic node. Without
+        // that link getGroupCourse finds nothing, and getCourseSessions then
+        // hands every group in the system the same full list of sessions.
+        $course = Course::query()->updateOrCreate(
             ['crm_external_id' => 'course-glp-1'],
             [
                 'diploma_id' => $diploma->id,
@@ -127,12 +131,18 @@ class GroupLearningPathSeeder extends Seeder
         );
 
         // 4. Groups
-        $group1 = Group::query()->firstOrCreate(
+        //
+        // updateOrCreate, not firstOrCreate: an environment that already has a
+        // group by one of these names keeps it, and firstOrCreate would return
+        // it untouched — leaving academic_node_id null. A group with no academic
+        // node resolves to no diploma, so the session assistant has nothing to
+        // retrieve from and answers that the topic is not in the material.
+        $group1 = Group::query()->updateOrCreate(
             ['name' => 'Group 1'],
             ['academic_node_id' => $academicNode->id]
         );
 
-        $group2 = Group::query()->firstOrCreate(
+        $group2 = Group::query()->updateOrCreate(
             ['name' => 'Group 2'],
             ['academic_node_id' => $academicNode->id]
         );

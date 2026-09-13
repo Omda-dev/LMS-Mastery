@@ -53,7 +53,12 @@ class LearningPathService
     {
         $course = $this->getGroupCourse($group);
         if (! $course) {
-            return CourseSession::query()->orderBy('sequence')->get();
+            // A group whose course cannot be resolved has no sessions — it must
+            // not be handed every session in the system. Returning them all made
+            // separate diplomas show each other's content: an AI group and a
+            // Full Stack group saw the same lectures, and a session opened under
+            // one diploma played the other's video.
+            return CourseSession::query()->whereRaw('1 = 0')->get();
         }
 
         return CourseSession::query()
