@@ -93,6 +93,18 @@ class QuestionPolicy
             && $this->isAcademicReviewer($user);
     }
 
+    /**
+     * Integration-audit Step 8: bulk approve/reject. Same capability as
+     * single review, at the class level (no specific question to inspect
+     * yet — the controller re-checks each row's actual status is
+     * IN_REVIEW before mutating it, exactly like retireAny()/bulkRetire()
+     * already do for retire).
+     */
+    public function reviewAny(User $user): bool
+    {
+        return $this->isAcademicReviewer($user);
+    }
+
     public function approve(User $user, Question $question): bool
     {
         return $this->review($user, $question);

@@ -1,5 +1,6 @@
 import { buildGenerationPayload } from '../components/question-bank/aiGeneration'
 import { QUESTION_SOURCE, QUESTION_STATUS } from '../domain/assessment'
+import { API_BASE_URL } from './axiosInstance'
 import { apiRequest } from './http'
 import { unwrapData } from './unwrap'
 
@@ -112,4 +113,117 @@ export async function generateQuestionsWithAi(form, { signal } = {}) {
   })
 
   return normalizeGenerationResult(payload)
+}
+
+// Integration-audit Step 7: Laravel's streaming counterpart to AI_GENERATION_PATH
+// above (POST /api/questions/generate-stream) — never the AI host directly.
+// Native EventSource cannot send this request (it only supports GET with no
+// body), so this uses fetch()'s ReadableStream reader instead — the same
+// (frontend -> Laravel -> AI) contract, just consumed progressively. `apiRequest`
+// (axios) isn't used here because axios's browser adapter cannot expose a
+// streaming response body; the auth/CSRF handling axios normally does
+// (cookie session + XSRF header) is replicated manually below.
+export const AI_GENERATION_STREAM_PATH = '/api/questions/generate-stream'
+
+function readXsrfCookie() {
+  if (typeof document === 'undefined') return null
+  const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/)
+  return match ? decodeURIComponent(match[1]) : null
+}
+
+/**
+ * @param {object} form the same generation form shape generateQuestionsWithAi() sends
+ * @param {object} options
+ * @param {AbortSignal} [options.signal]
+ * @param {(event: object) => void} [options.onEvent] called for every SSE frame, including the terminal one
+ * @returns {Promise<object>} the same normalized shape generateQuestionsWithAi() resolves with
+ */
+export async function streamQuestionsWithAi(form, { signal, onEvent } = {}) {
+  const xsrfToken = readXsrfCookie()
+  const response = await fetch(`${API_BASE_URL}${AI_GENERATION_STREAM_PATH.replace(/^\/api/, '')}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...(xsrfToken ? { 'X-XSRF-TOKEN': xsrfToken } : {}),
+    },
+    body: JSON.stringify(buildGenerationPayload(form)),
+    signal,
+  })
+
+  if (!response.ok || !response.body) {
+    // A pre-stream failure (auth/validation — see DirectQuestionGenerationController::stream(),
+    // which returns a normal JSON error for these before ever opening the SSE
+    // response) — mirror http.js's own shape so isValidationFailure()/
+    // fieldErrorsFromFailure() work identically to the synchronous path.
+    let message = 'Unable to reach the server. Check your connection and API URL.'
+    let errorPayload = null
+    try {
+      errorPayload = await response.json()
+      message = errorPayload?.message || message
+    } catch {
+      // A non-JSON error body (e.g. a proxy error page) keeps the fallback message.
+    }
+    const failure = new Error(message)
+    failure.status = response.status
+    failure.errors = errorPayload?.errors
+    throw failure
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let terminalEvent = null
+
+  const consumeBuffer = () => {
+    let boundary
+    while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+      const frame = buffer.slice(0, boundary)
+      buffer = buffer.slice(boundary + 2)
+      const dataLine = frame.split('\n').map((line) => line.trim()).find((line) => line.startsWith('data:'))
+      if (!dataLine) continue
+      const json = dataLine.slice(5).trim()
+      if (!json) continue
+
+      let event
+      try {
+        event = JSON.parse(json)
+      } catch {
+        continue
+      }
+
+      onEvent?.(event)
+      if (event?.status === 'completed' || event?.status === 'error') {
+        terminalEvent = event
+      }
+    }
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      consumeBuffer()
+    }
+  } finally {
+    try { reader.releaseLock() } catch { /* already released on normal completion */ }
+  }
+
+  if (!terminalEvent) {
+    throw new Error('The generation stream ended unexpectedly without a result.')
+  }
+
+  if (terminalEvent.status === 'error') {
+    const failure = new Error(terminalEvent.message || 'Question Bank generation failed.')
+    failure.reason = terminalEvent.reason
+    throw failure
+  }
+
+  // Reuses the exact same normalization the synchronous path uses — the
+  // terminal `completed` event is Laravel's importer-shaped payload
+  // (DirectQuestionGenerationController::completedEventPayload()), field-for-
+  // field identical to AI_GENERATION_PATH's `data`.
+  return normalizeGenerationResult({ success: true, message: terminalEvent.message, data: terminalEvent })
 }

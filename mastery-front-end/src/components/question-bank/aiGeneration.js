@@ -1,20 +1,27 @@
 import { QUESTION_DIFFICULTY } from '../../domain/assessment'
 
-// V1 ships three generation types. Coding is declared here but disabled so a
-// later version can flip `enabled` without reshaping the form. Every consumer
-// (form fields, payload builder, validation) reads `key` from this registry
-// rather than hard-coding the three names.
-//
-// `key` is the exact wire term sent to Laravel (`mcq` / `true_false` / `essay`)
-// and must NOT change — the AI generation contract depends on it. `label` is the
-// teacher-facing LMS wording and is intentionally different: `mcq` presents as
-// "Single Choice" and `essay` as "Open Response" (the canonical Laravel types
-// these map to). Mapping key -> canonical question type stays the backend's job.
+// Integration-audit Step 4: all 7 canonical Laravel question types are
+// deliberately requestable. `key` is the exact wire term sent to Laravel's
+// `types` map — the canonical QuestionType value itself, matching both
+// DirectGenerateQuestionsRequest::types() and the AI Question Bank's own
+// documented `question_type_counts` contract (AI/QB
+// app/api/question_bank.py's DirectGenerationRequest.question_type_counts
+// example; confirmed end to end by AI/QB
+// tests/test_canonical_types_contract.py's
+// test_direct_generation_all_7_canonical_types_contract(), which sends these
+// exact 7 keys). There is no more coarse mcq/essay/coding remapping on
+// either side — Laravel forwards these keys through unchanged
+// (QuestionBankGenerationRequestBuilder). Every consumer (form fields,
+// payload builder, validation) reads `key` from this registry rather than
+// hard-coding the type names.
 export const GENERATION_TYPES = Object.freeze([
-  { key: 'mcq', label: 'Single Choice', enabled: true },
+  { key: 'single_choice', label: 'Single Choice', enabled: true },
+  { key: 'multiple_response', label: 'Multiple Response', enabled: true },
   { key: 'true_false', label: 'True / False', enabled: true },
-  { key: 'essay', label: 'Open Response', enabled: true },
-  { key: 'coding', label: 'Coding', enabled: false },
+  { key: 'short_answer', label: 'Short Answer', enabled: true },
+  { key: 'numeric', label: 'Numeric', enabled: true },
+  { key: 'open_response', label: 'Open Response', enabled: true },
+  { key: 'code', label: 'Code', enabled: true },
 ])
 
 export const ENABLED_GENERATION_TYPES = GENERATION_TYPES.filter((type) => type.enabled)
@@ -86,7 +93,7 @@ export function buildGenerationPayload(form) {
   }))
 
   // Every type key is always sent, including zeros — the Laravel contract
-  // requires all three and treats 0 as a valid choice.
+  // requires all 7 canonical types and treats 0 as a valid choice.
   const types = Object.fromEntries(
     ENABLED_GENERATION_TYPES.map((type) => [type.key, countValue(form.types?.[type.key])]),
   )

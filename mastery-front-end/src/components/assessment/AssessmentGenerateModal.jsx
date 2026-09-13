@@ -109,8 +109,8 @@ export function AssessmentGenerateModal({
     <Modal title="Generate with AI" onClose={busy ? () => {} : onClose} size="xl">
       <div className="space-y-4">
         <p className="text-sm leading-6 text-slate-600">
-          The AI generates questions directly from this assessment&apos;s <strong>saved blueprint</strong>. It covers
-          Single Choice, True / False and Open Response items. Generated questions enter the review queue as
+          The AI generates questions directly from this assessment&apos;s <strong>saved blueprint</strong>, covering
+          every question type the blueprint uses. Generated questions enter the review queue as
           <strong> In Review</strong> — they do not count as approved coverage until a reviewer approves them.
         </p>
 

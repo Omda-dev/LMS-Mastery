@@ -225,6 +225,15 @@ class AiQuestionGenerationApiTest extends TestCase
 
     // ---- request payload ---------------------------------------------
 
+    /**
+     * Integration-audit Step 4: `question_type_counts` is now forwarded using
+     * Laravel's own canonical QuestionType values directly — matching the AI
+     * Question Bank's own documented contract (AI/QB
+     * app/api/question_bank.py's DirectGenerationRequest.question_type_counts
+     * example, and test_direct_generation_all_7_canonical_types_contract())
+     * — instead of collapsing single_choice/multiple_response into one "mcq"
+     * bucket, which lost the distinction between them.
+     */
     public function test_request_maps_laravel_terms_to_the_ai_contract(): void
     {
         $instructor = $this->instructor();
@@ -247,24 +256,33 @@ class AiQuestionGenerationApiTest extends TestCase
                 && $body['modules'][0]['hard'] === 1
                 && $body['modules'][0]['module_id'] === '1'
                 && $body['modules'][0]['session_ids'] === ['1_0']
-                // single_choice + multiple_response collapse into AI "mcq"
-                && $body['question_type_counts'] === ['mcq' => 3, 'true_false' => 1]
-                && ! array_key_exists('coding', $body['question_type_counts'])
-                && ! array_key_exists('code', $body['question_type_counts']);
+                // canonical type names pass through unchanged — no more mcq collapsing
+                && $body['question_type_counts'] === ['single_choice' => 2, 'multiple_response' => 1, 'true_false' => 1];
         });
     }
 
-    public function test_coding_types_are_rejected_and_never_sent(): void
+    /**
+     * Integration-audit Step 4: `code` is no longer rejected at the request
+     * builder — it is forwarded to the AI service as-is, matching its
+     * documented `question_type_counts` contract. No execution/grading
+     * behaviour changes: an imported code question still always falls to
+     * manual review (GradingService::markForReview()), unchanged.
+     */
+    public function test_code_type_is_now_accepted_and_forwarded_to_the_ai_service(): void
     {
         $instructor = $this->instructor();
         $assessment = $this->gradedAssessment($instructor, ['single_choice' => 2, 'code' => 2]);
         Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-code-1'])]);
 
-        $this->generate($assessment)
-            ->assertStatus(422)
-            ->assertJsonPath('errors.reason', 'unsupported_types')
-            ->assertJsonPath('errors.types', ['code']);
-        Http::assertNothingSent();
+        $this->generate($assessment)->assertStatus(201);
+
+        // Concern 1 follow-up: generate() now also calls allocate-marks, so
+        // more than one request may be sent — guard on the generate URL
+        // first (short-circuit) rather than indexing every sent request's
+        // body, which the allocate-marks request does not share a shape with.
+        Http::assertSent(fn ($request) => $request->url() === 'http://qb.test:8002/api/question-bank/generate'
+            && $request->data()['question_type_counts'] === ['single_choice' => 2, 'code' => 2]);
     }
 
     public function test_incomplete_blueprint_is_rejected_before_calling_the_service(): void
@@ -470,7 +488,11 @@ class AiQuestionGenerationApiTest extends TestCase
             $this->qbQuestion(['id' => 'ok-1', 'answer' => 'Alpha']),
             $this->qbQuestion(['id' => 'bad-diff', 'difficulty' => 'impossible']),
             $this->qbQuestion(['id' => 'bad-mcq', 'answer' => 'Not an option at all']),
-            $this->qbQuestion(['id' => 'coding-1', 'type' => 'coding']),
+            // Integration-audit Step 3: `type=coding` is now a supported,
+            // mappable type (see QuestionBankQuestionMapperTest), so a
+            // genuinely unrecognised type is used here instead to keep
+            // covering the 'unsupported_type' skip reason.
+            $this->qbQuestion(['id' => 'unsupported-1', 'type' => 'poll']),
         ]);
 
         $response = $this->generate($assessment)->assertStatus(201);
@@ -626,5 +648,92 @@ class AiQuestionGenerationApiTest extends TestCase
             ->assertJsonPath('data.questions.0.status', 'in_review')
             ->assertJsonMissing(['traceback'])
             ->assertJsonPath('data.total_requested', 4);
+    }
+
+    // ==================== Marks-architecture audit: generation must never persist an assessment-specific allocation ====================
+
+    /**
+     * Marks-architecture fix: an earlier revision called the AI's
+     * allocate-marks algorithm during generation and wrote its per-question
+     * result onto each newly created Question's own `mark`/`default_points`.
+     * That made an assessment-specific number (derived from THIS assessment's
+     * blueprint total_marks) a permanent property of the shared Question
+     * row — biasing every future assembly for every OTHER assessment that
+     * reuses it too. This proves the revert: generation no longer calls
+     * allocate-marks at all, and every imported question keeps the AI's own
+     * per-question `mark` untouched, identical to every other import path.
+     */
+    public function test_generation_never_calls_allocate_marks_and_keeps_each_questions_own_ai_assigned_mark(): void
+    {
+        $instructor = $this->instructor();
+        // Default gradedAssessment(): total_marks=20, easy=2, medium=1, hard=1 (4 items).
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+
+        Http::fake([
+            '*/api/question-bank/generate' => Http::response([
+                'status' => 'success',
+                'total_generated' => 4,
+                'questions' => [
+                    $this->qbQuestion(['id' => 'mk-easy-1', 'difficulty' => 'easy', 'answer' => 'Alpha', 'mark' => 2]),
+                    $this->qbQuestion(['id' => 'mk-easy-2', 'difficulty' => 'easy', 'answer' => 'Beta', 'mark' => 2]),
+                    $this->qbQuestion(['id' => 'mk-normal-1', 'difficulty' => 'normal', 'answer' => 'Gamma', 'mark' => 4]),
+                    $this->qbQuestion(['id' => 'mk-hard-1', 'difficulty' => 'hard', 'type' => 'true_false', 'answer' => 'True', 'options' => [], 'mark' => 6]),
+                ],
+            ], 201),
+            // If generate() ever called allocate-marks again, this would be
+            // the only fake response available and Http::assertNotSent()
+            // below would catch it regardless.
+            '*/api/question-bank/allocate-marks' => Http::response(['detail' => 'must not be called'], 500),
+        ]);
+
+        $this->generate($assessment)->assertStatus(201)->assertJsonPath('data.total_imported', 4);
+
+        $byId = fn (string $id) => Question::query()->where('ai_question_id', $id)->firstOrFail();
+        $this->assertEquals(2, (float) $byId('mk-easy-1')->mark);
+        $this->assertEquals(2, (float) $byId('mk-easy-2')->mark);
+        $this->assertEquals(4, (float) $byId('mk-normal-1')->mark);
+        $this->assertEquals(6, (float) $byId('mk-hard-1')->mark);
+        $this->assertEquals(2, (float) $byId('mk-easy-1')->default_points);
+
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/allocate-marks'));
+    }
+
+    /**
+     * "Do not overwrite manually-authored existing questions" — generation
+     * must only ever create new rows, never touch a question that already
+     * existed, regardless of that question's own bank-wide mark.
+     */
+    public function test_generation_never_touches_an_existing_manually_authored_questions_mark(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        $existing = Question::create([
+            'created_by' => $instructor->id,
+            'topic_id' => $this->topic->id,
+            'type' => 'single_choice',
+            'difficulty' => 'easy',
+            'language' => 'en',
+            'source' => 'human',
+            'content' => 'Pre-existing manually authored question',
+            'options' => ['A', 'B'],
+            'correct_answer' => ['correct' => 'A'],
+            'mark' => 99,
+            'default_points' => 99,
+            'status' => 'approved',
+        ]);
+        Sanctum::actingAs($instructor, ['*']);
+
+        Http::fake([
+            '*/api/question-bank/generate' => Http::response([
+                'status' => 'success',
+                'total_generated' => 1,
+                'questions' => [$this->qbQuestion(['id' => 'new-easy-1', 'difficulty' => 'easy', 'answer' => 'Alpha'])],
+            ], 201),
+        ]);
+
+        $this->generate($assessment)->assertStatus(201);
+
+        $this->assertEquals(99, (float) $existing->fresh()->mark);
     }
 }

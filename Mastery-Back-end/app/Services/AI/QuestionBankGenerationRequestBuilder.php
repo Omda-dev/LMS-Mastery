@@ -28,27 +28,28 @@ use Illuminate\Support\Collection;
  *         "easy": 2, "normal": 1, "hard": 1,
  *         "session_ids": ["1_0", "1_1"] }
  *     ],
- *     "question_type_counts": { "mcq": 5, "true_false": 3, "essay": 2 }
+ *     "question_type_counts": { "single_choice": 5, "true_false": 3, "code": 2 }
  *   }
+ *
+ * Integration-audit Step 4: `question_type_counts` is keyed by Laravel's own
+ * canonical QuestionType values and forwarded unchanged — this IS the AI
+ * Question Bank's own documented contract (AI/QB app/api/question_bank.py's
+ * DirectGenerationRequest.question_type_counts example; confirmed end to end
+ * by AI/QB tests/test_canonical_types_contract.py's
+ * test_direct_generation_all_7_canonical_types_contract(), which sends these
+ * exact 7 keys and asserts the response comes back correctly subtyped). All
+ * 7 types are always valid — QuestionType is a closed enum and
+ * SaveBlueprintRequest/DirectGenerateQuestionsRequest already restrict
+ * `question_type`/`types.*` to it — so no coarse remapping or
+ * "unsupported type" rejection happens here any more.
  *
  * The service derives total questions and the difficulty distribution from the
  * module counts; sum(question_type_counts) must equal sum(module easy+normal+hard),
  * which the blueprint completeness check / DirectGenerateQuestionsRequest
- * already guarantees once unsupported types are rejected.
+ * already guarantees.
  */
 class QuestionBankGenerationRequestBuilder
 {
-    /** Laravel canonical question type => AI Question Bank type. */
-    private const TYPE_MAP = [
-        'single_choice' => 'mcq',
-        'multiple_response' => 'mcq',
-        'true_false' => 'true_false',
-        'open_response' => 'essay',
-    ];
-
-    /** Blueprint types the AI Question Bank cannot generate in V1. */
-    private const UNSUPPORTED_TYPES = ['code', 'numeric', 'short_answer'];
-
     /** Laravel difficulty => AI difficulty (kept here for documentation / reuse). */
     public const DIFFICULTY_MAP = [
         'easy' => 'easy',
@@ -115,7 +116,7 @@ class QuestionBankGenerationRequestBuilder
      * through to its module entry, exactly like forAssessment() above.
      *
      * @param  list<array{topic_id: string, session_ids: list<string>, difficulty: array{easy: int, medium: int, hard: int}}>  $topics
-     * @param  array<string, int>  $types  { mcq, true_false, essay }  (already AI vocab)
+     * @param  array<string, int>  $types  canonical QuestionType value => count (all 7 keys, DirectGenerateQuestionsRequest guarantees the keys)
      *
      * @throws QuestionBankGenerationException
      * @throws QuestionBankTargetException
@@ -137,11 +138,10 @@ class QuestionBankGenerationRequestBuilder
             'session_ids' => $row['session_ids'] ?? [],
         ]));
 
-        $questionTypeCounts = array_filter([
-            'mcq' => (int) ($types['mcq'] ?? 0),
-            'true_false' => (int) ($types['true_false'] ?? 0),
-            'essay' => (int) ($types['essay'] ?? 0),
-        ], static fn (int $v): bool => $v > 0);
+        $questionTypeCounts = array_filter(
+            array_map('intval', $types),
+            static fn (int $v): bool => $v > 0,
+        );
 
         return new QuestionBankGenerationPlan(
             diploma: $diploma,
@@ -156,12 +156,11 @@ class QuestionBankGenerationRequestBuilder
     }
 
     /**
-     * @return array<string, int>  non-zero AI type => count
+     * @return array<string, int>  canonical QuestionType value => non-zero count
      */
     private function aiTypeCounts(Collection $typeCounts): array
     {
-        $out = ['mcq' => 0, 'true_false' => 0, 'essay' => 0];
-        $unsupported = [];
+        $out = array_fill_keys(QuestionType::values(), 0);
 
         foreach ($typeCounts as $typeCount) {
             $type = $typeCount->question_type instanceof QuestionType
@@ -169,20 +168,12 @@ class QuestionBankGenerationRequestBuilder
                 : (string) $typeCount->question_type;
             $count = (int) $typeCount->item_count;
 
-            if ($count <= 0) {
-                continue;
+            // $type is always one of QuestionType::values() here —
+            // SaveBlueprintRequest validates `type_counts.*.question_type`
+            // against the enum before a row can ever be saved.
+            if ($count > 0 && isset($out[$type])) {
+                $out[$type] += $count;
             }
-
-            if (! isset(self::TYPE_MAP[$type])) {
-                $unsupported[] = $type; // code / numeric / short_answer / anything future
-                continue;
-            }
-
-            $out[self::TYPE_MAP[$type]] += $count;
-        }
-
-        if ($unsupported !== []) {
-            throw QuestionBankGenerationException::unsupportedTypes(array_values(array_unique($unsupported)));
         }
 
         return array_filter($out, static fn (int $v): bool => $v > 0);

@@ -59,6 +59,19 @@ class QuestionBankServiceException extends RuntimeException
         );
     }
 
+    /**
+     * Integration-audit Step 6: the AI allocate-marks endpoint's 400 responses
+     * are deliberately clean, user-actionable validation messages (e.g. "Total
+     * marks (5) cannot be less than total number of questions (10)") — safe to
+     * surface directly, unlike a 500 traceback. Laravel's own request
+     * validation should normally catch these first; this only covers an edge
+     * case slipping through (e.g. a race on concurrently-changed input).
+     */
+    public static function invalidRequest(string $detail): self
+    {
+        return new self($detail, 'invalid_request', 422);
+    }
+
     public static function invalidPayload(): self
     {
         return new self(

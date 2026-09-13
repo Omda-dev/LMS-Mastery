@@ -265,6 +265,7 @@ Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
 Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::get('questions', [QuestionController::class, 'index']);
     Route::post('questions/generate', [DirectQuestionGenerationController::class, 'generate']);
+    Route::post('questions/generate-stream', [DirectQuestionGenerationController::class, 'stream']);
     Route::post('questions/bulk-retire', [QuestionController::class, 'bulkRetire']);
     Route::post('questions', [QuestionController::class, 'store']);
     Route::put('questions/{question}', [QuestionController::class, 'update']);
@@ -274,6 +275,7 @@ Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::post('questions/{question}/review', [QuestionReviewController::class, 'decide']);
     Route::post('questions/{question}/reopen', [QuestionReviewController::class, 'reopen']);
     Route::get('question-reviews', [QuestionReviewController::class, 'index']);
+    Route::post('question-reviews/bulk-decide', [QuestionReviewController::class, 'bulkDecide']);
 
     Route::get('topics', [TopicController::class, 'index']);
     Route::get('topics/taxonomy/{diploma}', [TopicController::class, 'taxonomy']);

@@ -27,11 +27,19 @@ function ViewDetailsModal({ question, topicName, onClose }) {
           <p><strong>Type:</strong> {TYPE_LABELS[question.type] || question.type || '—'}</p>
           <p><strong>Topic:</strong> {topicName || question.topic?.name || '—'}</p>
           <p><strong>Difficulty:</strong> <span className="capitalize">{question.difficulty || '—'}</span></p>
-          <p><strong>Marks:</strong> {question.marks ?? '—'}</p>
+          <p><strong>Default marks:</strong> {question.marks ?? '—'}</p>
           <p><strong>Source:</strong> {question.source || '—'}</p>
           <p><strong>Status:</strong> {String(question.status || '').replace('_', ' ') || '—'}</p>
           {question.language && <p><strong>Language:</strong> {String(question.language).toUpperCase()}</p>}
         </div>
+        {/* Marks-architecture audit: a Question Bank question's own marks
+            value is only a bank-wide default/base — the assessment it is
+            actually used in assigns its real, authoritative mark
+            independently (see Assessment Builder / Form Assembly), and that
+            assigned mark can differ every time this question is reused. */}
+        <p className="-mt-2 text-[11px] italic text-slate-400">
+          Default marks is a Question Bank base value only. The mark this question is actually worth is assigned per assessment and may differ each time it is reused.
+        </p>
         <QuestionAnswerKey type={question.type} answer={question.answer} explanation={question.explanation} />
       </div>
     </Modal>
@@ -219,6 +227,8 @@ export default function QuestionBank({ onNavigate }) {
   }
 
   const updateFilter = (key) => (event) => setFilters((current) => ({ ...current, [key]: event.target.value }))
+  const hasActiveFilters = Object.values(filters).some(Boolean)
+  const clearFilters = () => setFilters({ type: '', difficulty: '', status: '', source: '', topic_id: '' })
 
   const filterSelectClass = 'h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 outline-none focus:border-mint-400'
 
@@ -231,29 +241,43 @@ export default function QuestionBank({ onNavigate }) {
       <Panel>
         <SectionHeader title="Questions" subtitle="Source and generation provenance cannot be changed after creation." />
 
+        {/* Phase 3: presentation/order only — every select still writes the
+            exact same filters.* key it always did, so query behavior
+            (loadQuestionBank's listQuestions() call) is untouched. Fixed
+            left-to-right order: type, topic, difficulty, source, status. */}
         <div className="grid grid-cols-2 gap-2 border-t border-slate-100 px-5 py-4 sm:grid-cols-3 sm:px-6 lg:grid-cols-5">
           <select value={filters.type} onChange={updateFilter('type')} className={filterSelectClass} aria-label="Filter by type">
             <option value="">All types</option>
             {Object.values(QUESTION_TYPE).map((type) => <option key={type} value={type}>{TYPE_LABELS[type]}</option>)}
           </select>
+          <select value={filters.topic_id} onChange={updateFilter('topic_id')} className={filterSelectClass} aria-label="Filter by topic">
+            <option value="">All topics</option>
+            {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
+          </select>
           <select value={filters.difficulty} onChange={updateFilter('difficulty')} className={filterSelectClass} aria-label="Filter by difficulty">
             <option value="">All difficulties</option>
             {Object.values(QUESTION_DIFFICULTY).map((value) => <option key={value} value={value} className="capitalize">{value}</option>)}
-          </select>
-          <select value={filters.status} onChange={updateFilter('status')} className={filterSelectClass} aria-label="Filter by status">
-            <option value="">All statuses (excl. retired/archived)</option>
-            {STATUS_FILTER_OPTIONS.map((status) => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}
           </select>
           <select value={filters.source} onChange={updateFilter('source')} className={filterSelectClass} aria-label="Filter by source">
             <option value="">All sources</option>
             <option value="human">Human</option>
             <option value="ai">AI</option>
           </select>
-          <select value={filters.topic_id} onChange={updateFilter('topic_id')} className={filterSelectClass} aria-label="Filter by topic">
-            <option value="">All topics</option>
-            {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
+          {/* The backend's own default (no `status` param sent) already
+              excludes retired/archived — QuestionController::index() docblock
+              confirms this — so that behavior is unchanged; only the verbose
+              parenthetical is removed from the visible label. */}
+          <select value={filters.status} onChange={updateFilter('status')} className={filterSelectClass} aria-label="Filter by status">
+            <option value="">All statuses</option>
+            {STATUS_FILTER_OPTIONS.map((status) => <option key={status} value={status}>{status.replace('_', ' ')}</option>)}
           </select>
         </div>
+
+        {hasActiveFilters && (
+          <div className="flex justify-end px-5 pb-4 sm:px-6">
+            <button type="button" onClick={clearFilters} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50">Clear filters</button>
+          </div>
+        )}
 
         {canRetire && selectedIds.size > 0 && (
           <div className="mx-5 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-mint-400 bg-teal-50 px-4 py-3 sm:mx-6">

@@ -20,9 +20,13 @@ use App\Models\User;
  * writes a QuestionReview row, so callers never duplicate that concern —
  * no parallel audit framework, just finally using the existing table.
  *
- * Scope for this phase: single and bulk Retire only. Approve/reject/archive/
- * reopen are untouched (see Phase QB-UX-1/2 report — no test coverage exists
- * for reopen(), so it was left alone rather than changed unverified).
+ * Originally scoped to single and bulk Retire only (Phase QB-UX-1/2).
+ * Integration-audit Step 10 extends logging to approve/reject/reopen/bulk
+ * approve/bulk reject (QuestionReviewController) — every question-status
+ * transition this project makes now goes through this one method, so there
+ * is still exactly one place that writes a QuestionReview row. Archive
+ * (QuestionController::destroy()) remains untouched — out of this phase's
+ * scope.
  */
 class QuestionAuditLogger
 {

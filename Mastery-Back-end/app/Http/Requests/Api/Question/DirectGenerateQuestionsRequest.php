@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Api\Question;
 
+use App\Enums\QuestionType;
 use App\Exceptions\QuestionBankTargetException;
 use App\Models\Topic;
 use App\Services\AI\QuestionBankTargetResolver;
@@ -23,13 +24,20 @@ use Illuminate\Validation\Validator;
  *     ]
  *   },
  *   "total_questions": 10,
- *   "types": { "mcq": 6, "true_false": 2, "essay": 2 }
+ *   "types": { "single_choice": 4, "multiple_response": 2, "true_false": 2, "short_answer": 1, "open_response": 1, "numeric": 1, "code": 1 }
  * }
  *
  * Difficulty is per-topic (Laravel never invents a distribution — each topic
  * explicitly carries its own counts). Question type counts remain one global
- * map: the AI service, not Laravel, owns how those types are placed across
- * modules (same as the assessment-driven path).
+ * map, keyed by Laravel's own canonical QuestionType values — this is also
+ * the AI Question Bank's own documented `question_type_counts` contract (see
+ * AI/QB/app/api/question_bank.py's `DirectGenerationRequest.question_type_counts`
+ * example and AI/QB/tests/test_canonical_types_contract.py's
+ * test_direct_generation_all_7_canonical_types_contract(), which sends these
+ * exact 7 keys and asserts the response is subtyped accordingly). The AI
+ * service — not Laravel — still owns how those types are placed across
+ * modules (same as the assessment-driven path); Laravel only forwards the
+ * per-type counts through unchanged (QuestionBankGenerationRequestBuilder).
  *
  * (Authorization is enforced by the controller's Gate::authorize('create',
  * Question::class) + QuestionBankUserSync; this request only validates shape.)
@@ -38,15 +46,24 @@ class DirectGenerateQuestionsRequest extends FormRequest
 {
     public const DIFFICULTIES = ['easy', 'medium', 'hard'];
 
-    public const TYPES = ['mcq', 'true_false', 'essay'];
-
     public function authorize(): bool
     {
         return true;
     }
 
+    /** All 7 canonical Laravel question types — the exact keys AI's `question_type_counts` accepts. */
+    public static function types(): array
+    {
+        return QuestionType::values();
+    }
+
     public function rules(): array
     {
+        $typeRules = [];
+        foreach (self::types() as $type) {
+            $typeRules["types.{$type}"] = ['required', 'integer', 'min:0', 'max:100'];
+        }
+
         return [
             'academic_context' => ['required', 'array'],
             'academic_context.topics' => ['required', 'array', 'min:1'],
@@ -61,9 +78,7 @@ class DirectGenerateQuestionsRequest extends FormRequest
             'total_questions' => ['required', 'integer', 'min:1', 'max:100'],
 
             'types' => ['required', 'array'],
-            'types.mcq' => ['required', 'integer', 'min:0', 'max:100'],
-            'types.true_false' => ['required', 'integer', 'min:0', 'max:100'],
-            'types.essay' => ['required', 'integer', 'min:0', 'max:100'],
+            ...$typeRules,
         ];
     }
 
@@ -79,11 +94,11 @@ class DirectGenerateQuestionsRequest extends FormRequest
                 $topics = (array) $this->input('academic_context.topics', []);
                 $types = (array) $this->input('types', []);
 
-                $extraTypes = array_diff(array_keys($types), self::TYPES);
+                $extraTypes = array_diff(array_keys($types), self::types());
                 if ($extraTypes !== []) {
                     $validator->errors()->add(
                         'types',
-                        'Unsupported question types: '.implode(', ', $extraTypes).'. Coding is not available in this version.'
+                        'Unsupported question types: '.implode(', ', $extraTypes).'.'
                     );
                 }
 
@@ -107,7 +122,7 @@ class DirectGenerateQuestionsRequest extends FormRequest
                     );
                 }
 
-                $typeSum = array_sum(array_map('intval', array_intersect_key($types, array_flip(self::TYPES))));
+                $typeSum = array_sum(array_map('intval', array_intersect_key($types, array_flip(self::types()))));
                 if ($typeSum !== $total) {
                     $validator->errors()->add('types', "Question type counts must sum to total_questions ({$total}); got {$typeSum}.");
                 }

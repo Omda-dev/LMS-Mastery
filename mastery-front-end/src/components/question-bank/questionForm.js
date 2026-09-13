@@ -10,6 +10,18 @@ export const TYPE_LABELS = {
   code: 'Code',
 }
 
+// Code V2. Mirrors config('code_execution.languages') on the backend — the
+// one allowlist ValidatesQuestionAnswer actually enforces. Kept in sync by
+// hand (same pattern TYPE_LABELS already uses for QuestionType); an
+// out-of-sync addition here would just be rejected server-side with a
+// clear 422, never silently accepted.
+export const CODE_LANGUAGE_OPTIONS = [
+  { value: '', label: 'Not set (manual review only)' },
+  { value: 'python', label: 'Python 3' },
+  { value: 'javascript', label: 'JavaScript (Node.js)' },
+  { value: 'php', label: 'PHP' },
+]
+
 export const STATUS_TONES = {
   draft: 'slate',
   in_review: 'amber',
@@ -50,7 +62,21 @@ export function createEmptyQuestionForm() {
     correctText: '',
     starterCode: '',
     rubric: '',
+    // Code V2: optional execution config. `codeTests` is one unified list
+    // ({input, expected_output, visible}) split into coding_config's
+    // visible_tests/hidden_tests only when building the submit payload —
+    // simpler to edit as one list than two. Leaving language unset (the
+    // default, and the only option for every question authored before
+    // Code V2) keeps the question on manual review, exactly as today.
+    codingLanguage: '',
+    codeTests: [],
     explanation: '',
+    // Integration-audit Step 11: optional, numeric-only. Both blank means
+    // "no tolerance configured" (grading falls back to its own default) /
+    // "no unit label" — never required, never invented for an existing
+    // question that has neither.
+    tolerance: '',
+    unit: '',
   }
 }
 
@@ -76,7 +102,18 @@ export function createQuestionForm(question) {
       : String(rawCorrect ?? question.answer?.model_answer ?? ''),
     starterCode: question.answer?.starter_code || '',
     rubric: question.answer?.rubric || '',
+    codingLanguage: question.answer?.coding_config?.language || '',
+    codeTests: [
+      ...(Array.isArray(question.answer?.coding_config?.visible_tests)
+        ? question.answer.coding_config.visible_tests.map((test) => ({ input: test?.input || '', expected_output: test?.expected_output ?? '', visible: true }))
+        : []),
+      ...(Array.isArray(question.answer?.coding_config?.hidden_tests)
+        ? question.answer.coding_config.hidden_tests.map((test) => ({ input: test?.input || '', expected_output: test?.expected_output ?? '', visible: false }))
+        : []),
+    ],
     explanation: question.explanation || '',
+    tolerance: question.answer?.tolerance != null ? String(question.answer.tolerance) : '',
+    unit: question.answer?.unit || '',
   }
 }
 
@@ -99,7 +136,31 @@ export function createAnswerPayload(form) {
   if (form.type === QUESTION_TYPE.SHORT_ANSWER || form.type === QUESTION_TYPE.OPEN_RESPONSE) {
     return { model_answer: form.correctText.trim() }
   }
-  if (form.type === QUESTION_TYPE.NUMERIC) return { correct: form.correctText }
+  if (form.type === QUESTION_TYPE.NUMERIC) {
+    const payload = { correct: form.correctText.trim() }
+    // Both stay entirely absent from the payload when left blank — an
+    // omitted key is what ValidatesQuestionAnswer treats as "not configured",
+    // never a falsy-but-present 0/''.
+    if (String(form.tolerance).trim() !== '') payload.tolerance = Number(form.tolerance)
+    if (form.unit.trim() !== '') payload.unit = form.unit.trim()
+    return payload
+  }
+  if (form.type === QUESTION_TYPE.CODE) {
+    const payload = { starter_code: form.starterCode, rubric: form.rubric.trim() }
+    const codingConfig = {}
+    if (form.codingLanguage) codingConfig.language = form.codingLanguage
+
+    const toTest = (test) => ({ input: String(test.input ?? ''), expected_output: String(test.expected_output).trim() })
+    const filled = (Array.isArray(form.codeTests) ? form.codeTests : []).filter((test) => String(test.expected_output ?? '').trim() !== '')
+    const visibleTests = filled.filter((test) => test.visible).map(toTest)
+    const hiddenTests = filled.filter((test) => !test.visible).map(toTest)
+    if (visibleTests.length) codingConfig.visible_tests = visibleTests
+    if (hiddenTests.length) codingConfig.hidden_tests = hiddenTests
+
+    if (Object.keys(codingConfig).length) payload.coding_config = codingConfig
+    return payload
+  }
+
   return { starter_code: form.starterCode, rubric: form.rubric.trim() }
 }
 
@@ -131,6 +192,12 @@ export function validateQuestionClientSide(form) {
   } else if (form.type === QUESTION_TYPE.NUMERIC) {
     if (form.correctText === '' || Number.isNaN(Number(form.correctText))) {
       errors['answer.correct'] = 'Enter a numeric correct answer.'
+    }
+    if (String(form.tolerance).trim() !== '' && (Number.isNaN(Number(form.tolerance)) || Number(form.tolerance) < 0)) {
+      errors['answer.tolerance'] = 'Tolerance must be zero or greater.'
+    }
+    if (form.unit.length > 32) {
+      errors['answer.unit'] = 'Unit must be 32 characters or fewer.'
     }
   } else if (form.type === QUESTION_TYPE.SHORT_ANSWER) {
     if (!form.correctText.trim()) errors['answer.model_answer'] = 'An expected/accepted answer is required.'

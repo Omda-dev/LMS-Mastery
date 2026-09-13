@@ -26,6 +26,28 @@ use Illuminate\Support\Facades\Gate;
  *
  * The endpoint owns a stable Laravel response shape; the raw FastAPI body is
  * never exposed.
+ *
+ * Marks audit (reverted, see QuestionBankImporter): an earlier revision of
+ * this endpoint called the AI's allocate-marks algorithm and wrote its
+ * per-question result onto each newly created Question's own `mark`/
+ * `default_points` — permanently. That is now understood to be the wrong
+ * place for an assessment-specific number: `questions.mark`/`default_points`
+ * is a bank-wide BASE/DEFAULT value shared by every assessment that ever
+ * reuses this question (via DeterministicAssemblyService's pool selection),
+ * not a property of "the request that happened to create it". Writing
+ * Assessment A's allocation there would have permanently biased this
+ * question's weight for every future assembly, including Assessment B's —
+ * exactly the behaviour the product does not want. Newly imported questions
+ * now keep the AI's own per-question `mark` (QuestionBankQuestionMapper),
+ * identical to every other import path (manual authoring, direct Question
+ * Bank generation). The authoritative, assessment-specific mark for a
+ * question actually delivered in a form is (and always was)
+ * `assessment_form_questions.points` / `question_snapshot.marks` — frozen at
+ * assembly time by DeterministicAssemblyService (untouched) and read by
+ * GradingService — independent of this question row and immune to it being
+ * edited later. The standalone "Suggest marks" panel in AssessmentBuilder.jsx
+ * (AllocateMarksController) remains the supported, already-advisory way to
+ * consult the AI's allocator when manually authoring/assigning marks.
  */
 class AiQuestionGenerationController extends Controller
 {
@@ -66,7 +88,9 @@ class AiQuestionGenerationController extends Controller
             return $this->error($e->getMessage(), $e->status, ['reason' => $e->reason]);
         }
 
-        // 4. Import inline from the response.
+        // 4. Import inline from the response. Each imported question keeps
+        //    the AI's own per-question mark as its bank-wide base/default —
+        //    never an assessment-specific allocation (see class docblock).
         $result = $this->importer->import($aiResponse, $plan, $request->user());
 
         // Nothing new, but only because everything was already imported — a no-op,
@@ -96,4 +120,5 @@ class AiQuestionGenerationController extends Controller
             201,
         );
     }
+
 }

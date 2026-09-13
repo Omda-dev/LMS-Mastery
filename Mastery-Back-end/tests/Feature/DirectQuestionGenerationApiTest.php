@@ -97,7 +97,26 @@ class DirectQuestionGenerationApiTest extends TestCase
         return array_merge([
             'academic_context' => ['topics' => [$this->topicEntry()]],
             'total_questions' => 4,
-            'types' => ['mcq' => 3, 'true_false' => 1, 'essay' => 0],
+            'types' => $this->types(['single_choice' => 3, 'true_false' => 1]),
+        ], $overrides);
+    }
+
+    /**
+     * Integration-audit Step 4: all 7 canonical QuestionType keys are always
+     * required (each defaulting to 0), matching the AI Question Bank's own
+     * documented `question_type_counts` contract (AI/QB
+     * app/api/question_bank.py + test_canonical_types_contract.py).
+     */
+    private function types(array $overrides = []): array
+    {
+        return array_merge([
+            'single_choice' => 0,
+            'multiple_response' => 0,
+            'true_false' => 0,
+            'short_answer' => 0,
+            'numeric' => 0,
+            'open_response' => 0,
+            'code' => 0,
         ], $overrides);
     }
 
@@ -204,7 +223,7 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->generate($this->body(['academic_context' => ['topics' => [
             $this->topicEntry(['topic_id' => $foreignA->id, 'session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
             $this->topicEntry(['topic_id' => $foreignB->id, 'session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
-        ]], 'total_questions' => 4, 'types' => ['mcq' => 4, 'true_false' => 0, 'essay' => 0]]))
+        ]], 'total_questions' => 4, 'types' => $this->types(['single_choice' => 4])]))
             ->assertStatus(403)->assertJsonPath('errors.reason', 'unauthorized_diploma');
         Http::assertNothingSent();
         $this->assertSame(0, Question::query()->count());
@@ -227,7 +246,7 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->generate($this->body(['academic_context' => ['topics' => [
             $this->topicEntry(['session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
             $this->topicEntry(['topic_id' => $foreignTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
-        ]], 'total_questions' => 4, 'types' => ['mcq' => 4, 'true_false' => 0, 'essay' => 0]]))
+        ]], 'total_questions' => 4, 'types' => $this->types(['single_choice' => 4])]))
             ->assertStatus(422)->assertJsonPath('errors.reason', 'mixed_diplomas');
         Http::assertNothingSent();
         $this->assertSame(0, Question::query()->count());
@@ -279,7 +298,7 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->generate($this->body(['academic_context' => ['topics' => [
             $this->topicEntry(['difficulty' => ['easy' => 2, 'medium' => 1, 'hard' => 0]]),
             $this->topicEntry(['topic_id' => $this->secondTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 1, 'medium' => 0, 'hard' => 0]]),
-        ]], 'total_questions' => 4, 'types' => ['mcq' => 3, 'true_false' => 1, 'essay' => 0]]))
+        ]], 'total_questions' => 4, 'types' => $this->types(['single_choice' => 3, 'true_false' => 1])]))
             ->assertStatus(201);
     }
 
@@ -309,7 +328,7 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->generate($this->body([
             'total_questions' => 0,
             'academic_context' => ['topics' => [$this->topicEntry(['difficulty' => ['easy' => 0, 'medium' => 0, 'hard' => 0]])]],
-            'types' => ['mcq' => 0, 'true_false' => 0, 'essay' => 0],
+            'types' => $this->types(),
         ]))->assertStatus(422)->assertJsonValidationErrors('total_questions');
     }
 
@@ -325,7 +344,7 @@ class DirectQuestionGenerationApiTest extends TestCase
     public function test_type_total_must_match_total_questions(): void
     {
         Sanctum::actingAs($this->instructor(), ['*']);
-        $this->generate($this->body(['types' => ['mcq' => 1, 'true_false' => 1, 'essay' => 0]])) // sum 2 != 4
+        $this->generate($this->body(['types' => $this->types(['single_choice' => 1, 'true_false' => 1])])) // sum 2 != 4
             ->assertStatus(422)->assertJsonValidationErrors('types');
     }
 
@@ -334,18 +353,60 @@ class DirectQuestionGenerationApiTest extends TestCase
         Sanctum::actingAs($this->instructor(), ['*']);
         $this->generate($this->body(['academic_context' => ['topics' => [$this->topicEntry(['difficulty' => ['easy' => -1, 'medium' => 1, 'hard' => 1]])]]]))
             ->assertStatus(422)->assertJsonValidationErrors('academic_context.topics.0.difficulty.easy');
-        $this->generate($this->body(['types' => ['mcq' => 'abc', 'true_false' => 1, 'essay' => 0]]))
-            ->assertStatus(422)->assertJsonValidationErrors('types.mcq');
+        $this->generate($this->body(['types' => $this->types(['single_choice' => 'abc', 'true_false' => 1])]))
+            ->assertStatus(422)->assertJsonValidationErrors('types.single_choice');
         $this->generate($this->body(['total_questions' => 2.5]))
             ->assertStatus(422)->assertJsonValidationErrors('total_questions');
     }
 
-    public function test_coding_or_unknown_types_are_rejected(): void
+    public function test_unrecognized_type_keys_are_rejected(): void
     {
         Sanctum::actingAs($this->instructor(), ['*']);
-        $this->generate($this->body(['types' => ['mcq' => 3, 'true_false' => 1, 'essay' => 0, 'coding' => 2]]))
+        $this->generate($this->body(['types' => array_merge($this->types(['single_choice' => 3, 'true_false' => 1]), ['unicorn' => 2])]))
             ->assertStatus(422)->assertJsonValidationErrors('types');
         Http::assertNothingSent();
+    }
+
+    /**
+     * Integration-audit Step 4 regression: the OLD coarse AI wire vocabulary
+     * ("mcq"/"essay"/"coding") is no longer a valid `types` key — the
+     * contract is canonical Laravel type names only. This is deliberately
+     * different from before this fix, where "mcq"/"true_false"/"essay" were
+     * the only accepted keys.
+     */
+    public function test_old_coarse_ai_vocabulary_is_no_longer_accepted(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+        // Sending the old coarse keys leaves every canonical `types.*` key
+        // unset, so each fails its own `required` rule.
+        $this->generate($this->body(['types' => ['mcq' => 3, 'true_false' => 1, 'essay' => 0]]))
+            ->assertStatus(422)->assertJsonValidationErrors('types.single_choice');
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Integration-audit Step 4: every one of the 7 canonical types can now be
+     * deliberately requested — including code, numeric, short_answer, and
+     * multiple_response independently of single_choice.
+     */
+    public function test_all_seven_canonical_types_can_be_requested_together(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'all-7'])]);
+
+        $this->generate($this->body([
+            'academic_context' => ['topics' => [$this->topicEntry(['difficulty' => ['easy' => 3, 'medium' => 2, 'hard' => 2]])]],
+            'total_questions' => 7,
+            'types' => $this->types([
+                'single_choice' => 1, 'multiple_response' => 1, 'true_false' => 1,
+                'short_answer' => 1, 'numeric' => 1, 'open_response' => 1, 'code' => 1,
+            ]),
+        ]))->assertStatus(201);
+
+        Http::assertSent(fn ($request) => $request->data()['question_type_counts'] === [
+            'single_choice' => 1, 'multiple_response' => 1, 'true_false' => 1,
+            'short_answer' => 1, 'numeric' => 1, 'open_response' => 1, 'code' => 1,
+        ]);
     }
 
     // ---- payload mapping -------------------------------------------
@@ -362,7 +423,7 @@ class DirectQuestionGenerationApiTest extends TestCase
                 'difficulty' => ['easy' => 1, 'medium' => 3, 'hard' => 2],
             ])]],
             'total_questions' => 6,
-            'types' => ['mcq' => 4, 'true_false' => 1, 'essay' => 1],
+            'types' => $this->types(['single_choice' => 4, 'true_false' => 1, 'open_response' => 1]),
         ]))->assertStatus(201);
 
         Http::assertSent(function ($request) use ($instructor) {
@@ -379,8 +440,8 @@ class DirectQuestionGenerationApiTest extends TestCase
                 && $b['modules'][0]['normal'] === 3   // frontend "medium" -> AI "normal"
                 && $b['modules'][0]['hard'] === 2
                 && $b['modules'][0]['session_ids'] === ['1_0', '1_1']
-                && $b['question_type_counts'] === ['mcq' => 4, 'true_false' => 1, 'essay' => 1]
-                && ! array_key_exists('coding', $b['question_type_counts']);
+                // canonical type names pass through unchanged — no more mcq/essay collapsing
+                && $b['question_type_counts'] === ['single_choice' => 4, 'true_false' => 1, 'open_response' => 1];
         });
     }
 
@@ -396,7 +457,7 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->generate($this->body(['academic_context' => ['topics' => [
             $this->topicEntry(['session_ids' => ['1_0', '1_1'], 'difficulty' => ['easy' => 2, 'medium' => 1, 'hard' => 0]]),
             $this->topicEntry(['topic_id' => $this->secondTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 0, 'medium' => 1, 'hard' => 1]]),
-        ]], 'total_questions' => 5, 'types' => ['mcq' => 3, 'true_false' => 2, 'essay' => 0]]))
+        ]], 'total_questions' => 5, 'types' => $this->types(['single_choice' => 3, 'true_false' => 2])]))
             ->assertStatus(201);
 
         Http::assertSent(function ($request) {
@@ -410,7 +471,7 @@ class DirectQuestionGenerationApiTest extends TestCase
                 && $byId['1']['session_ids'] === ['1_0', '1_1']
                 && $byId['2']['easy'] === 0 && $byId['2']['normal'] === 1 && $byId['2']['hard'] === 1
                 && $byId['2']['session_ids'] === [] // empty selection = every session in that topic's module
-                && $b['question_type_counts'] === ['mcq' => 3, 'true_false' => 2]; // global map, sent once
+                && $b['question_type_counts'] === ['single_choice' => 3, 'true_false' => 2]; // global map, sent once
         });
     }
 
@@ -460,7 +521,7 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->generate($this->body(['academic_context' => ['topics' => [
             $this->topicEntry(['difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
             $this->topicEntry(['topic_id' => $this->secondTopic->id, 'session_ids' => [], 'difficulty' => ['easy' => 2, 'medium' => 0, 'hard' => 0]]),
-        ]], 'total_questions' => 4, 'types' => ['mcq' => 4, 'true_false' => 0, 'essay' => 0]]))
+        ]], 'total_questions' => 4, 'types' => $this->types(['single_choice' => 4])]))
             ->assertStatus(201)
             ->assertJsonPath('data.total_imported', 2);
 

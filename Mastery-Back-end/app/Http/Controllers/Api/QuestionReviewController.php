@@ -2,12 +2,15 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\QuestionReviewAction;
 use App\Enums\QuestionStatus;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\Question\BulkReviewQuestionsRequest;
 use App\Http\Requests\Api\Question\ReviewQuestionRequest;
 use App\Http\Resources\QuestionResource;
 use App\Models\Question;
 use App\Services\Notifications\InAppNotificationService;
+use App\Services\Question\QuestionAuditLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +18,14 @@ use Illuminate\Support\Facades\Gate;
 
 class QuestionReviewController extends Controller
 {
+    /**
+     * Integration-audit Step 9: server-side pagination, same pattern
+     * QuestionController::index() already established (per_page clamped
+     * 1-100, default 20, `?per_page=`/`?page=`) — the review queue was
+     * previously a single unbounded ->get(). `counts` stays a global,
+     * page-independent aggregate across every status, unaffected by
+     * pagination or the current status filter.
+     */
     public function index(Request $request): JsonResponse
     {
         Gate::authorize('viewAny', Question::class);
@@ -22,11 +33,13 @@ class QuestionReviewController extends Controller
         $status = $request->string('status', QuestionStatus::IN_REVIEW->value)->value();
         abort_unless(in_array($status, QuestionStatus::values(), true), 422, 'Invalid review status.');
 
-        $items = Question::query()
+        $perPage = max(1, min((int) $request->integer('per_page', 20), 100));
+
+        $questions = Question::query()
             ->where('status', $status)
             ->with(['topic', 'creator', 'reviewer'])
             ->oldest()
-            ->get();
+            ->paginate($perPage);
 
         $counts = Question::query()
             ->selectRaw('status, count(*) as aggregate')
@@ -34,7 +47,13 @@ class QuestionReviewController extends Controller
             ->pluck('aggregate', 'status');
 
         return $this->success([
-            'items' => QuestionResource::collection($items),
+            'items' => QuestionResource::collection($questions)->resolve(),
+            'meta' => [
+                'current_page' => $questions->currentPage(),
+                'last_page' => $questions->lastPage(),
+                'per_page' => $questions->perPage(),
+                'total' => $questions->total(),
+            ],
             'counts' => [
                 'inReview' => (int) ($counts[QuestionStatus::IN_REVIEW->value] ?? 0),
                 'approved' => (int) ($counts[QuestionStatus::APPROVED->value] ?? 0),
@@ -45,21 +64,34 @@ class QuestionReviewController extends Controller
         ], 'Review queue retrieved successfully');
     }
 
-    public function decide(ReviewQuestionRequest $request, Question $question): JsonResponse
+    public function decide(ReviewQuestionRequest $request, Question $question, QuestionAuditLogger $logger): JsonResponse
     {
         Gate::authorize('review', $question);
 
-        $question = DB::transaction(function () use ($request, $question) {
+        $question = DB::transaction(function () use ($request, $question, $logger) {
             $locked = Question::query()->lockForUpdate()->findOrFail($question->id);
             abort_unless($locked->status === QuestionStatus::IN_REVIEW, 409, 'Question is no longer In review.');
 
+            $previousStatus = $locked->status;
             $approved = $request->string('decision')->value() === 'approve';
+            $reason = $approved ? null : $request->string('reason')->trim()->value();
             $locked->update([
                 'status' => $approved ? QuestionStatus::APPROVED : QuestionStatus::REJECTED,
                 'reviewed_by' => $request->user()->id,
                 'reviewed_at' => now(),
-                'rejection_reason' => $approved ? null : $request->string('reason')->trim()->value(),
+                'rejection_reason' => $reason,
             ]);
+
+            // Integration-audit Step 10: durable review history — previously
+            // only retire/bulk-retire wrote a QuestionReview row.
+            $logger->log(
+                $locked,
+                $request->user(),
+                $approved ? QuestionReviewAction::APPROVED : QuestionReviewAction::REJECTED,
+                $previousStatus,
+                $locked->status,
+                $reason,
+            );
 
             return $locked;
         });
@@ -83,16 +115,110 @@ class QuestionReviewController extends Controller
         );
     }
 
-    public function reopen(Request $request, Question $question): JsonResponse
+    /**
+     * Integration-audit Step 8: bulk approve/reject. Unlike
+     * QuestionController::bulkRetire() (all-or-nothing), a question that is
+     * no longer in_review by the time its row locks is reported as
+     * `skipped`, never mutated and never a request-aborting error — every
+     * other valid id in the batch still proceeds. This is the "support
+     * partial/stale conflicts safely" behaviour the single-item flow's 409
+     * doesn't need to support at bulk scale.
+     */
+    public function bulkDecide(BulkReviewQuestionsRequest $request, QuestionAuditLogger $logger): JsonResponse
+    {
+        Gate::authorize('reviewAny', Question::class);
+
+        $ids = $request->validated('question_ids');
+        $approved = $request->string('decision')->value() === 'approve';
+        $reason = $approved ? null : $request->string('reason')->trim()->value();
+        $actor = $request->user();
+
+        [$succeeded, $skipped] = DB::transaction(function () use ($ids, $approved, $reason, $actor, $logger) {
+            $questions = Question::query()->whereIn('id', $ids)->lockForUpdate()->get()->keyBy('id');
+
+            $succeeded = [];
+            $skipped = [];
+
+            foreach ($ids as $id) {
+                $question = $questions->get($id);
+
+                if (! $question) {
+                    // Guarded against by `exists:questions,id`, but a row can
+                    // still vanish (hard delete elsewhere) between validation
+                    // and this lock — report it rather than throw.
+                    $skipped[] = ['id' => $id, 'reason' => 'not_found'];
+
+                    continue;
+                }
+
+                if ($question->status !== QuestionStatus::IN_REVIEW) {
+                    $skipped[] = ['id' => $id, 'reason' => 'not_in_review', 'status' => $question->status->value];
+
+                    continue;
+                }
+
+                $previousStatus = $question->status;
+                $question->update([
+                    'status' => $approved ? QuestionStatus::APPROVED : QuestionStatus::REJECTED,
+                    'reviewed_by' => $actor->id,
+                    'reviewed_at' => now(),
+                    'rejection_reason' => $reason,
+                ]);
+                $logger->log(
+                    $question,
+                    $actor,
+                    $approved ? QuestionReviewAction::APPROVED : QuestionReviewAction::REJECTED,
+                    $previousStatus,
+                    $question->status,
+                    $reason,
+                );
+
+                $succeeded[] = $question;
+            }
+
+            return [$succeeded, $skipped];
+        });
+
+        foreach ($succeeded as $question) {
+            if (! $question->creator) {
+                continue;
+            }
+
+            app(InAppNotificationService::class)->send(
+                $question->creator,
+                'approval',
+                $approved ? 'Question approved' : 'Question rejected',
+                $approved
+                    ? 'Your question is now eligible for approved assessment assembly.'
+                    : 'Your question needs changes before it can be reviewed again.'.($reason ? " Reason: {$reason}" : ''),
+                'question-bank',
+                ['questionId' => $question->id],
+            );
+        }
+
+        return $this->success([
+            'succeeded' => collect($succeeded)->pluck('id')->values()->all(),
+            'skipped' => $skipped,
+            'counts' => [
+                'succeeded' => count($succeeded),
+                'skipped' => count($skipped),
+            ],
+        ], $approved ? 'Questions approved' : 'Questions rejected');
+    }
+
+    public function reopen(Request $request, Question $question, QuestionAuditLogger $logger): JsonResponse
     {
         Gate::authorize('reopen', $question);
 
+        $previousStatus = $question->status;
         $question->update([
             'status' => QuestionStatus::IN_REVIEW,
             'reviewed_by' => null,
             'reviewed_at' => null,
             'rejection_reason' => null,
         ]);
+
+        $logger->log($question, $request->user(), QuestionReviewAction::REOPENED, $previousStatus, QuestionStatus::IN_REVIEW);
 
         if ($question->creator) {
             app(InAppNotificationService::class)->send(

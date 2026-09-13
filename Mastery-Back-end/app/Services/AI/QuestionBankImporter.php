@@ -37,6 +37,23 @@ class QuestionBankImporter
     {
     }
 
+    /**
+     * Marks audit: this importer never assigns an assessment-specific mark
+     * to a question it creates — every imported question keeps the AI's own
+     * per-question `mark` (QuestionBankQuestionMapper::toAttributes()) as its
+     * bank-wide base/default, identical to manual authoring and direct
+     * Question Bank generation. An earlier revision accepted an optional
+     * per-difficulty mark-allocation queue here and overwrote the mark on
+     * newly created rows with it; that was reverted because it made an
+     * assessment-specific allocation a PERMANENT property of the shared
+     * Question row, biasing every future assembly (any assessment) that
+     * reuses this question — not just the one that triggered generation. See
+     * AiQuestionGenerationController's class docblock for the full audit.
+     * The assessment-specific mark for a question actually delivered in a
+     * form lives on `assessment_form_questions.points` /
+     * `question_snapshot.marks`, set independently by
+     * DeterministicAssemblyService at assembly time — untouched by this class.
+     */
     public function import(array $aiResponse, QuestionBankGenerationPlan $plan, User $user): QuestionBankImportResult
     {
         /** @var list<mixed> $items */

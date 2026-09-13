@@ -8,14 +8,18 @@ use App\Exceptions\QuestionBankTargetException;
 use App\Http\Controllers\Concerns\ImportsGeneratedQuestions;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Question\DirectGenerateQuestionsRequest;
+use App\Http\Resources\AiGeneratedQuestionResource;
 use App\Models\Question;
 use App\Services\AI\QuestionBankClient;
 use App\Services\AI\QuestionBankGenerationRequestBuilder;
 use App\Services\AI\QuestionBankImporter;
+use App\Services\AI\QuestionBankImportResult;
 use App\Services\AI\QuestionBankUserSync;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 /**
  * POST /api/questions/generate
@@ -82,5 +86,145 @@ class DirectQuestionGenerationController extends Controller
         $result = $this->importer->import($aiResponse, $plan, $request->user());
 
         return $this->respondWithGeneratedQuestions($result, $request);
+    }
+
+    /**
+     * POST /api/questions/generate-stream
+     *
+     * Integration-audit Step 7: the streaming counterpart to generate()
+     * above — same request contract (DirectGenerateQuestionsRequest, all 7
+     * canonical types), same authorization, same builder/importer. Plan
+     * resolution and diploma-scope authorization run BEFORE the SSE
+     * response starts, so a genuinely invalid request still gets a normal
+     * 422/403 JSON error exactly like the synchronous endpoint — only
+     * failures while the AI stream itself is open (unreachable, timeout,
+     * upstream error) become an `error` SSE event instead of an HTTP status
+     * change, since headers are already committed to `text/event-stream` by
+     * then.
+     *
+     * The frontend never sees the AI's own wire format: every progress
+     * event is re-emitted close to verbatim (informational only, carries no
+     * governance data), but the terminal `completed` event is rebuilt from
+     * Laravel's own QuestionBankImporter result — the exact same shape
+     * generate() returns — so Laravel's `questions` table stays the single
+     * source of truth for the streaming path too.
+     */
+    public function stream(DirectGenerateQuestionsRequest $request): HttpResponse
+    {
+        Gate::authorize('create', Question::class);
+
+        try {
+            $plan = $this->builder->forDirectRequest(
+                (array) $request->input('academic_context.topics', []),
+                (array) $request->input('types'),
+            );
+        } catch (QuestionBankGenerationException $e) {
+            return $this->error($e->getMessage(), 422, array_merge(['reason' => $e->reason], $e->details));
+        } catch (QuestionBankTargetException $e) {
+            return $this->error($e->getMessage(), 422, ['reason' => $e->reason]);
+        }
+
+        try {
+            $this->userSync->prepare($request->user(), $plan->diploma);
+        } catch (AuthorizationException $e) {
+            return $this->error($e->getMessage(), 403, ['reason' => 'unauthorized_diploma']);
+        }
+
+        $user = $request->user();
+        $userId = (int) $user->id;
+        $importer = $this->importer;
+        $client = $this->client;
+
+        return response()->stream(function () use ($plan, $userId, $user, $importer, $client) {
+            // Each `flush()` below pushes the current output buffer level
+            // (whatever it is — php.ini's default buffer, none, or a test
+            // harness's own ob_start()) straight through, so every frame
+            // reaches the client immediately without waiting for the whole
+            // callback to finish. Deliberately NOT popping buffer levels
+            // here (e.g. via ob_end_flush()) — that would fight a caller
+            // (like Laravel's own TestResponse::streamedContent()) that
+            // wrapped this callback in its own ob_start() to capture output.
+            if (function_exists('ob_implicit_flush')) {
+                ob_implicit_flush(true);
+            }
+            // Generation can legitimately run for minutes; do not let PHP's
+            // own execution-time limit cut the stream short independently of
+            // QuestionBankClient's own HTTP timeout.
+            set_time_limit(0);
+
+            $emit = static function (array $event): void {
+                echo 'data: '.json_encode($event)."\n\n";
+                @flush();
+            };
+
+            try {
+                $client->stream($plan->payload, $userId, function (array $event) use ($emit, $plan, $importer, $user): void {
+                    $status = $event['status'] ?? null;
+
+                    if ($status === 'completed') {
+                        $emit($this->completedEventPayload($importer->import($event, $plan, $user)));
+
+                        return;
+                    }
+
+                    if ($status === 'error') {
+                        // The AI's own message can be arbitrarily detailed
+                        // (str(exception)) — never forward it verbatim, only
+                        // log it, matching generate()'s badResponse() policy.
+                        Log::warning('[QuestionBank] upstream generate-stream reported an error', [
+                            'message' => $event['message'] ?? null,
+                        ]);
+                        $emit(['status' => 'error', 'progress' => 100, 'reason' => 'upstream_error', 'message' => 'Question Bank generation failed. Try again shortly.']);
+
+                        return;
+                    }
+
+                    $emit($event);
+                });
+            } catch (QuestionBankServiceException $e) {
+                $emit(['status' => 'error', 'progress' => 100, 'reason' => $e->reason, 'message' => $e->getMessage()]);
+            } catch (\Throwable $e) {
+                Log::error('[QuestionBank] unexpected generate-stream failure', ['error' => $e->getMessage()]);
+                $emit(['status' => 'error', 'progress' => 100, 'reason' => 'unexpected_error', 'message' => 'Question Bank generation failed unexpectedly.']);
+            }
+        }, 200, [
+            'Content-Type' => 'text/event-stream',
+            'Cache-Control' => 'no-cache',
+            'Connection' => 'keep-alive',
+            // Disables response buffering on a reverse proxy (e.g. nginx) sitting
+            // in front of Laravel, mirroring the AI service's own SSE headers.
+            'X-Accel-Buffering' => 'no',
+        ]);
+    }
+
+    /**
+     * Same three-outcome shape as ImportsGeneratedQuestions::respondWithGeneratedQuestions()
+     * (benign no-op / nothing imported / imported), but as a plain array
+     * tagged with an SSE `status` envelope instead of an HTTP JsonResponse —
+     * this is the terminal event the frontend's shared normalizeGenerationResult()
+     * parses identically to the synchronous endpoint's response body.
+     */
+    private function completedEventPayload(QuestionBankImportResult $result): array
+    {
+        if ($result->isBenignNoop()) {
+            return array_merge(['status' => 'completed', 'progress' => 100], $result->counts(), [
+                'message' => 'No new questions imported — every generated question was already imported.',
+                'skipped' => $result->skipped,
+                'questions' => [],
+            ]);
+        }
+
+        if ($result->isEmpty()) {
+            return array_merge(['status' => 'error', 'progress' => 100, 'reason' => 'nothing_imported'], $result->counts(), [
+                'message' => 'The AI Question Bank returned no questions that could be imported.',
+                'skipped' => $result->skipped,
+            ]);
+        }
+
+        return array_merge(['status' => 'completed', 'progress' => 100], $result->counts(), [
+            'message' => 'Questions generated and queued for review',
+            'skipped' => $result->skipped,
+            'questions' => AiGeneratedQuestionResource::collection($result->imported)->resolve(request()),
+        ]);
     }
 }

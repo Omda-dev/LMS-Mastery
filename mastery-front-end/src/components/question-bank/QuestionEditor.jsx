@@ -6,6 +6,7 @@ import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFa
 import { FieldError, Modal } from '../ui'
 import {
   availableTypeOptions,
+  CODE_LANGUAGE_OPTIONS,
   createAnswerPayload,
   createEmptyQuestionForm,
   createQuestionForm,
@@ -61,9 +62,27 @@ export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
       correctText: '',
       starterCode: '',
       rubric: '',
+      codingLanguage: '',
+      codeTests: [],
     }))
     clearFieldError('type', 'answer', 'answer.options', 'answer.correct', 'answer.model_answer', 'answer.rubric')
   }
+
+  // Code V2 test-case editor: one unified list, split into
+  // coding_config.visible_tests / hidden_tests only when the payload is
+  // built (see questionForm.js's createAnswerPayload).
+  const addCodeTest = () => setForm((current) => ({
+    ...current,
+    codeTests: [...current.codeTests, { input: '', expected_output: '', visible: false }],
+  }))
+  const updateCodeTest = (index, patch) => setForm((current) => ({
+    ...current,
+    codeTests: current.codeTests.map((test, i) => (i === index ? { ...test, ...patch } : test)),
+  }))
+  const removeCodeTest = (index) => setForm((current) => ({
+    ...current,
+    codeTests: current.codeTests.filter((_, i) => i !== index),
+  }))
 
   const addOption = () => setForm((current) => ({ ...current, options: [...current.options, ''] }))
 
@@ -272,14 +291,37 @@ export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
           )}
 
           {form.type === QUESTION_TYPE.NUMERIC && (
-            <label className={labelClass} htmlFor="field-answer.correct">Correct numeric answer
-              <input
-                id="field-answer.correct" required type="number" step="any" value={form.correctText}
-                onChange={(event) => { setForm((c) => ({ ...c, correctText: event.target.value })); clearFieldError('answer.correct', 'answer') }}
-                className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.correct']))}`}
-              />
-              <FieldError id="field-answer.correct-error" message={fieldErrors['answer.correct']} />
-            </label>
+            <>
+              <label className={labelClass} htmlFor="field-answer.correct">Correct numeric answer
+                <input
+                  id="field-answer.correct" required type="number" step="any" value={form.correctText}
+                  onChange={(event) => { setForm((c) => ({ ...c, correctText: event.target.value })); clearFieldError('answer.correct', 'answer') }}
+                  className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.correct']))}`}
+                />
+                <FieldError id="field-answer.correct-error" message={fieldErrors['answer.correct']} />
+              </label>
+              {/* Integration-audit Step 11: both optional. Tolerance blank =
+                  the grader's own default epsilon; unit is a display label
+                  only (shown to reviewers) — never parsed or converted. */}
+              <div className="grid grid-cols-2 gap-3">
+                <label className={labelClass} htmlFor="field-answer.tolerance">Tolerance <span className="font-normal normal-case text-slate-400">(optional)</span>
+                  <input
+                    id="field-answer.tolerance" type="number" min="0" step="any" placeholder="e.g. 0.5" value={form.tolerance}
+                    onChange={(event) => { setForm((c) => ({ ...c, tolerance: event.target.value })); clearFieldError('answer.tolerance', 'answer') }}
+                    className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.tolerance']))}`}
+                  />
+                  <FieldError id="field-answer.tolerance-error" message={fieldErrors['answer.tolerance']} />
+                </label>
+                <label className={labelClass} htmlFor="field-answer.unit">Unit <span className="font-normal normal-case text-slate-400">(optional)</span>
+                  <input
+                    id="field-answer.unit" type="text" maxLength={32} placeholder="e.g. kg" value={form.unit}
+                    onChange={(event) => { setForm((c) => ({ ...c, unit: event.target.value })); clearFieldError('answer.unit', 'answer') }}
+                    className={`${inputClass}${errorRingClass(Boolean(fieldErrors['answer.unit']))}`}
+                  />
+                  <FieldError id="field-answer.unit-error" message={fieldErrors['answer.unit']} />
+                </label>
+              </div>
+            </>
           )}
 
           {form.type === QUESTION_TYPE.SHORT_ANSWER && (
@@ -309,7 +351,7 @@ export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
           {form.type === QUESTION_TYPE.CODE && (
             <div className="space-y-3">
               <label className={labelClass} htmlFor="field-starter-code">Starter code (optional)
-                <textarea id="field-starter-code" rows={3} value={form.starterCode} onChange={set('starterCode')} className={inputClass} />
+                <textarea id="field-starter-code" rows={3} value={form.starterCode} onChange={set('starterCode')} className={`${inputClass} font-mono`} />
               </label>
               <label className={labelClass} htmlFor="field-answer.rubric">Grading rubric
                 <textarea
@@ -319,6 +361,51 @@ export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
                 />
                 <FieldError id="field-answer.rubric-error" message={fieldErrors['answer.rubric']} />
               </label>
+
+              <label className={labelClass} htmlFor="field-code-language">Execution language
+                <select id="field-code-language" value={form.codingLanguage} onChange={set('codingLanguage')} className={inputClass}>
+                  {CODE_LANGUAGE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-[10px] font-medium text-slate-400">
+                  Leave unset to keep this question on manual review. Automated grading also requires at least one test case below and a configured execution service.
+                </span>
+              </label>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className={labelClass}>Test cases (optional)</p>
+                  <button type="button" onClick={addCodeTest} className="flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600">
+                    <Plus size={12} />Add test
+                  </button>
+                </div>
+                {form.codeTests.length === 0 && (
+                  <p className="text-[11px] text-slate-400">No test cases configured — this question stays on manual review even if a language is set.</p>
+                )}
+                {form.codeTests.map((test, index) => (
+                  <div key={index} className="space-y-1.5 rounded-xl border border-slate-200 p-3">
+                    <div className="flex items-center justify-between">
+                      <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600">
+                        <input type="checkbox" checked={Boolean(test.visible)} onChange={(event) => updateCodeTest(index, { visible: event.target.checked })} />
+                        Visible to students
+                      </label>
+                      <button type="button" onClick={() => removeCodeTest(index)} className="text-slate-400 hover:text-rose-600"><X size={14} /></button>
+                    </div>
+                    <input
+                      value={test.input} onChange={(event) => updateCodeTest(index, { input: event.target.value })}
+                      placeholder="Input (stdin) — optional" className={`${inputClass} mt-0 font-mono text-xs`}
+                    />
+                    <input
+                      value={test.expected_output} onChange={(event) => updateCodeTest(index, { expected_output: event.target.value })}
+                      placeholder="Expected output (required)" className={`${inputClass} mt-0 font-mono text-xs`}
+                    />
+                  </div>
+                ))}
+                <p className="text-[10px] text-slate-400">
+                  Hidden test cases are used for grading only and are never shown to students, even after results are released.
+                </p>
+              </div>
             </div>
           )}
         </section>

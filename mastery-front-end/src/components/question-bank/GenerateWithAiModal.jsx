@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Loader2, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { generateQuestionsWithAi } from '../../api/questionBank'
+import { generateQuestionsWithAi, streamQuestionsWithAi } from '../../api/questionBank'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, nestedFieldError } from '../../domain/formErrors'
 import { FieldError, Modal, Pill } from '../ui'
 import {
@@ -225,6 +225,10 @@ export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGener
   const [error, setError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [result, setResult] = useState(null)
+  // Integration-audit Step 7: live progress from Laravel's SSE proxy
+  // (questions/generate-stream) — null until the first event arrives, and
+  // only ever set while `status === 'submitting'`.
+  const [streamEvent, setStreamEvent] = useState(null)
   // A second POST would generate a second batch of questions, so the guard is a
   // ref rather than state: it blocks re-entry before React re-renders.
   const inFlight = useRef(false)
@@ -320,8 +324,19 @@ export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGener
     setStatus('submitting')
     setError('')
     setFieldErrors({})
+    setStreamEvent(null)
+    // Integration-audit Step 7: prefer the live-progress streaming endpoint;
+    // fall back to the synchronous one only when the browser genuinely lacks
+    // the Streams API (never as a retry after a stream has already started —
+    // that would risk a second generation batch, exactly what `inFlight`
+    // above already guards against for the synchronous path alone).
+    const canStream = typeof window !== 'undefined'
+      && typeof window.fetch === 'function'
+      && typeof window.ReadableStream === 'function'
     try {
-      const generated = await generateQuestionsWithAi(form, { signal: abortRef.current.signal })
+      const generated = canStream
+        ? await streamQuestionsWithAi(form, { signal: abortRef.current.signal, onEvent: setStreamEvent })
+        : await generateQuestionsWithAi(form, { signal: abortRef.current.signal })
       setResult(generated)
       setStatus('success')
       onGenerated?.(generated)
@@ -334,8 +349,9 @@ export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGener
         focusFirstError(mapped)
         setStatus('configuring')
       } else {
-        // http.js already reduces server payloads to a safe, truncated message,
-        // so no traceback or SQL text can reach the screen.
+        // http.js / streamQuestionsWithAi() already reduce server payloads to
+        // a safe, truncated message, so no traceback or SQL text can reach
+        // the screen either way.
         setError(failure.message || 'Unable to generate questions for the selected content.')
         setStatus('error')
       }
@@ -351,6 +367,7 @@ export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGener
     setResult(null)
     setError('')
     setFieldErrors({})
+    setStreamEvent(null)
     setStatus('configuring')
   }
 
@@ -376,6 +393,17 @@ export function GenerateWithAiModal({ modules = [], onClose, onNavigate, onGener
           Generated questions enter the existing review workflow as In Review. They are not available for graded work until a reviewer approves them.
         </p>
         {error && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
+        {busy && streamEvent && streamEvent.status !== 'completed' && streamEvent.status !== 'error' && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+              <span className="flex items-center gap-2"><Loader2 size={13} className="animate-spin" />{streamEvent.message || 'Generating…'}</span>
+              <span>{Number.isFinite(streamEvent.progress) ? `${streamEvent.progress}%` : ''}</span>
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+              <div className="h-full rounded-full bg-mint-500 transition-all" style={{ width: `${Math.min(100, Math.max(0, Number(streamEvent.progress) || 0))}%` }} />
+            </div>
+          </div>
+        )}
 
         <section className="space-y-3">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Academic Scope</p>
