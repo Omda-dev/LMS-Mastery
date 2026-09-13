@@ -7,7 +7,14 @@ import { CAPABILITY } from '../context/permissions'
 import { isPageAllowed } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
 import { applyOptionOrder, DIFFICULTY_LABELS, QUESTION_TYPE_LABELS } from '../domain/assessment'
-import { combinedGapRows, computePoolCoverage, describeAssemblyFailure, resolveReadinessState } from '../domain/assessmentCoverage'
+import {
+  combinedGapRows,
+  computePoolCoverage,
+  describeAssemblyFailure,
+  describeAwaitingReview,
+  describeCombinatorialExhaustionMessage,
+  resolveReadinessState,
+} from '../domain/assessmentCoverage'
 
 const ASSESSMENT_TYPE_LABELS = {
   diagnostic_placement: 'Diagnostic Placement', practice_quiz: 'Practice Quiz', session_quiz: 'Session Quiz',
@@ -200,15 +207,29 @@ function ComparisonTable({ forms }) {
 // combinedGapRows()/describeAssemblyFailure() docblocks for why this must
 // never be two independently-computed displays again.
 function GapRow({ row }) {
+  // Form Assembly readiness/helper-text feature: the numeric columns below
+  // are untouched (APPROVED-only, exactly as before) — this only appends an
+  // explanatory line directly under the row it belongs to when matching
+  // AI-generated questions exist as DRAFT/IN_REVIEW, via the one shared
+  // domain function AssessmentBuilder.jsx also uses.
+  const note = describeAwaitingReview(row)
+
   return (
-    <tr className="border-t border-slate-100">
-      <td className="py-1.5 pr-3 font-semibold text-ink-950">{row.questionType ? typeLabel(row.questionType) : 'Any type'}</td>
-      <td className="py-1.5 pr-3 text-slate-600">{row.topicName || 'Any topic'}</td>
-      <td className="py-1.5 pr-3 text-slate-600">{row.difficulty ? diffLabel(row.difficulty) : 'Any difficulty'}</td>
-      <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{row.requested}</td>
-      <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{row.available}</td>
-      <td className="py-1.5 text-right tabular-nums font-bold text-rose-600">{row.missing}</td>
-    </tr>
+    <>
+      <tr className="border-t border-slate-100">
+        <td className="py-1.5 pr-3 font-semibold text-ink-950">{row.questionType ? typeLabel(row.questionType) : 'Any type'}</td>
+        <td className="py-1.5 pr-3 text-slate-600">{row.topicName || 'Any topic'}</td>
+        <td className="py-1.5 pr-3 text-slate-600">{row.difficulty ? diffLabel(row.difficulty) : 'Any difficulty'}</td>
+        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{row.requested}</td>
+        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{row.available}</td>
+        <td className="py-1.5 text-right tabular-nums font-bold text-rose-600">{row.missing}</td>
+      </tr>
+      {note && (
+        <tr>
+          <td colSpan={6} className="pb-1.5 pt-0.5 text-[10px] font-medium leading-4 text-amber-700">{note}</td>
+        </tr>
+      )}
+    </>
   )
 }
 
@@ -247,6 +268,10 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const [forms, setForms] = useState([])
   const [blueprint, setBlueprint] = useState(null)
   const [readiness, setReadiness] = useState([])
+  // Form Assembly readiness/helper-text feature: the same endpoint's
+  // additive `pending_ai` rows — read-only visibility only, never folded
+  // into `readiness` above or into the APPROVED-only coverage math.
+  const [pendingAi, setPendingAi] = useState([])
   const [expanded, setExpanded] = useState(() => new Set())
   // Phase S-1: seed is backend-owned — the Academic never enters or sees it
   // as a control. The backend resolves/persists it internally; the assembled
@@ -272,12 +297,13 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const loadBase = useCallback(async () => {
     setLoading(true)
     try {
-      const [assessmentData, bankData] = await Promise.all([listManagedAssessments(), getBankReadiness().catch(() => ({ items: [] }))])
+      const [assessmentData, bankData] = await Promise.all([listManagedAssessments(), getBankReadiness().catch(() => ({ items: [], pending_ai: [] }))])
       const items = assessmentData.items || []
       const graded = items.filter((item) => item.is_graded)
       const available = graded.length ? graded : items
       setAssessments(available)
       setReadiness(Array.isArray(bankData?.items) ? bankData.items : [])
+      setPendingAi(Array.isArray(bankData?.pending_ai) ? bankData.pending_ai : [])
       setSelectedId((current) => (current && available.some((a) => String(a.id) === String(current))) ? current : available[0]?.id || '')
     } catch (failure) { setError(failure.message) }
     finally { setLoading(false) }
@@ -296,6 +322,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
     try {
       const data = await getBankReadiness()
       setReadiness(Array.isArray(data?.items) ? data.items : [])
+      setPendingAi(Array.isArray(data?.pending_ai) ? data.pending_ai : [])
     } catch { /* keep stale */ }
   }, [])
 
@@ -319,7 +346,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   }, [selected])
 
   const resolveTopicName = useCallback((topicId) => (blueprint?.rows || []).find((r) => String(r.topic_id) === String(topicId))?.topic_name, [blueprint])
-  const coverage = useMemo(() => computePoolCoverage(blueprint, readiness, { resolveTopicName }), [blueprint, readiness, resolveTopicName])
+  const coverage = useMemo(() => computePoolCoverage(blueprint, readiness, { resolveTopicName, pendingAiCells: pendingAi }), [blueprint, readiness, pendingAi, resolveTopicName])
   const gapRows = useMemo(() => combinedGapRows(coverage), [coverage])
   const readinessState = useMemo(() => resolveReadinessState(coverage, { hasBlueprint: Boolean(blueprint) }), [coverage, blueprint])
   // Section C: the ONE place a failed assemble() call is interpreted — see
@@ -459,7 +486,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                     {assemblyFailure?.kind === 'combinatorial_exhaustion' && (
                       <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
                         <div className="flex items-center gap-1.5 font-bold"><TriangleAlert size={13} /> Assembly could not find a valid combination</div>
-                        <p className="mt-1">The approved pool has enough questions in total, but the last attempt couldn't find a combination matching this blueprint's exact total marks and quotas. Review question mark values or the blueprint's distribution, then assemble again.</p>
+                        <p className="mt-1">{describeCombinatorialExhaustionMessage(assemblyFailure.totalMarks)}</p>
                       </div>
                     )}
 
@@ -507,7 +534,11 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                 {assemblyFailure?.kind === 'incomplete_blueprint' && (
                   <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
                     <div className="flex items-center gap-1.5 font-bold"><TriangleAlert size={13} /> Blueprint incomplete</div>
-                    <p className="mt-1">{(assemblyFailure.requirements || []).join(', ') || 'unknown requirement'}. Fix it in Assessment Builder.</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                      {(assemblyFailure.messages?.length ? assemblyFailure.messages : ['Fix the blueprint in Assessment Builder.']).map((requirement, index) => (
+                        <li key={index}>{requirement}</li>
+                      ))}
+                    </ul>
                   </div>
                 )}
                 {assemblyFailure?.kind === 'forms_in_use' && (

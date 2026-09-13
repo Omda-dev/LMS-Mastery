@@ -113,6 +113,13 @@ export const submitAssessmentForReview = async (assessmentId) =>
 export const decideAssessmentReview = async (assessmentId, decision, reason = '') =>
   asRecord(`/api/assessments/${assessmentId}/review`, { method: 'POST', body: { decision, reason } })
 
+// Form Assembly readiness/helper-text feature: the response now also
+// carries a read-only, additive `pending_ai` array alongside `items`
+// (APPROVED-only, unchanged) — grouped the same way, but counting
+// AI-generated questions that are DRAFT/IN_REVIEW. collectionFrom() already
+// spreads the whole `data` object before overwriting `items`, so
+// `pending_ai` flows through here with no change to this function itself;
+// callers pass it to computePoolCoverage()'s `pendingAiCells` option.
 export const getBankReadiness = async () =>
   asCollection('/api/bank/readiness')
 

@@ -1,5 +1,5 @@
 import { BookOpen, Boxes, Calendar, CircleAlert, ClipboardCheck, Database, Edit3, Info, Plus, Save, Send, Sparkles, Trash2, Users } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   allocateMarks, createManagedAssessment, getBankReadiness, getBlueprint, listManagedAssessments, listTopics, listAcademicModules,
   publishManagedAssessment, saveBlueprint, updateManagedAssessment, submitAssessmentForReview, decideAssessmentReview,
@@ -12,7 +12,7 @@ import { CAPABILITY } from '../context/permissions'
 import { isPageAllowed } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
 import { ASSESSMENT_TYPE, QUESTION_TYPE } from '../domain/assessment'
-import { computePoolCoverage } from '../domain/assessmentCoverage'
+import { computePoolCoverage, describeAwaitingReview } from '../domain/assessmentCoverage'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, rowFieldError, typeCountFieldError } from '../domain/formErrors'
 
 const inputClass = 'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5'
@@ -461,6 +461,11 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   // Global approved-pool readiness cells (status = APPROVED only, no source filter)
   // from /api/bank/readiness — the same rows Form Assembly uses.
   const [readiness, setReadiness] = useState([])
+  // Form Assembly readiness/helper-text feature: the same endpoint's
+  // additive `pending_ai` rows (source IN [ai, ai_generated], status IN
+  // [draft, in_review]) — read-only visibility only, never folded into
+  // `readiness` above or into the APPROVED-only coverage math.
+  const [pendingAi, setPendingAi] = useState([])
   const [generating, setGenerating] = useState(false)
   const [editor, setEditor] = useState(undefined)
   const [loading, setLoading] = useState(true)
@@ -489,6 +494,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     try {
       const data = await getBankReadiness()
       setReadiness(Array.isArray(data?.items) ? data.items : [])
+      setPendingAi(Array.isArray(data?.pending_ai) ? data.pending_ai : [])
       lastReadinessAt.current = Date.now()
     } catch { /* keep the stale coverage rather than blanking the panel */ }
     finally { readinessInFlight.current = false }
@@ -502,7 +508,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
         listTopics(),
         fetchCollection(portalPaths.academicStructure).catch(() => []),
         listAcademicModules().catch(() => []),
-        getBankReadiness().catch(() => ({ items: [] })),
+        getBankReadiness().catch(() => ({ items: [], pending_ai: [] })),
       ])
       const items = assessmentData.items || []
       setAssessments(items)
@@ -510,6 +516,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
       setStructures(Array.isArray(structureData) ? structureData : structureData?.items || [])
       setModules(Array.isArray(moduleData) ? moduleData : moduleData?.items || [])
       setReadiness(Array.isArray(readinessData?.items) ? readinessData.items : [])
+      setPendingAi(Array.isArray(readinessData?.pending_ai) ? readinessData.pending_ai : [])
       lastReadinessAt.current = Date.now()
       setSelectedId((current) => items.some((item) => String(item.id) === String(current)) ? current : items[0]?.id || '')
     } catch (failure) { setError(failure.message) } finally { setLoading(false) }
@@ -704,8 +711,8 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   // report identically. See domain/assessmentCoverage.js for the semantics.
   const poolCoverage = useMemo(() => {
     if (!selected?.is_graded || !blueprintValid) return null
-    return computePoolCoverage(blueprint, readiness, { resolveTopicName: topicNameFor })
-  }, [selected, blueprintValid, blueprint, readiness, topicNameFor])
+    return computePoolCoverage(blueprint, readiness, { resolveTopicName: topicNameFor, pendingAiCells: pendingAi })
+  }, [selected, blueprintValid, blueprint, readiness, pendingAi, topicNameFor])
 
   // Canonical blueprint types the assessment AI path cannot currently produce.
   const aiUnsupportedTypeLabels = useMemo(() => blueprint.type_counts
@@ -1160,15 +1167,25 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
                     <table className="w-full min-w-[420px] text-left text-[11px]">
                       <thead className="text-slate-400"><tr><th className="pb-1 pr-3">Topic</th><th className="pb-1 pr-3">Difficulty</th><th className="pb-1 pr-3 text-right">Requested</th><th className="pb-1 pr-3 text-right">Approved</th><th className="pb-1 text-right">Missing</th></tr></thead>
                       <tbody>
-                        {poolCoverage.topicDifficultyGaps.map((r) => (
-                          <tr key={`${r.topicId}-${r.difficulty}`} className="border-t border-slate-100">
-                            <td className="py-1 pr-3 font-semibold text-ink-950">{r.topicName}</td>
-                            <td className="py-1 pr-3 text-slate-600">{DIFFICULTY_LABELS[r.difficulty]}</td>
-                            <td className="py-1 pr-3 text-right text-slate-600">{r.requested}</td>
-                            <td className="py-1 pr-3 text-right text-slate-600">{r.available}</td>
-                            <td className="py-1 text-right font-bold text-rose-600">{r.missing}</td>
-                          </tr>
-                        ))}
+                        {poolCoverage.topicDifficultyGaps.map((r) => {
+                          const note = describeAwaitingReview({ kind: 'topic_difficulty', topicName: r.topicName, difficulty: r.difficulty, questionType: null, awaitingReview: r.awaitingReview })
+                          return (
+                            <Fragment key={`${r.topicId}-${r.difficulty}`}>
+                              <tr className="border-t border-slate-100">
+                                <td className="py-1 pr-3 font-semibold text-ink-950">{r.topicName}</td>
+                                <td className="py-1 pr-3 text-slate-600">{DIFFICULTY_LABELS[r.difficulty]}</td>
+                                <td className="py-1 pr-3 text-right text-slate-600">{r.requested}</td>
+                                <td className="py-1 pr-3 text-right text-slate-600">{r.available}</td>
+                                <td className="py-1 text-right font-bold text-rose-600">{r.missing}</td>
+                              </tr>
+                              {note && (
+                                <tr>
+                                  <td colSpan={5} className="pb-1.5 pt-0.5 text-[10px] font-medium leading-4 text-amber-700">{note}</td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1180,21 +1197,31 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
                     <table className="w-full min-w-[360px] text-left text-[11px]">
                       <thead className="text-slate-400"><tr><th className="pb-1 pr-3">Question type</th><th className="pb-1 pr-3 text-right">Requested</th><th className="pb-1 pr-3 text-right">Approved</th><th className="pb-1 text-right">Missing</th></tr></thead>
                       <tbody>
-                        {poolCoverage.typeGaps.map((r) => (
-                          <tr key={r.questionType} className="border-t border-slate-100">
-                            <td className="py-1 pr-3 font-semibold text-ink-950">{QUESTION_LABELS[r.questionType] || r.questionType}</td>
-                            <td className="py-1 pr-3 text-right text-slate-600">{r.requested}</td>
-                            <td className="py-1 pr-3 text-right text-slate-600">{r.available}</td>
-                            <td className="py-1 text-right font-bold text-rose-600">{r.missing}</td>
-                          </tr>
-                        ))}
+                        {poolCoverage.typeGaps.map((r) => {
+                          const note = describeAwaitingReview({ kind: 'question_type', topicName: null, difficulty: null, questionType: r.questionType, awaitingReview: r.awaitingReview })
+                          return (
+                            <Fragment key={r.questionType}>
+                              <tr className="border-t border-slate-100">
+                                <td className="py-1 pr-3 font-semibold text-ink-950">{QUESTION_LABELS[r.questionType] || r.questionType}</td>
+                                <td className="py-1 pr-3 text-right text-slate-600">{r.requested}</td>
+                                <td className="py-1 pr-3 text-right text-slate-600">{r.available}</td>
+                                <td className="py-1 text-right font-bold text-rose-600">{r.missing}</td>
+                              </tr>
+                              {note && (
+                                <tr>
+                                  <td colSpan={4} className="pb-1.5 pt-0.5 text-[10px] font-medium leading-4 text-amber-700">{note}</td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
                 )}
 
                 <p className="text-[10px] leading-4 text-slate-400">
-                  Coverage checks approved questions per topic/difficulty and per question type — the same preflight the assembler runs. Newly generated questions stay In Review and are not counted until a reviewer approves them. Final form assembly also needs a question combination matching the exact total marks; confirm in Form Assembly.
+                  Coverage checks approved questions per topic/difficulty and per question type — the same preflight the assembler runs. AI-generated questions start as drafts. After you accept them, they move to In Review. Only approved questions count toward pool coverage. Final form assembly also needs a question combination matching the exact total marks; confirm in Form Assembly.
                 </p>
               </div>
             )}

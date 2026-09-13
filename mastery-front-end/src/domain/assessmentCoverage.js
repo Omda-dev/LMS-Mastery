@@ -1,3 +1,5 @@
+import { DIFFICULTY_LABELS, QUESTION_TYPE_LABELS } from './assessment'
+
 // Approved-pool coverage for a saved graded blueprint.
 //
 // Reuses the two independent preflight checks DeterministicAssemblyService runs
@@ -11,10 +13,19 @@
 // slot/quota interaction the backtracking search resolves, so "covered" means
 // coverage, not a guarantee — the assembler stays authoritative.
 //
-// Input `readinessCells` are the rows from GET /api/bank/readiness:
+// Input `readinessCells` are the rows from GET /api/bank/readiness `items`:
 //   { topic_id, topic_name, difficulty, question_type, approved_count }
 // filtered server-side to status = APPROVED (no source filter — approved AI and
 // approved human questions are counted identically).
+//
+// Form Assembly readiness/helper-text feature: `pendingAiCells` are the same
+// endpoint's new, additive `pending_ai` rows —
+//   { topic_id, topic_name, difficulty, question_type, draft_count, in_review_count }
+// (source IN [ai, ai_generated], status IN [draft, in_review]) — attached to
+// each row below as `awaitingReview: {draft, inReview}` purely for
+// explanatory copy (describeGapRow()/describeAwaitingReview() below). This
+// NEVER changes `requested`/`available`/`missing`/`covered`/`gapCount`, which
+// remain exactly the APPROVED-only computation above, unchanged.
 
 export const COVERAGE_DIFFICULTY_KEYS = [
   ['easy_count', 'easy'],
@@ -24,11 +35,27 @@ export const COVERAGE_DIFFICULTY_KEYS = [
 
 const num = (value) => Number(value) || 0
 
-export function computePoolCoverage(blueprint, readinessCells, { resolveTopicName } = {}) {
+// Sums pending-AI draft/in_review counts across every cell matching
+// `predicate` — the same shape of aggregation `available` above already uses
+// for approved_count, just against the separate pending_ai rows so it can
+// never be mistaken for (or silently added into) the approved figure.
+const sumAwaitingReview = (pendingCells, predicate) => pendingCells
+  .filter(predicate)
+  .reduce((acc, c) => ({
+    draft: acc.draft + num(c.draft_count),
+    inReview: acc.inReview + num(c.in_review_count),
+  }), { draft: 0, inReview: 0 })
+
+export function computePoolCoverage(blueprint, readinessCells, { resolveTopicName, pendingAiCells } = {}) {
   if (!blueprint || !Array.isArray(blueprint.rows) || blueprint.rows.length === 0) return null
 
   const topicIds = new Set(blueprint.rows.map((r) => String(r.topic_id)))
   const cells = (Array.isArray(readinessCells) ? readinessCells : [])
+    .filter((c) => topicIds.has(String(c.topic_id)))
+  // Same topic scoping as `cells` above — a pending-AI question for a topic
+  // this blueprint doesn't even use must never be counted ("do not count
+  // unrelated AI questions").
+  const pendingCells = (Array.isArray(pendingAiCells) ? pendingAiCells : [])
     .filter((c) => topicIds.has(String(c.topic_id)))
 
   const nameFor = (topicId) => resolveTopicName?.(topicId)
@@ -50,6 +77,7 @@ export function computePoolCoverage(blueprint, readinessCells, { resolveTopicNam
         requested,
         available,
         missing: Math.max(0, requested - available),
+        awaitingReview: sumAwaitingReview(pendingCells, (c) => String(c.topic_id) === String(row.topic_id) && c.difficulty === difficulty),
       })
     }
   }
@@ -66,6 +94,11 @@ export function computePoolCoverage(blueprint, readinessCells, { resolveTopicNam
       requested,
       available,
       missing: Math.max(0, requested - available),
+      // Type-only gap: never scoped to a topic/difficulty (mirrors
+      // `available` above, which is likewise summed across every topic this
+      // blueprint uses) — "do not invent topic/difficulty details if the
+      // blocker is type-only".
+      awaitingReview: sumAwaitingReview(pendingCells, (c) => c.question_type === tc.question_type),
     })
   }
 
@@ -90,6 +123,9 @@ export function computePoolCoverage(blueprint, readinessCells, { resolveTopicNam
     typeGaps,
     gapCount: topicDifficultyGaps.length + typeGaps.length,
     covered: topicDifficultyGaps.length === 0 && typeGaps.length === 0,
+    // Only ever read by describeAssemblyFailure()'s combinatorial_exhaustion
+    // copy (§9 of the audit) — never part of the coverage/gap math itself.
+    totalMarks: num(blueprint.total_marks),
   }
 }
 
@@ -119,6 +155,7 @@ export function combinedGapRows(coverage) {
     requested: r.requested,
     available: r.available,
     missing: r.missing,
+    awaitingReview: r.awaitingReview,
   }))
   const typeRows = (coverage.typeGaps || []).map((r) => ({
     key: `type-${r.questionType}`,
@@ -130,8 +167,103 @@ export function combinedGapRows(coverage) {
     requested: r.requested,
     available: r.available,
     missing: r.missing,
+    awaitingReview: r.awaitingReview,
   }))
   return [...topicRows, ...typeRows]
+}
+
+// Singular/plural word helper shared by every sentence below — kept tiny and
+// local rather than pulling in a pluralization library for four call sites.
+const noun = (count, singular, plural = `${singular}s`) => (count === 1 ? singular : plural)
+
+/**
+ * The awaiting-review clause ONLY (no restatement of the numeric shortfall —
+ * the existing coverage table already shows requested/available/missing).
+ * Returns '' when there is nothing pending, so callers can skip rendering a
+ * row entirely rather than showing an empty sentence.
+ *
+ * DRAFT and IN_REVIEW are always worded differently and are never
+ * conflated — DRAFT is "generated but not yet accepted by the generating
+ * Instructor/Academic" (never "waiting for reviewer"); IN_REVIEW is
+ * "accepted, now awaiting governance". Ownership-neutral by default (never
+ * "needs your acceptance" — this function has no way to know the current
+ * viewer is the generating user).
+ *
+ * @param {{kind: 'topic_difficulty'|'question_type', topicName: ?string, difficulty: ?string, questionType: ?string, awaitingReview: ?{draft: number, inReview: number}}} row a combinedGapRows() row
+ */
+export function describeAwaitingReview(row) {
+  const draft = num(row?.awaitingReview?.draft)
+  const inReview = num(row?.awaitingReview?.inReview)
+  if (!draft && !inReview) return ''
+
+  // Only ever the dimensions the row itself is scoped to — a type-only row
+  // never invents a topic/difficulty, matching combinedGapRows() itself.
+  const qualifier = row.kind === 'topic_difficulty'
+    ? (DIFFICULTY_LABELS[row.difficulty] || row.difficulty || '')
+    : (QUESTION_TYPE_LABELS[row.questionType] || row.questionType || '')
+  const topicSuffix = row.kind === 'topic_difficulty' && row.topicName ? ` for ${row.topicName}` : ''
+  const subject = (count) => `${qualifier ? `${qualifier} ` : ''}${noun(count, 'question')}${topicSuffix}`
+
+  if (draft && inReview) {
+    return `${draft} generated ${subject(draft)} ${noun(draft, 'is', 'are')} still ${noun(draft, 'a draft', 'drafts')}, `
+      + `and ${inReview} ${noun(inReview, 'is', 'are')} already in Question Review.`
+  }
+  if (draft) {
+    return `${draft} AI-generated ${subject(draft)} ${noun(draft, 'is', 'are')} still ${noun(draft, 'a draft', 'drafts')} `
+      + `and ${noun(draft, 'has', 'have')} not been sent to Question Review yet.`
+  }
+  return `${inReview} AI-generated ${subject(inReview)} already in Question Review. `
+    + `Reviewer or Academic approval will make ${noun(inReview, 'it', 'them')} count toward this blueprint.`
+}
+
+/**
+ * The full, self-contained sentence for one coverage gap row: the numeric
+ * shortfall (unchanged wording/numbers) plus, when relevant, the
+ * awaiting-review clause above. Safe to call for any row combinedGapRows()
+ * returns (missing is always > 0 there).
+ *
+ * @param {ReturnType<typeof combinedGapRows>[number]} row
+ */
+export function describeGapRow(row) {
+  if (!row) return ''
+
+  const summary = row.kind === 'topic_difficulty'
+    ? `${row.missing} more approved ${DIFFICULTY_LABELS[row.difficulty] || row.difficulty} ${noun(row.missing, 'question')} `
+      + `${noun(row.missing, 'is', 'are')} required for ${row.topicName || 'this topic'}.`
+    : `${row.missing} more approved ${QUESTION_TYPE_LABELS[row.questionType] || row.questionType} ${noun(row.missing, 'question')} `
+      + `${noun(row.missing, 'is', 'are')} required.`
+
+  const note = describeAwaitingReview(row)
+  return note ? `${summary} ${note}` : summary
+}
+
+// Client-side mapping for BlueprintInspector::reasons()'s internal
+// requirement codes (Mastery-Back-end/app/Services/Assessment/BlueprintInspector.php)
+// — the backend reason codes themselves are NOT changed by this feature;
+// this only stops the raw code strings from ever reaching the screen.
+export const BLUEPRINT_REQUIREMENT_MESSAGES = {
+  missing_blueprint: 'Save a blueprint for this assessment first.',
+  item_distribution: 'Add at least one question to the topic and difficulty distribution.',
+  question_type_counts: 'Question-type counts must add up to the same total as the topic and difficulty distribution.',
+  total_marks: 'Total marks must be greater than zero.',
+}
+
+export function describeBlueprintRequirement(code) {
+  return BLUEPRINT_REQUIREMENT_MESSAGES[code] || 'Fix the blueprint in Assessment Builder.'
+}
+
+/**
+ * combinatorial_exhaustion copy: deliberately never names a specific topic/
+ * type/difficulty (see describeAssemblyFailure()'s own docblock below for
+ * why those backend-guessed fields are unreliable in this exact failure
+ * mode) — only ever the blueprint's own total marks, when known.
+ *
+ * @param {?number} totalMarks
+ */
+export function describeCombinatorialExhaustionMessage(totalMarks) {
+  const target = totalMarks ? `exactly ${totalMarks}` : 'this blueprint\'s exact total marks'
+  return `Enough approved questions exist overall, but no valid combination of their assigned marks adds up to ${target}. `
+    + 'Review the question mark values or adjust the blueprint total/distribution, then assemble again.'
 }
 
 /**
@@ -187,7 +319,12 @@ export function resolveReadinessState(coverage, { hasBlueprint } = {}) {
  */
 export function describeAssemblyFailure(coverage, details = {}) {
   if (details.reason === 'incomplete_blueprint') {
-    return { kind: 'incomplete_blueprint', requirements: details.requirements || [] }
+    const requirements = details.requirements || []
+    // Additive: `requirements` keeps its exact original shape (the raw
+    // BlueprintInspector codes) for any existing caller; `messages` is the
+    // new, human-sentence mapping (§8) — never rendered as the raw code
+    // itself any more.
+    return { kind: 'incomplete_blueprint', requirements, messages: requirements.map(describeBlueprintRequirement) }
   }
   if (details.reason === 'forms_in_use') {
     return { kind: 'forms_in_use', message: details.message || 'These forms already have student attempts and cannot be regenerated.' }
@@ -196,5 +333,12 @@ export function describeAssemblyFailure(coverage, details = {}) {
   if (rows.length > 0) {
     return { kind: 'pool_gap', rows }
   }
-  return { kind: 'combinatorial_exhaustion' }
+  // combinatorial_exhaustion: totalMarks is included only when genuinely
+  // known (computePoolCoverage() always sets it once a blueprint is loaded)
+  // — omitted, never `null`, when it isn't, so this stays exactly
+  // `{ kind: 'combinatorial_exhaustion' }` for any caller that never had it
+  // (unchanged from before this feature).
+  const result = { kind: 'combinatorial_exhaustion' }
+  if (coverage?.totalMarks) result.totalMarks = coverage.totalMarks
+  return result
 }

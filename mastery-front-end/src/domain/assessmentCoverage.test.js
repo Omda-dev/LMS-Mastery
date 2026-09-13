@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { combinedGapRows, computePoolCoverage, describeAssemblyFailure, resolveReadinessState } from './assessmentCoverage'
+import {
+  BLUEPRINT_REQUIREMENT_MESSAGES,
+  combinedGapRows,
+  computePoolCoverage,
+  describeAssemblyFailure,
+  describeAwaitingReview,
+  describeBlueprintRequirement,
+  describeCombinatorialExhaustionMessage,
+  describeGapRow,
+  resolveReadinessState,
+} from './assessmentCoverage'
 
 const blueprint = {
   total_marks: 20,
@@ -40,7 +50,7 @@ describe('computePoolCoverage', () => {
     const coverage = computePoolCoverage(blueprint, readiness)
     expect(coverage.covered).toBe(false)
     expect(coverage.typeGaps).toEqual([
-      { questionType: 'multiple_response', requested: 1, available: 0, missing: 1 },
+      { questionType: 'multiple_response', requested: 1, available: 0, missing: 1, awaitingReview: { draft: 0, inReview: 0 } },
     ])
     expect(coverage.topicDifficultyGaps).toEqual([])
   })
@@ -84,9 +94,17 @@ describe('resolveReadinessState', () => {
 })
 
 describe('describeAssemblyFailure', () => {
-  it('passes through an incomplete_blueprint reason untouched', () => {
+  it('passes through an incomplete_blueprint reason untouched, plus a human-sentence mapping', () => {
+    // Form Assembly readiness/helper-text feature: `requirements` (the raw
+    // BlueprintInspector codes) is kept byte-for-byte as before — this is an
+    // unrecognized/placeholder code on purpose, proving the fallback message
+    // is used rather than ever surfacing nothing or throwing.
     const result = describeAssemblyFailure(null, { reason: 'incomplete_blueprint', requirements: ['blueprint total marks missing'] })
-    expect(result).toEqual({ kind: 'incomplete_blueprint', requirements: ['blueprint total marks missing'] })
+    expect(result).toEqual({
+      kind: 'incomplete_blueprint',
+      requirements: ['blueprint total marks missing'],
+      messages: ['Fix the blueprint in Assessment Builder.'],
+    })
   })
 
   it('passes through a forms_in_use reason untouched', () => {
@@ -123,5 +141,183 @@ describe('describeAssemblyFailure', () => {
 
   it('treats a null coverage (no saved blueprint) the same as no known gap', () => {
     expect(describeAssemblyFailure(null, { topic: 'any', difficulty: 'any', type: 'single_choice', missing: 1 })).toEqual({ kind: 'combinatorial_exhaustion' })
+  })
+
+  it('includes the blueprint\'s exact total marks when coverage carries it, without naming a topic/type', () => {
+    const coverage = { topicDifficultyGaps: [], typeGaps: [], totalMarks: 20 }
+    const result = describeAssemblyFailure(coverage, { topic: 'Module 1', difficulty: 'easy', type: 'single_choice', missing: 1 })
+    expect(result).toEqual({ kind: 'combinatorial_exhaustion', totalMarks: 20 })
+  })
+})
+
+// Form Assembly readiness/helper-text feature ------------------------------
+
+describe('describeBlueprintRequirement', () => {
+  it('maps every known BlueprintInspector code to an actionable sentence, never the raw code', () => {
+    expect(describeBlueprintRequirement('missing_blueprint')).toBe('Save a blueprint for this assessment first.')
+    expect(describeBlueprintRequirement('item_distribution')).toBe('Add at least one question to the topic and difficulty distribution.')
+    expect(describeBlueprintRequirement('question_type_counts')).toBe('Question-type counts must add up to the same total as the topic and difficulty distribution.')
+    expect(describeBlueprintRequirement('total_marks')).toBe('Total marks must be greater than zero.')
+    for (const message of Object.values(BLUEPRINT_REQUIREMENT_MESSAGES)) {
+      expect(message).not.toMatch(/^[a-z_]+$/) // never a bare snake_case code
+    }
+  })
+
+  it('falls back to a generic actionable sentence for an unknown code, never the raw code itself', () => {
+    expect(describeBlueprintRequirement('some_future_code')).toBe('Fix the blueprint in Assessment Builder.')
+  })
+})
+
+describe('computePoolCoverage with pending AI (awaitingReview)', () => {
+  const pendingReadyBlueprint = {
+    total_marks: 20,
+    rows: [{ topic_id: 1, topic_name: 'Electricity', easy_count: 0, medium_count: 0, hard_count: 1 }],
+    type_counts: [{ question_type: 'multiple_response', item_count: 1 }],
+  }
+
+  it('leaves requested/available/missing/covered/gapCount unchanged whether or not pending AI data is supplied', () => {
+    const readiness = [] // nothing approved -> a real gap either way
+    const withoutPending = computePoolCoverage(pendingReadyBlueprint, readiness)
+    const withPending = computePoolCoverage(pendingReadyBlueprint, readiness, {
+      pendingAiCells: [
+        { topic_id: 1, topic_name: 'Electricity', difficulty: 'hard', question_type: 'multiple_response', draft_count: 1, in_review_count: 2 },
+      ],
+    })
+
+    for (const key of ['totalRequested', 'totalCovered', 'gapCount', 'covered']) {
+      expect(withPending[key]).toEqual(withoutPending[key])
+    }
+    expect(withPending.topicDifficultyGaps.map(({ awaitingReview, ...rest }) => rest))
+      .toEqual(withoutPending.topicDifficultyGaps.map(({ awaitingReview, ...rest }) => rest))
+    expect(withPending.typeGaps.map(({ awaitingReview, ...rest }) => rest))
+      .toEqual(withoutPending.typeGaps.map(({ awaitingReview, ...rest }) => rest))
+  })
+
+  it('attaches awaitingReview to the matching topic/difficulty and type gap rows, scoped to the blueprint\'s own topics', () => {
+    const pendingAiCells = [
+      { topic_id: 1, topic_name: 'Electricity', difficulty: 'hard', question_type: 'multiple_response', draft_count: 1, in_review_count: 2 },
+      // A different topic entirely — this blueprint doesn't use it, so it must never be counted.
+      { topic_id: 999, topic_name: 'Unrelated Topic', difficulty: 'hard', question_type: 'multiple_response', draft_count: 5, in_review_count: 5 },
+    ]
+    const coverage = computePoolCoverage(pendingReadyBlueprint, [], { pendingAiCells })
+
+    expect(coverage.topicDifficultyGaps[0].awaitingReview).toEqual({ draft: 1, inReview: 2 })
+    expect(coverage.typeGaps[0].awaitingReview).toEqual({ draft: 1, inReview: 2 })
+  })
+
+  it('defaults awaitingReview to {draft: 0, inReview: 0} when pendingAiCells is omitted (backward compatible)', () => {
+    const coverage = computePoolCoverage(pendingReadyBlueprint, [])
+    expect(coverage.topicDifficultyGaps[0].awaitingReview).toEqual({ draft: 0, inReview: 0 })
+  })
+})
+
+describe('describeAwaitingReview', () => {
+  const topicRow = { kind: 'topic_difficulty', topicName: 'Electricity', difficulty: 'hard', questionType: null }
+  const typeRow = { kind: 'question_type', topicName: null, difficulty: null, questionType: 'multiple_response' }
+
+  it('returns an empty string when nothing is pending', () => {
+    expect(describeAwaitingReview({ ...topicRow, awaitingReview: { draft: 0, inReview: 0 } })).toBe('')
+    expect(describeAwaitingReview({ ...topicRow })).toBe('')
+  })
+
+  it('words a DRAFT-only count as not yet sent to review — never "waiting for reviewer"', () => {
+    const text = describeAwaitingReview({ ...topicRow, awaitingReview: { draft: 2, inReview: 0 } })
+    expect(text).toContain('2 AI-generated Hard questions for Electricity')
+    expect(text).toContain('still drafts')
+    expect(text).toContain('not been sent to Question Review yet')
+    expect(text.toLowerCase()).not.toContain('waiting for reviewer')
+  })
+
+  it('words an IN_REVIEW-only count as awaiting governance, distinctly from DRAFT', () => {
+    const text = describeAwaitingReview({ ...topicRow, awaitingReview: { draft: 0, inReview: 2 } })
+    expect(text).toContain('2 AI-generated Hard questions for Electricity')
+    expect(text).toContain('already in Question Review')
+    expect(text).not.toContain('draft')
+  })
+
+  it('keeps DRAFT and IN_REVIEW counts distinct when both are present (never conflated into one number)', () => {
+    const text = describeAwaitingReview({ ...topicRow, awaitingReview: { draft: 1, inReview: 2 } })
+    expect(text).toContain('1 generated')
+    expect(text).toContain('still a draft')
+    expect(text).toContain('2 are already in Question Review')
+    expect(text).toBe('1 generated Hard question for Electricity is still a draft, and 2 are already in Question Review.')
+  })
+
+  it('never mentions ownership ("needs your acceptance") — ownership-neutral by default', () => {
+    const text = describeAwaitingReview({ ...topicRow, awaitingReview: { draft: 3, inReview: 0 } })
+    expect(text.toLowerCase()).not.toContain('your')
+    expect(text.toLowerCase()).not.toContain('you need')
+  })
+
+  it('never invents a topic for a type-only gap row', () => {
+    const text = describeAwaitingReview({ ...typeRow, awaitingReview: { draft: 0, inReview: 2 } })
+    expect(text).toBe('2 AI-generated Multiple Response questions already in Question Review. Reviewer or Academic approval will make them count toward this blueprint.')
+    expect(text).not.toContain('for ')
+  })
+})
+
+describe('describeGapRow', () => {
+  it('renders the topic/difficulty shortfall exactly as before, with no pending-AI note when there is none', () => {
+    const row = { kind: 'topic_difficulty', topicName: 'Electricity', difficulty: 'hard', questionType: null, missing: 1, awaitingReview: { draft: 0, inReview: 0 } }
+    expect(describeGapRow(row)).toBe('1 more approved Hard question is required for Electricity.')
+  })
+
+  it('appends the awaiting-review clause to the topic/difficulty shortfall when pending AI exists', () => {
+    const row = { kind: 'topic_difficulty', topicName: 'Electricity', difficulty: 'hard', questionType: null, missing: 1, awaitingReview: { draft: 1, inReview: 2 } }
+    expect(describeGapRow(row)).toBe(
+      '1 more approved Hard question is required for Electricity. '
+      + '1 generated Hard question for Electricity is still a draft, and 2 are already in Question Review.',
+    )
+  })
+
+  it('renders a type-only shortfall without any topic/difficulty detail', () => {
+    const row = { kind: 'question_type', topicName: null, difficulty: null, questionType: 'multiple_response', missing: 1, awaitingReview: { draft: 0, inReview: 0 } }
+    expect(describeGapRow(row)).toBe('1 more approved Multiple Response question is required.')
+  })
+
+  it('pluralizes the shortfall correctly for more than one missing question', () => {
+    const row = { kind: 'question_type', topicName: null, difficulty: null, questionType: 'multiple_response', missing: 2, awaitingReview: { draft: 0, inReview: 0 } }
+    expect(describeGapRow(row)).toBe('2 more approved Multiple Response questions are required.')
+  })
+})
+
+describe('describeCombinatorialExhaustionMessage', () => {
+  it('includes the exact total marks when known', () => {
+    expect(describeCombinatorialExhaustionMessage(20)).toBe(
+      'Enough approved questions exist overall, but no valid combination of their assigned marks adds up to exactly 20. '
+      + 'Review the question mark values or adjust the blueprint total/distribution, then assemble again.',
+    )
+  })
+
+  it('falls back to an honest, non-numeric phrase when total marks is unknown, and never names a topic/type', () => {
+    const message = describeCombinatorialExhaustionMessage(null)
+    expect(message).toContain('this blueprint\'s exact total marks')
+    expect(message.toLowerCase()).not.toContain('single_choice')
+    expect(message.toLowerCase()).not.toContain('topic')
+  })
+})
+
+describe('Assessment Builder and Form Assembly share one interpretation', () => {
+  it('produces byte-identical gap rows and helper text from the same coverage input, regardless of which page calls it', () => {
+    const blueprint = {
+      total_marks: 20,
+      rows: [{ topic_id: 1, topic_name: 'Electricity', easy_count: 0, medium_count: 0, hard_count: 1 }],
+      type_counts: [{ question_type: 'multiple_response', item_count: 1 }],
+    }
+    const readiness = []
+    const pendingAiCells = [
+      { topic_id: 1, topic_name: 'Electricity', difficulty: 'hard', question_type: 'multiple_response', draft_count: 1, in_review_count: 1 },
+    ]
+
+    // Simulates AssessmentBuilder.jsx's own call...
+    const assessmentBuilderCoverage = computePoolCoverage(blueprint, readiness, { pendingAiCells })
+    const assessmentBuilderRows = combinedGapRows(assessmentBuilderCoverage).map(describeGapRow)
+
+    // ...and FormAssembly.jsx's own call, with the exact same inputs.
+    const formAssemblyCoverage = computePoolCoverage(blueprint, readiness, { pendingAiCells })
+    const formAssemblyRows = combinedGapRows(formAssemblyCoverage).map(describeGapRow)
+
+    expect(formAssemblyRows).toEqual(assessmentBuilderRows)
+    expect(formAssemblyCoverage).toEqual(assessmentBuilderCoverage)
   })
 })
