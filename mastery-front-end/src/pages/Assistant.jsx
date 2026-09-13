@@ -2,7 +2,19 @@ import { ChevronsDown } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { sendChatMessage } from '../api/chat'
 import { ChatComposer, ChatHeader, ChatMessage, ConversationSidebar, TypingIndicator } from '../components/assistant'
-import { createId, createThread, loadChatState, moveThread, saveChatState, threadHasMessages } from '../components/assistant/chatStorage'
+import {
+  appendStoredMessage,
+  clearThreadPending,
+  createId,
+  createThread,
+  isThreadPending,
+  loadChatState,
+  markThreadPending,
+  moveThread,
+  saveChatState,
+  subscribePending,
+  threadHasMessages,
+} from '../components/assistant/chatStorage'
 import { Modal, PageIntro, Panel } from '../components/ui'
 import { canUseAssistant } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
@@ -55,6 +67,20 @@ export default function Assistant() {
   useEffect(() => {
     saveChatState(userKey, threads, activeThreadId)
   }, [activeThreadId, threads, userKey])
+
+  // Coming back to a conversation whose answer arrived while the page was gone:
+  // storage already holds it, so the threads are re-read once on mount. Also
+  // restores the thinking indicator for a request still in flight.
+  useEffect(() => {
+    const restored = loadChatState(userKey, profile.firstName)
+    setThreads(restored.threads)
+    setTyping(isThreadPending(restored.activeThreadId))
+
+    // A reply landing later flips the indicator off without a re-mount.
+    return subscribePending(() => setTyping(isThreadPending(restored.activeThreadId)))
+    // Mount only: re-running would overwrite what the student is typing into.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // Switching conversations jumps straight to the latest message.
   useEffect(() => {
@@ -117,12 +143,21 @@ export default function Assistant() {
     setThreads((items) => moveThread(items, sourceId, targetId))
   }
 
-  const appendAssistant = (threadId, text, citation) => {
+  // Every assistant reply is recorded in both places: component state for the
+  // page that is open, and storage for the one that is not. A reply can land
+  // after the student has navigated away, and then only the storage write
+  // survives — it is waiting for them when they come back.
+  const recordReply = (threadId, message) => {
+    appendStoredMessage(userKey, threadId, message)
     setThreads((items) => items.map((thread) => thread.id === threadId ? {
       ...thread,
       updatedAt: new Date().toISOString(),
-      messages: [...thread.messages, { id: createId(), role: 'assistant', text, citation }],
+      messages: [...thread.messages, message],
     } : thread))
+  }
+
+  const appendAssistant = (threadId, text, citation) => {
+    recordReply(threadId, { id: createId(), role: 'assistant', text, citation })
   }
 
   const sendMessage = async (value = input) => {
@@ -141,6 +176,9 @@ export default function Assistant() {
     } : thread))
     setInput('')
     setTyping(true)
+    // Recorded outside the component so leaving the page does not lose the fact
+    // that an answer is still on its way.
+    markThreadPending(threadId)
 
     try {
       const reply = await sendChatMessage(text, {
@@ -150,14 +188,11 @@ export default function Assistant() {
         diploma: profile.diploma || undefined,
         group: profile.group || undefined,
       })
-      setThreads((items) => items.map((thread) => thread.id === threadId ? {
-        ...thread,
-        updatedAt: new Date().toISOString(),
-        messages: [...thread.messages, { id: createId(), role: 'assistant', text: reply.text, sources: reply.sources }],
-      } : thread))
+      recordReply(threadId, { id: createId(), role: 'assistant', text: reply.text, sources: reply.sources })
     } catch (failure) {
       appendAssistant(threadId, failure.message || 'Unable to reach the assistant.', failure.status ? `HTTP ${failure.status}` : 'Request failed')
     } finally {
+      clearThreadPending(threadId)
       setTyping(false)
     }
   }
