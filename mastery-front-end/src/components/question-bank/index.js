@@ -1,4 +1,5 @@
 export { GenerateWithAiModal } from './GenerateWithAiModal'
+export { GeneratedQuestionsResults } from './GeneratedQuestionsResults'
 export { QuestionAnswerKey } from './QuestionAnswerKey'
 export { QuestionEditor } from './QuestionEditor'
 export { QuestionStats } from './QuestionStats'

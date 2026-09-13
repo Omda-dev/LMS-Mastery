@@ -65,3 +65,50 @@ describe('mergeUpdatedQuestion', () => {
     expect(mergeUpdatedQuestion(batch, {})).toBe(batch)
   })
 })
+
+// Assessment Builder AI generation Phase 1: AssessmentGenerateModal reuses
+// these exact same helpers (via the shared GeneratedQuestionsResults
+// component) for its own generated batch — these functions are origin-blind
+// by design (they only ever look at `id`/`status`/`ai_question_id`), so an
+// assessment-generated batch behaves identically to a direct Question Bank
+// one. These tests document that reuse explicitly, using an
+// assessment-shaped batch (topic populated, generation_brief referencing an
+// assessment module).
+describe('generation acceptance for an Assessment Builder-generated batch', () => {
+  const assessmentBatch = [
+    {
+      id: 'a1', ai_question_id: 'qb-a1', text: 'What is a primary key?',
+      topic: { id: 't1', name: 'Databases' }, status: 'draft',
+      generation_brief: 'AI Question Bank · module 1 · session 1_0',
+    },
+    {
+      id: 'a2', ai_question_id: 'qb-a2', text: 'What is a foreign key?',
+      topic: { id: 't1', name: 'Databases' }, status: 'draft',
+      generation_brief: 'AI Question Bank · module 1 · session 1_0',
+    },
+  ]
+
+  it('updates only the edited row after a save, preserving the rest of the assessment-generated batch', () => {
+    const updated = mergeUpdatedQuestion(assessmentBatch, {
+      id: 'a1', text: 'What uniquely identifies a row?', status: 'draft', ai_question_id: undefined,
+    })
+    expect(updated[0].text).toBe('What uniquely identifies a row?')
+    expect(updated[0].ai_question_id).toBe('qb-a1') // preserved from the original entry
+    expect(updated[1]).toBe(assessmentBatch[1]) // untouched — same reference
+  })
+
+  it('updates only the accepted row after generation acceptance (draft -> in_review), preserving the rest', () => {
+    const updated = mergeUpdatedQuestion(assessmentBatch, { id: 'a2', status: 'in_review' })
+    expect(resolveAcceptanceState(updated[1]).accepted).toBe(true)
+    expect(resolveAcceptanceState(updated[1]).label).toBe('Accepted — In review')
+    expect(updated[0]).toBe(assessmentBatch[0]) // untouched — same reference
+    expect(resolveAcceptanceState(updated[0]).accepted).toBe(false)
+  })
+
+  it('resolves the same idle/busy/error/accepted states as the direct Question Bank flow', () => {
+    expect(resolveAcceptanceState(assessmentBatch[0])).toEqual({ accepted: false, busy: false, error: null, label: 'Approve' })
+    expect(resolveAcceptanceState(assessmentBatch[0], { status: 'accepting' }).busy).toBe(true)
+    expect(isGenerationAccepted(assessmentBatch[0])).toBe(false)
+    expect(isGenerationAccepted({ ...assessmentBatch[0], status: 'in_review' })).toBe(true)
+  })
+})

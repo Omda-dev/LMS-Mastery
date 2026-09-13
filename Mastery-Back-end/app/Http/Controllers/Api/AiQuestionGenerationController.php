@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\QuestionStatus;
 use App\Exceptions\QuestionBankGenerationException;
 use App\Exceptions\QuestionBankServiceException;
 use App\Http\Controllers\Controller;
@@ -21,8 +22,16 @@ use Illuminate\Support\Facades\Gate;
  *
  * Instructor / Academic Administrator triggers AI question generation for a
  * graded assessment's saved blueprint. The generated questions are imported
- * immediately (source = ai, status = in_review) and enter the existing
- * QuestionReview queue — no second approval flow, no direct frontend -> AI call.
+ * immediately as canonical Question rows (source = ai, status = draft) —
+ * they do NOT enter the QuestionReview queue yet. This mirrors the direct
+ * Question Bank generation-acceptance workflow (DirectQuestionGenerationController):
+ * the generating Instructor/Academic previews each result in the frontend's
+ * results screen and may Edit it (QuestionController::update()) or Approve
+ * it (QuestionController::acceptGenerated(), draft -> in_review — "generation
+ * acceptance", NOT governance approval). Only once a question is accepted
+ * does it reach QuestionReviewController's queue; only Content Reviewer/
+ * Academic Administrator governance review (unchanged) can move it from
+ * in_review to approved/rejected.
  *
  * The endpoint owns a stable Laravel response shape; the raw FastAPI body is
  * never exposed.
@@ -88,13 +97,17 @@ class AiQuestionGenerationController extends Controller
             return $this->error($e->getMessage(), $e->status, ['reason' => $e->reason]);
         }
 
-        // 4. Import inline from the response. Each imported question keeps
-        //    the AI's own per-question mark as its bank-wide base/default —
-        //    never an assessment-specific allocation (see class docblock).
-        $result = $this->importer->import($aiResponse, $plan, $request->user());
+        // 4. Import inline from the response, as DRAFT — generation-acceptance
+        //    workflow (see class docblock): the generating user previews,
+        //    edits and accepts each candidate before it ever reaches
+        //    QuestionReview. Each imported question keeps the AI's own
+        //    per-question mark as its bank-wide base/default — never an
+        //    assessment-specific allocation (see class docblock above).
+        $result = $this->importer->import($aiResponse, $plan, $request->user(), QuestionStatus::DRAFT);
 
         // Nothing new, but only because everything was already imported — a no-op,
-        // not a failure. QuestionReview still owns those existing rows.
+        // not a failure. QuestionReview/generation-acceptance still own those
+        // existing rows, whatever status they are already at.
         if ($result->isBenignNoop()) {
             return $this->success(
                 array_merge($result->counts(), ['skipped' => $result->skipped, 'questions' => []]),
@@ -116,7 +129,7 @@ class AiQuestionGenerationController extends Controller
                 'skipped' => $result->skipped,
                 'questions' => AiGeneratedQuestionResource::collection($result->imported)->resolve($request),
             ]),
-            'Questions generated and queued for review',
+            'Questions generated — edit or accept each one to send it to review',
             201,
         );
     }

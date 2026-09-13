@@ -804,7 +804,18 @@ class GeneratedQuestionAcceptanceTest extends TestCase
 
     // ==================== N: assessment-generation regression, in this file too ====================
 
-    public function test_assessment_driven_generation_still_imports_straight_to_in_review_not_draft(): void
+    /**
+     * Assessment Builder AI generation Phase 1: this test previously guarded
+     * that AiQuestionGenerationController was UNAFFECTED by the direct
+     * Question Bank draft-first change (that phase's scope explicitly
+     * excluded Assessment Builder generation). Assessment Builder generation
+     * has now itself adopted the same draft-first / generation-acceptance
+     * workflow, so the assertion below is updated to match — it now proves
+     * parity with the direct-generation path (draft on import, in_review
+     * only after the generating user's own acceptGenerated() call) instead
+     * of proving the two paths still differed.
+     */
+    public function test_assessment_driven_generation_now_imports_as_draft_like_direct_generation(): void
     {
         config(['question_bank.enabled' => true, 'question_bank.base_url' => 'http://qb.test:8002']);
         $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'AI', 'status' => 'active']);
@@ -843,7 +854,14 @@ class GeneratedQuestionAcceptanceTest extends TestCase
         $this->postJson("/api/assessments/{$assessment->id}/generate-questions")->assertStatus(201);
 
         $imported = Question::query()->where('ai_question_id', 'assess-q-1')->firstOrFail();
-        $this->assertSame('in_review', $imported->status->value, 'AiQuestionGenerationController must be unaffected by the direct-generation draft-first change.');
+        $this->assertSame('draft', $imported->status->value, 'Assessment Builder generation must persist DRAFT, matching direct Question Bank generation.');
         $this->assertSame('ai', $imported->source->value);
+
+        // Generation acceptance (reused, unmodified acceptGenerated()) still
+        // moves it to in_review, exactly like the direct-generation path.
+        $this->postJson("/api/questions/{$imported->id}/accept-generated")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'in_review');
+        $this->assertSame('in_review', $imported->fresh()->status->value);
     }
 }

@@ -729,14 +729,16 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     && !blueprintDirty
     && aiUnsupportedTypeLabels.length === 0
 
-  const handleGenerated = (generated) => {
+  // Generation-acceptance workflow (Phase 1): the results modal
+  // (GeneratedQuestionsResults, opened by AssessmentGenerateModal) already
+  // shows every generated candidate and its accept state in full — mirrors
+  // QuestionBank.jsx's own onGenerated (a silent refresh, no duplicate
+  // banner here). Newly generated questions are DRAFT, and an accepted one
+  // becomes IN_REVIEW — neither ever counts toward "Approved pool coverage"
+  // (APPROVED only, unchanged), so this refresh has no visible effect until
+  // a reviewer later approves one.
+  const handleGenerated = () => {
     refreshReadiness(true)
-    if (generated?.benignNoop) {
-      setMessage('No new questions were added — every generated question was already imported and is in review.')
-    } else {
-      const imported = generated?.totalImported ?? 0
-      setMessage(`Generated questions were sent for review${imported ? ` (${imported} imported)` : ''}. They count toward approved coverage once a reviewer approves them.`)
-    }
   }
 
   const blueprintPayload = () => ({
@@ -1212,6 +1214,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     {generating && selected && (
       <AssessmentGenerateModal
         assessmentId={selected.id}
+        topics={topics}
         unsupportedTypeLabels={aiUnsupportedTypeLabels}
         canReachReview={canReachReview}
         onNavigate={onNavigate}

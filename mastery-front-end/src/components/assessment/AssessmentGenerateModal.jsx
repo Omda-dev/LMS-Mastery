@@ -1,28 +1,42 @@
-import { AlertTriangle, CheckCircle2, Loader2, Sparkles } from 'lucide-react'
+import { AlertTriangle, Loader2, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { generateAssessmentQuestions } from '../../api/assessmentCore'
+import { GeneratedQuestionsResults } from '../question-bank'
 import { Modal } from '../ui'
-
-const humanizeReason = (reason) => String(reason || 'unknown').replace(/_/g, ' ')
-const skipSummary = (skipReasons = {}) => Object.entries(skipReasons)
-  .map(([reason, count]) => `${humanizeReason(reason)}: ${count}`)
-  .join(', ')
 
 /**
  * AI generation driven by an assessment's SAVED blueprint. There is no form —
- * the blueprint is the only input, so this modal only confirms, runs, and
- * reports. Response handling is the shared Question Bank normalization
- * (`normalizeGenerationResult`), so 201 / 200 benign no-op / partial all behave
- * exactly like the Question Bank flow.
+ * the blueprint is the only input, so this modal only confirms and runs
+ * generation. The post-generation preview/edit/accept screen itself is the
+ * SAME shared component the direct Question Bank generation modal
+ * (GenerateWithAiModal) uses (GeneratedQuestionsResults) — only the
+ * request-building half differs between the two entry points; the results/
+ * edit/accept layer, and the generationAcceptance domain helpers it relies
+ * on, are never duplicated. Response handling is the shared Question Bank
+ * normalization (`normalizeGenerationResult`), so 201 / 200 benign no-op /
+ * partial all behave exactly like the Question Bank flow.
+ *
+ * Generation-acceptance workflow (Assessment Builder Phase 1): generated
+ * questions persist immediately as canonical Question rows with
+ * status = draft (source = ai) — never auto-approved, never auto-entered
+ * into the QuestionReview queue. The generating Instructor/Academic previews
+ * every candidate here and may Edit it (existing QuestionController::update())
+ * or Approve it (generation acceptance: draft -> in_review, via the
+ * existing, unmodified QuestionController::acceptGenerated()). Governance
+ * review (in_review -> approved/rejected, QuestionReviewController::decide())
+ * remains entirely separate and unchanged, and none of this ever changes
+ * "Approved pool coverage", which only ever counts APPROVED questions.
  *
  * Props:
  *   assessmentId          the assessment whose saved blueprint drives generation
+ *   topics                passed straight through to the results screen's embedded QuestionEditor
  *   unsupportedTypeLabels teacher-facing labels of blueprint types AI can't make
  *   canReachReview        whether this user's role can open the Question Review page
  *   onClose / onGenerated / onNavigate
  */
 export function AssessmentGenerateModal({
   assessmentId,
+  topics = [],
   unsupportedTypeLabels = [],
   canReachReview = false,
   onClose,
@@ -63,45 +77,21 @@ export function AssessmentGenerateModal({
     }
   }
 
+  // Generated-results screen: identical to the direct Question Bank
+  // generation modal's own success state — same shared component, same
+  // per-item Edit/Approve cards, same generationAcceptance state machine.
+  // Does NOT auto-close and does NOT collapse to a bare "N sent for review"
+  // summary — every generated candidate is shown individually.
   if (status === 'success' && result) {
     return (
-      <Modal title={result.benignNoop ? 'Nothing new to add' : 'AI generation complete'} onClose={onClose} size="xl">
-        <div className="space-y-4">
-          {result.benignNoop ? (
-            <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
-              <AlertTriangle size={18} className="mt-0.5 shrink-0 text-slate-400" />
-              <p>No new questions were added — every question the AI generated was already imported and is in review.</p>
-            </div>
-          ) : (
-            <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
-              <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-emerald-600" />
-              <div className="space-y-1 text-sm text-emerald-800">
-                <p className="font-bold">{result.totalImported} of {result.totalGenerated} questions sent for review.</p>
-                {result.partial && (
-                  <p className="text-xs font-semibold text-amber-700">
-                    {result.totalGenerated - result.totalImported} not imported
-                    {skipSummary(result.skipReasons) ? ` (${skipSummary(result.skipReasons)})` : ''}.
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-
-          <p className="rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-600">
-            Generated questions are <strong>In Review</strong> (source: AI). They count toward approved pool
-            coverage only after a reviewer approves them — nothing is auto-approved.
-          </p>
-
-          <div className="flex flex-wrap justify-end gap-2">
-            {canReachReview && onNavigate && (
-              <button type="button" onClick={() => { onClose(); onNavigate('question-review') }} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700">
-                Go to question review
-              </button>
-            )}
-            <button type="button" onClick={onClose} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Done</button>
-          </div>
-        </div>
-      </Modal>
+      <GeneratedQuestionsResults
+        result={result}
+        onResultChange={setResult}
+        topics={topics}
+        onGenerateMore={submit}
+        onGoToReview={canReachReview && onNavigate ? () => { onClose(); onNavigate('question-review') } : undefined}
+        onClose={onClose}
+      />
     )
   }
 
@@ -110,8 +100,9 @@ export function AssessmentGenerateModal({
       <div className="space-y-4">
         <p className="text-sm leading-6 text-slate-600">
           The AI generates questions directly from this assessment&apos;s <strong>saved blueprint</strong>, covering
-          every question type the blueprint uses. Generated questions enter the review queue as
-          <strong> In Review</strong> — they do not count as approved coverage until a reviewer approves them.
+          every question type the blueprint uses. Generated questions start as <strong>drafts</strong> on the next
+          screen — edit or approve each one there before it enters the review queue; nothing is sent to review
+          automatically.
         </p>
 
         {unsupportedTypeLabels.length > 0 && (

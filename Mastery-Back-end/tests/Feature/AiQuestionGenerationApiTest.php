@@ -313,7 +313,14 @@ class AiQuestionGenerationApiTest extends TestCase
 
     // ---- import behavior --------------------------------------------
 
-    public function test_successful_response_imports_canonical_questions_as_ai_in_review(): void
+    /**
+     * Assessment Builder generation-acceptance Phase 1: generated questions
+     * now persist as DRAFT (previously in_review) — the generating
+     * Instructor/Academic must preview/edit/accept each one (see the
+     * acceptance-workflow tests below) before it ever reaches governance.
+     * Mirrors the direct Question Bank generation workflow exactly.
+     */
+    public function test_successful_response_imports_canonical_questions_as_ai_draft(): void
     {
         $instructor = $this->instructor();
         $assessment = $this->gradedAssessment($instructor);
@@ -330,7 +337,10 @@ class AiQuestionGenerationApiTest extends TestCase
 
         $q1 = Question::query()->where('ai_question_id', 'qb-1')->firstOrFail();
         $this->assertSame('ai', $q1->source->value);
-        $this->assertSame('in_review', $q1->status->value);
+        $this->assertSame('draft', $q1->status->value);
+        $this->assertNotSame('approved', $q1->status->value);
+        $this->assertNull($q1->reviewed_by);
+        $this->assertNull($q1->reviewed_at);
         $this->assertSame('medium', $q1->difficulty->value);   // AI "normal" -> "medium"
         $this->assertSame('single_choice', $q1->type->value);
         $this->assertSame($this->topic->id, $q1->topic_id);
@@ -339,26 +349,107 @@ class AiQuestionGenerationApiTest extends TestCase
         $q2 = Question::query()->where('ai_question_id', 'qb-2')->firstOrFail();
         $this->assertSame('true_false', $q2->type->value);
         $this->assertSame(['correct' => true], $q2->correct_answer);
+        $this->assertSame('draft', $q2->status->value);
     }
 
-    public function test_imported_questions_enter_the_existing_review_queue(): void
+    /**
+     * Generation-acceptance Phase 1: an unaccepted generated draft must be
+     * invisible to governance review; accepting it (the existing, reused
+     * QuestionController::acceptGenerated()) is what makes it appear.
+     */
+    public function test_generated_draft_does_not_appear_in_the_review_queue_until_accepted(): void
     {
         $instructor = $this->instructor();
         $assessment = $this->gradedAssessment($instructor);
         Sanctum::actingAs($instructor, ['*']);
         $this->fakeQb([$this->qbQuestion(['id' => 'qb-q'])]);
         $this->generate($assessment)->assertStatus(201);
+        $q = Question::query()->where('ai_question_id', 'qb-q')->firstOrFail();
+        $this->assertSame('draft', $q->status->value);
 
         $reviewer = User::factory()->create();
         $reviewer->assignRole(RoleEnum::CONTENT_REVIEWER->value);
         Sanctum::actingAs($reviewer, ['*']);
 
-        $titles = collect($this->getJson('/api/question-reviews?status=in_review')->assertOk()->json('data.items'))
-            ->pluck('source');
-        $this->assertTrue($titles->contains('ai'));
+        $idsBefore = collect($this->getJson('/api/question-reviews?status=in_review')->assertOk()->json('data.items'))
+            ->pluck('id');
+        $this->assertFalse($idsBefore->contains($q->id), 'An unaccepted generated draft must not appear in the review queue.');
+
+        // The generating instructor accepts it — reused, unmodified acceptGenerated().
+        Sanctum::actingAs($instructor, ['*']);
+        $this->postJson("/api/questions/{$q->id}/accept-generated")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'in_review');
+
+        Sanctum::actingAs($reviewer, ['*']);
+        $idsAfter = collect($this->getJson('/api/question-reviews?status=in_review')->assertOk()->json('data.items'))
+            ->pluck('id');
+        $this->assertTrue($idsAfter->contains($q->id), 'An accepted generated question must appear in the review queue.');
     }
 
-    public function test_first_generation_imports_the_ai_question_id_as_in_review(): void
+    /**
+     * The generating Instructor/Academic can edit their own generated draft
+     * through the existing, unmodified QuestionController::update() — no new
+     * endpoint, no broadened permission. Source stays immutable and the
+     * question stays a draft (editing is not itself an acceptance).
+     */
+    public function test_creator_can_edit_a_generated_draft_question(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-edit-1', 'answer' => 'Alpha'])]);
+        $this->generate($assessment)->assertStatus(201);
+        $q = Question::query()->where('ai_question_id', 'qb-edit-1')->firstOrFail();
+        $this->assertSame('draft', $q->status->value);
+
+        $payload = [
+            'text' => 'Edited by the generating instructor',
+            'type' => 'single_choice',
+            'topic_id' => $this->topic->id,
+            'difficulty' => 'medium',
+            'marks' => 3,
+            'language' => 'en',
+            'explanation' => 'Edited explanation.',
+            'answer' => ['options' => ['Alpha', 'Beta', 'Gamma'], 'correct' => 'Beta'],
+        ];
+
+        $this->putJson("/api/questions/{$q->id}", $payload)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.text', 'Edited by the generating instructor');
+
+        $reloaded = $q->fresh();
+        $this->assertSame('Edited by the generating instructor', $reloaded->content);
+        $this->assertSame('draft', $reloaded->status->value);
+        $this->assertSame('ai', $reloaded->source->value);
+    }
+
+    /**
+     * Acceptance is the reused, unmodified draft -> in_review transition —
+     * never sets reviewed_by/reviewed_at (those remain exclusively
+     * governance's own fields, written only by QuestionReviewController::decide()).
+     */
+    public function test_creator_can_accept_a_generated_draft_and_it_moves_to_in_review_without_reviewed_fields(): void
+    {
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor);
+        Sanctum::actingAs($instructor, ['*']);
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-accept-1'])]);
+        $this->generate($assessment)->assertStatus(201);
+        $q = Question::query()->where('ai_question_id', 'qb-accept-1')->firstOrFail();
+
+        $this->postJson("/api/questions/{$q->id}/accept-generated")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'in_review');
+
+        $reloaded = $q->fresh();
+        $this->assertSame('in_review', $reloaded->status->value);
+        $this->assertNull($reloaded->reviewed_by);
+        $this->assertNull($reloaded->reviewed_at);
+    }
+
+    public function test_first_generation_imports_the_ai_question_id_as_draft(): void
     {
         $instructor = $this->instructor();
         $assessment = $this->gradedAssessment($instructor);
@@ -369,7 +460,7 @@ class AiQuestionGenerationApiTest extends TestCase
 
         $q = Question::query()->where('ai_question_id', 'qb-new')->firstOrFail();
         $this->assertSame('ai', $q->source->value);
-        $this->assertSame('in_review', $q->status->value);
+        $this->assertSame('draft', $q->status->value);
     }
 
     public function test_an_already_imported_ai_question_id_is_never_re_imported_or_mutated(): void
@@ -440,7 +531,7 @@ class AiQuestionGenerationApiTest extends TestCase
         $this->assertNotSame('changed', $reloaded->content);
     }
 
-    public function test_only_question_review_can_transition_an_imported_ai_questions_state(): void
+    public function test_only_generation_acceptance_then_question_review_can_transition_an_imported_ai_questions_state(): void
     {
         $instructor = $this->instructor();
         $assessment = $this->gradedAssessment($instructor);
@@ -448,14 +539,23 @@ class AiQuestionGenerationApiTest extends TestCase
         $this->fakeQb([$this->qbQuestion(['id' => 'qb-gov'])]);
         $this->generate($assessment)->assertStatus(201);
         $q = Question::query()->where('ai_question_id', 'qb-gov')->firstOrFail();
-        $this->assertSame('in_review', $q->status->value);
+        $this->assertSame('draft', $q->status->value);
 
-        // regeneration never changes state
+        // regeneration never changes state, even while still a draft
         $this->fakeQb([$this->qbQuestion(['id' => 'qb-gov', 'difficulty' => 'hard'])]);
+        $this->generate($assessment)->assertStatus(200);
+        $this->assertSame('draft', $q->fresh()->status->value);
+
+        // generation acceptance (the generating instructor) moves draft -> in_review
+        $this->postJson("/api/questions/{$q->id}/accept-generated")->assertOk();
+        $this->assertSame('in_review', $q->fresh()->status->value);
+
+        // regeneration still never changes state once accepted
+        $this->fakeQb([$this->qbQuestion(['id' => 'qb-gov', 'difficulty' => 'easy'])]);
         $this->generate($assessment)->assertStatus(200);
         $this->assertSame('in_review', $q->fresh()->status->value);
 
-        // the review route does
+        // only the governance review route can approve/reject from here
         $reviewer = User::factory()->create();
         $reviewer->assignRole(RoleEnum::CONTENT_REVIEWER->value);
         Sanctum::actingAs($reviewer, ['*']);
@@ -645,7 +745,7 @@ class AiQuestionGenerationApiTest extends TestCase
                 ],
             ])
             ->assertJsonPath('data.questions.0.source', 'ai')
-            ->assertJsonPath('data.questions.0.status', 'in_review')
+            ->assertJsonPath('data.questions.0.status', 'draft')
             ->assertJsonMissing(['traceback'])
             ->assertJsonPath('data.total_requested', 4);
     }
