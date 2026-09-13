@@ -6,6 +6,8 @@ pydantic-settings>=2.2.0
 python-dotenv>=1.0.0
 httpx>=0.27.0
 markdown>=3.6
+python-multipart>=0.0.9
+
 
 # Database & Connection Pooling
 psycopg[binary]>=3.1.18
