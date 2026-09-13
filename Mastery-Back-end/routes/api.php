@@ -22,6 +22,7 @@ use App\Http\Controllers\Api\AcademicStructureController;
 use App\Http\Controllers\Api\AcademicGroupController;
 use App\Http\Controllers\Api\AcademicModuleController;
 use App\Http\Controllers\Api\AiQuestionGenerationController;
+use App\Http\Controllers\Api\AllocateMarksController;
 use App\Http\Controllers\Api\DirectQuestionGenerationController;
 use App\Http\Controllers\Api\AssessmentAssemblyController;
 use App\Http\Controllers\Api\AssessmentBlueprintController;
@@ -266,6 +267,7 @@ Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::get('questions', [QuestionController::class, 'index']);
     Route::post('questions/generate', [DirectQuestionGenerationController::class, 'generate']);
     Route::post('questions/generate-stream', [DirectQuestionGenerationController::class, 'stream']);
+    Route::post('questions/allocate-marks', [AllocateMarksController::class, 'allocate']);
     Route::post('questions/bulk-retire', [QuestionController::class, 'bulkRetire']);
     Route::post('questions', [QuestionController::class, 'store']);
     Route::put('questions/{question}', [QuestionController::class, 'update']);

@@ -31,6 +31,17 @@ class BlueprintResource extends JsonResource
                 'question_type' => $row->question_type->value,
                 'item_count' => $row->item_count,
             ]),
+            // Marks-architecture fix: informational only — instructors can
+            // see what the AI proposed for this assessment's own blueprint.
+            // Null when never computed (legacy blueprint, or the allocator
+            // was unreachable at save time) — assembly still works, using
+            // each question's own default marks instead (see
+            // DeterministicAssemblyService).
+            'mark_allocation' => [
+                'easy' => $this->easy_mark_allocations,
+                'medium' => $this->medium_mark_allocations,
+                'hard' => $this->hard_mark_allocations,
+            ],
         ];
     }
 }

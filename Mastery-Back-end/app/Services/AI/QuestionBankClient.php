@@ -15,11 +15,38 @@ use Illuminate\Support\Facades\Log;
  * - POST /api/question-bank/generate, no automatic retry
  * - every low-level failure becomes a QuestionBankServiceException with a safe
  *   message; the raw upstream body / traceback is logged, never returned.
+ *
+ * Integration-audit Step 6: also proxies POST /api/question-bank/allocate-marks
+ * (AI/QB app/api/question_bank.py's allocate_marks_endpoint() — confirmed via
+ * AI/QB tests/test_allocate_marks_api.py). This is a lightweight, stateless,
+ * side-effect-free endpoint (no auth header, no DB writes on the AI side), so
+ * allocateMarks() below sends no X-User-Id. Laravel never reimplements
+ * allocate_integer_marks() — this method is a pure HTTP proxy, identical in
+ * spirit to generate() above.
  */
 class QuestionBankClient
 {
+    /**
+     * Route contract audit (validation pass, Concern 3): every path below is
+     * mounted TWICE by the AI service (AI/QB app/main.py) — once at
+     * `settings.API_V1_STR` (default `/api`, confirmed via AI/QB
+     * app/config.py and the service's own committed .env, which does not
+     * override it) and again, unconditionally whenever that default is in
+     * effect, at `/api/v1` ("Support /api/v1 alias prefix for frontend API
+     * conventions" — the service's own comment). Both prefixes are genuine,
+     * simultaneously-live aliases of the identical router — there is no
+     * functional difference. `/api` is used here because it is the
+     * un-aliased, primary prefix (it is also what the service's own
+     * OpenAPI schema is rooted at — `openapi_url=f"{API_V1_STR}/openapi.json"`)
+     * and because it matches this class's own pre-existing generate()/
+     * allocate-marks() paths. `/api/v1/question-bank/...` would work
+     * identically today, but is not used, to keep all three endpoints on
+     * one consistent prefix. DirectQuestionGenerationStreamApiTest asserts
+     * this exact URL so a change here is never silent.
+     */
     private const GENERATE_PATH = '/api/question-bank/generate';
 
+    private const ALLOCATE_MARKS_PATH = '/api/question-bank/allocate-marks';
 
     private const GENERATE_STREAM_PATH = '/api/question-bank/generate-stream';
 
@@ -66,6 +93,67 @@ class QuestionBankClient
 
         if (! is_array($body) || ! isset($body['questions']) || ! is_array($body['questions'])) {
             Log::warning('[QuestionBank] unreadable generate response', ['body' => $response->body()]);
+
+            throw QuestionBankServiceException::invalidPayload();
+        }
+
+        return $body;
+    }
+
+    /**
+     * @param  int  $totalMarks
+     * @param  array{easy: int, normal: int, hard: int}  $difficultyCounts  AI vocabulary (already translated by the caller)
+     * @return array<string, mixed>  the decoded service response (guaranteed to contain an `allocations` array)
+     *
+     * @throws QuestionBankServiceException
+     */
+    public function allocateMarks(int $totalMarks, array $difficultyCounts): array
+    {
+        if (! config('question_bank.enabled')) {
+            throw QuestionBankServiceException::disabled();
+        }
+
+        try {
+            $response = Http::baseUrl((string) config('question_bank.base_url'))
+                ->timeout((int) config('question_bank.timeout', 300))
+                ->connectTimeout(10)
+                ->acceptJson()
+                ->asJson()
+                // Stateless and side-effect-free on the AI side (see class docblock)
+                // — a retry here would not risk creating duplicate content, but this
+                // still matches generate()'s "surface, don't silently repeat" policy.
+                ->post(self::ALLOCATE_MARKS_PATH, [
+                    'total_marks' => $totalMarks,
+                    'difficulty_counts' => $difficultyCounts,
+                ]);
+        } catch (ConnectionException $e) {
+            Log::warning('[QuestionBank] connection failure on allocate-marks', ['error' => $e->getMessage()]);
+
+            throw $this->looksLikeTimeout($e->getMessage())
+                ? QuestionBankServiceException::timeout($e)
+                : QuestionBankServiceException::unreachable($e);
+        }
+
+        if ($response->status() === 400) {
+            $detail = $response->json('detail');
+            throw QuestionBankServiceException::invalidRequest(
+                is_string($detail) && $detail !== '' ? $detail : 'The marks allocation request was rejected.'
+            );
+        }
+
+        if ($response->failed()) {
+            Log::warning('[QuestionBank] non-2xx on allocate-marks', [
+                'status' => $response->status(),
+                'body' => $response->body(),
+            ]);
+
+            throw QuestionBankServiceException::badResponse($response->status());
+        }
+
+        $body = $response->json();
+
+        if (! is_array($body) || ! isset($body['allocations']) || ! is_array($body['allocations'])) {
+            Log::warning('[QuestionBank] unreadable allocate-marks response', ['body' => $response->body()]);
 
             throw QuestionBankServiceException::invalidPayload();
         }

@@ -7,12 +7,17 @@ use App\Http\Requests\Api\Assessment\SaveBlueprintRequest;
 use App\Http\Resources\BlueprintResource;
 use App\Models\Assessment;
 use App\Models\AssessmentBlueprint;
+use App\Services\Assessment\BlueprintMarkAllocationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 
 class AssessmentBlueprintController extends Controller
 {
+    public function __construct(private readonly BlueprintMarkAllocationService $markAllocation)
+    {
+    }
+
     public function show(Assessment $assessment): JsonResponse
     {
         Gate::authorize('viewAny', Assessment::class);
@@ -48,6 +53,15 @@ class AssessmentBlueprintController extends Controller
             foreach ($validated['type_counts'] as $typeCount) {
                 $blueprint->typeCounts()->create($typeCount);
             }
+
+            // Marks-architecture fix: (re)compute the AI's mark allocation
+            // for THIS blueprint every time it is saved, using only this
+            // blueprint's own total_marks + aggregate difficulty counts
+            // (never topic weighting, never a Laravel-side reimplementation
+            // of allocate_integer_marks()). Best-effort — a save never fails
+            // because the allocator is unreachable; see the service's
+            // own docblock.
+            $this->markAllocation->allocate($blueprint);
 
             return $blueprint;
         });

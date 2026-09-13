@@ -1,14 +1,14 @@
-import { Boxes, CheckCircle2, ChevronDown, ChevronRight, Database, Play, RefreshCw, TriangleAlert } from 'lucide-react'
+import { BookOpen, Boxes, ChevronDown, ChevronRight, ClipboardList, Database, Play, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { assembleForms, getBankReadiness, getBlueprint, listForms, listManagedAssessments } from '../api/assessmentCore'
 import { QuestionAnswerKey } from '../components/question-bank'
-import { DetailSkeleton, EmptyState, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
+import { DetailSkeleton, EmptyState, PageIntro, Panel, Pill, SectionHeader } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
+import { isPageAllowed } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
 import { applyOptionOrder, DIFFICULTY_LABELS, QUESTION_TYPE_LABELS } from '../domain/assessment'
-import { computePoolCoverage } from '../domain/assessmentCoverage'
+import { combinedGapRows, computePoolCoverage, describeAssemblyFailure, resolveReadinessState } from '../domain/assessmentCoverage'
 
-const inputClass = 'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-mint-400'
 const ASSESSMENT_TYPE_LABELS = {
   diagnostic_placement: 'Diagnostic Placement', practice_quiz: 'Practice Quiz', session_quiz: 'Session Quiz',
   course_exam: 'Course Exam', diploma_final_exam: 'Diploma Final Exam',
@@ -194,9 +194,54 @@ function ComparisonTable({ forms }) {
   )
 }
 
+// Section C: the single rendering of a gap row, shared by the proactive
+// Blueprint Coverage table and (via describeAssemblyFailure) a failed
+// Assemble Forms attempt — see domain/assessmentCoverage.js's
+// combinedGapRows()/describeAssemblyFailure() docblocks for why this must
+// never be two independently-computed displays again.
+function GapRow({ row }) {
+  return (
+    <tr className="border-t border-slate-100">
+      <td className="py-1.5 pr-3 font-semibold text-ink-950">{row.questionType ? typeLabel(row.questionType) : 'Any type'}</td>
+      <td className="py-1.5 pr-3 text-slate-600">{row.topicName || 'Any topic'}</td>
+      <td className="py-1.5 pr-3 text-slate-600">{row.difficulty ? diffLabel(row.difficulty) : 'Any difficulty'}</td>
+      <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{row.requested}</td>
+      <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{row.available}</td>
+      <td className="py-1.5 text-right tabular-nums font-bold text-rose-600">{row.missing}</td>
+    </tr>
+  )
+}
+
+function GapTable({ rows }) {
+  if (!rows.length) return null
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[480px] text-left text-[11px]">
+        <thead className="text-slate-400">
+          <tr><th className="pb-1 pr-3">Question type</th><th className="pb-1 pr-3">Topic</th><th className="pb-1 pr-3">Difficulty</th><th className="pb-1 pr-3 text-right">Requested</th><th className="pb-1 pr-3 text-right">Approved</th><th className="pb-1 text-right">Missing</th></tr>
+        </thead>
+        <tbody>{rows.map((row) => <GapRow key={row.key} row={row} />)}</tbody>
+      </table>
+    </div>
+  )
+}
+
+// Assessment Overview / Assembly Controls readiness badge — reads
+// resolveReadinessState()'s single source of truth, never recomputed here.
+function ReadinessBadge({ state }) {
+  if (!state) return null
+  const tone = state.ready ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : state.blocked ? 'border-slate-200 bg-slate-50 text-slate-500' : 'border-amber-200 bg-amber-50 text-amber-700'
+  return <span className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11px] font-bold ${tone}`}>{state.label}</span>
+}
+
 export default function FormAssembly({ onNavigate, pageParams }) {
-  const { can } = useUser()
+  const { can, activeRole } = useUser()
   const canAssemble = can(CAPABILITY.ASSESSMENT_ASSEMBLE)
+  // Section D: contextual "Open Question Review" is only ever shown to a
+  // role that can actually reach that page — same pattern QuestionBank.jsx
+  // already uses for its own AI-generation modal, computed here rather than
+  // touching that page (out of scope for this phase).
+  const canReachReview = isPageAllowed(activeRole, 'question-review')
   const [assessments, setAssessments] = useState([])
   const [selectedId, setSelectedId] = useState(pageParams?.assessmentId || pageParams?.assessment_id || '')
   const [forms, setForms] = useState([])
@@ -206,10 +251,19 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   // Phase S-1: seed is backend-owned — the Academic never enters or sees it
   // as a control. The backend resolves/persists it internally; the assembled
   // forms still surface it read-only (FormCard) as technical/audit metadata.
+  //
+  // Layout-polish decision: `audience_key` ("Local delivery scope") is no
+  // longer an editable field — the read-only trace confirmed no production
+  // workflow needs an Academic Admin to type it (AttemptLifecycleService::
+  // selectForm() doesn't route students by it at all; it only partitions
+  // assembly identity/seed-reuse/exposure history). It stays fixed at this
+  // one stable internal default, exactly as every assemble() call already
+  // behaved before this change — no backend/delivery-scope behavior differs.
   const [options, setOptions] = useState({ form_count: 2, audience_key: 'mastery-local-default', randomize_item_order: true, randomize_option_order: true })
   const [checks, setChecks] = useState(null)
+  // Raw `details` from a failed assemble() bank_gap response — interpreted
+  // in exactly one place, `assemblyFailure` below (Section C).
   const [gap, setGap] = useState(null)
-  const [lockError, setLockError] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -247,7 +301,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
 
   useEffect(() => {
     if (!selectedId) { setForms([]); setBlueprint(null); return }
-    setGap(null); setChecks(null); setLockError(''); setMessage('')
+    setGap(null); setChecks(null); setMessage('')
     loadForms(selectedId)
     getBlueprint(selectedId).then((data) => setBlueprint(data && Array.isArray(data.rows) && data.rows.length ? data : null)).catch(() => setBlueprint(null))
   }, [selectedId, loadForms])
@@ -266,6 +320,12 @@ export default function FormAssembly({ onNavigate, pageParams }) {
 
   const resolveTopicName = useCallback((topicId) => (blueprint?.rows || []).find((r) => String(r.topic_id) === String(topicId))?.topic_name, [blueprint])
   const coverage = useMemo(() => computePoolCoverage(blueprint, readiness, { resolveTopicName }), [blueprint, readiness, resolveTopicName])
+  const gapRows = useMemo(() => combinedGapRows(coverage), [coverage])
+  const readinessState = useMemo(() => resolveReadinessState(coverage, { hasBlueprint: Boolean(blueprint) }), [coverage, blueprint])
+  // Section C: the ONE place a failed assemble() call is interpreted — see
+  // describeAssemblyFailure()'s docblock for why this can never again
+  // disagree with the Blueprint Coverage table below.
+  const assemblyFailure = useMemo(() => (gap ? describeAssemblyFailure(coverage, gap) : null), [gap, coverage])
 
   const set = (key) => (event) => setOptions((current) => ({ ...current, [key]: event.target.type === 'checkbox' ? event.target.checked : event.target.value }))
   const toggleForm = (id) => setExpanded((current) => {
@@ -276,7 +336,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
 
   const assemble = async () => {
     if (!selectedId) return
-    setBusy(true); setError(''); setGap(null); setChecks(null); setLockError(''); setMessage('')
+    setBusy(true); setError(''); setGap(null); setChecks(null); setMessage('')
     try {
       const result = await assembleForms(selectedId, { ...options, form_count: Number(options.form_count) })
       setForms(result.forms || result.items || [])
@@ -288,13 +348,11 @@ export default function FormAssembly({ onNavigate, pageParams }) {
       }
       refreshReadiness()
     } catch (failure) {
+      // Section C: store the raw details untouched — `assemblyFailure`
+      // (derived above via describeAssemblyFailure) is the only place this
+      // gets interpreted, so it can never disagree with the coverage table.
       if (failure.code === 'bank_gap') {
-        const details = failure.details || {}
-        if (details.reason === 'forms_in_use') {
-          setLockError(details.message || 'These forms already have student attempts and cannot be regenerated.')
-        } else {
-          setGap(details)
-        }
+        setGap(failure.details || {})
       } else {
         setError(failure.message)
       }
@@ -310,41 +368,24 @@ export default function FormAssembly({ onNavigate, pageParams }) {
         description="Assemble and preview the equivalent graded forms a student will actually receive — built deterministically from the Approved Question Bank."
       />
 
-      {loading ? <StatGridSkeleton count={3} className="mb-6 xl:grid-cols-3" /> : (
-        <div className="mb-6 grid gap-4 sm:grid-cols-3">
-          <StatCard icon={Boxes} label="Forms assembled" value={String(deliverableForms)} />
-          <StatCard icon={Database} label="Requested forms" value={String(selected?.form_count ?? '—')} tone="blue" />
-          <StatCard icon={CheckCircle2} label="Blueprint marks" value={String(blueprint?.total_marks ?? '—')} tone="violet" />
-        </div>
-      )}
-
+      {/* Section 6: global banners stay reserved for true page-wide/network
+          failures and success confirmations. A pool/type gap is never shown
+          here anymore — it renders inside Blueprint Coverage below, tied to
+          the exact rows it's about (Section C). */}
       {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
       {message && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{message}</p>}
-
-      {lockError && (
-        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          <div className="flex items-center gap-2 font-bold"><TriangleAlert size={16} /> Forms are locked</div>
-          <p className="mt-1">{lockError}</p>
-        </div>
-      )}
-      {gap && (
-        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-          <div className="flex items-center gap-2 font-bold"><TriangleAlert size={16} /> Approved Question Bank gap</div>
-          {gap.reason === 'incomplete_blueprint'
-            ? <p className="mt-1">The blueprint is incomplete: {(gap.requirements || []).join(', ') || 'unknown'}. Fix it in Assessment Builder.</p>
-            : <p className="mt-1">Need {gap.missing ?? '?'} more approved <strong>{typeLabel(gap.type) !== '—' ? typeLabel(gap.type) : (gap.type || 'any type')}</strong> question(s) for <strong>{gap.topic || 'a topic'}</strong>{gap.difficulty && gap.difficulty !== 'any' ? ` · ${diffLabel(gap.difficulty)}` : ''}. Approve or generate more, then assemble again.</p>}
-        </div>
-      )}
 
       {loading ? <DetailSkeleton /> : !assessments.length ? (
         <Panel><EmptyState icon={Boxes} title="No graded assessments" description="Create a Session Quiz, Course Exam or Diploma Final Exam and save its blueprint in Assessment Builder first." /></Panel>
       ) : (
-        <div className="grid gap-6 xl:grid-cols-[360px_1fr]">
-          <Panel>
-            <SectionHeader title="Assembly inputs" subtitle="The same assessment and inputs always return the same forms." />
-            <div className="space-y-4 p-5 sm:p-6">
-              <label className="text-xs font-bold text-slate-700">Assessment
-                <select value={selectedId} onChange={(event) => setSelectedId(event.target.value)} className={inputClass}>
+        <div className="space-y-6">
+          {/* 1. Assessment Overview — compact, full-width bar. Sized to its
+              own content, never a tall sidebar card. */}
+          <Panel className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+              <label className="text-xs font-bold text-slate-700">
+                <span className="mr-2">Assessment</span>
+                <select value={selectedId} onChange={(event) => setSelectedId(event.target.value)} className="w-64 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-mint-400 max-w-full">
                   {assessments.map((assessment) => (
                     <option key={assessment.id} value={assessment.id}>{assessment.title} · {ASSESSMENT_TYPE_LABELS[assessment.type] || assessment.type}</option>
                   ))}
@@ -352,34 +393,29 @@ export default function FormAssembly({ onNavigate, pageParams }) {
               </label>
 
               {selected && (
-                <div className="rounded-xl bg-slate-50 p-3 text-[11px] text-slate-600">
-                  <p><strong>Type:</strong> {ASSESSMENT_TYPE_LABELS[selected.type] || selected.type}</p>
-                  <p><strong>Requested forms:</strong> {selected.form_count} · <strong>ready:</strong> {deliverableForms}</p>
-                  <p><strong>Randomize items:</strong> {selected.randomize_item_order ? 'yes' : 'no'} · <strong>options:</strong> {selected.randomize_option_order ? 'yes' : 'no'}</p>
-                  {blueprint?.total_marks ? <p><strong>Blueprint marks:</strong> {blueprint.total_marks}</p> : <p className="text-amber-700">No saved blueprint — set one in Assessment Builder.</p>}
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-slate-600">
+                  <span><span className="font-bold text-ink-950">Type</span> {ASSESSMENT_TYPE_LABELS[selected.type] || selected.type}</span>
+                  <span><span className="font-bold text-ink-950">Requested forms</span> {selected.form_count} <span className="text-slate-400">(ready {deliverableForms})</span></span>
+                  <span><span className="font-bold text-ink-950">Blueprint marks</span> {blueprint?.total_marks ?? '—'}</span>
                 </div>
               )}
 
-              <label className="text-xs font-bold text-slate-700">Forms<input type="number" min="1" max="10" value={options.form_count} onChange={set('form_count')} className={inputClass} /></label>
-              <label className="text-xs font-bold text-slate-700">Local delivery scope<input value={options.audience_key} onChange={set('audience_key')} className={inputClass} /></label>
-              <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs font-semibold text-slate-700">
-                <label className="flex gap-2"><input type="checkbox" checked={options.randomize_item_order} onChange={set('randomize_item_order')} />Randomize item order</label>
-                <label className="flex gap-2"><input type="checkbox" checked={options.randomize_option_order} onChange={set('randomize_option_order')} />Randomize option order</label>
+              <div className="ml-auto flex items-center gap-3">
+                <ReadinessBadge state={readinessState} />
+                {onNavigate && (
+                  <button type="button" onClick={() => onNavigate('assessment-builder', { assessmentId: selectedId })} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-slate-300"><RefreshCw size={13} /> Open in Assessment Builder</button>
+                )}
               </div>
-
-              {canAssemble
-                ? <button onClick={assemble} disabled={busy || !selectedId} className="flex w-full items-center justify-center gap-2 rounded-xl bg-ink-900 px-4 py-3 text-xs font-bold text-white disabled:opacity-50"><Play size={15} />{busy ? 'Assembling…' : 'Assemble forms'}</button>
-                : <p className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-700">Only an Academic Administrator can assemble forms.</p>}
-
-              {onNavigate && (
-                <button type="button" onClick={() => onNavigate('assessment-builder', { assessmentId: selectedId })} className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-[11px] font-bold text-slate-600 hover:border-slate-300"><RefreshCw size={13} /> Open in Assessment Builder</button>
-              )}
             </div>
           </Panel>
 
-          <div className="space-y-6">
+          {/* 2nd row: Blueprint Coverage (left) / Assembly Controls (right).
+              items-start so neither card stretches to match the other's
+              height — each sizes to its own content. */}
+          <div className="grid items-start gap-6 lg:grid-cols-2">
+            {/* 2. Blueprint Coverage */}
             <Panel>
-              <SectionHeader title="Approved pool coverage" subtitle="Checked for this assessment's saved blueprint only." />
+              <SectionHeader title="Blueprint coverage" subtitle="Checked for this assessment's saved blueprint only." />
               <div className="space-y-3 p-5 sm:p-6">
                 {!blueprint ? (
                   <EmptyState icon={Database} title="No saved blueprint" description="Save a complete blueprint for this assessment in Assessment Builder to check approved pool coverage." />
@@ -389,84 +425,133 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                   <>
                     <div className="flex flex-wrap items-center gap-2 text-[11px]">
                       <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">Requested: {coverage.totalRequested}</span>
+                      <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">Approved coverage: {coverage.totalCovered}</span>
                       <span className={`rounded-lg border px-2 py-1 font-bold ${coverage.covered ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
                         {coverage.covered ? 'Approved pool covers every blueprint requirement' : `${coverage.gapCount} coverage gap${coverage.gapCount === 1 ? '' : 's'}`}
                       </span>
                     </div>
 
-                    {coverage.topicDifficultyGaps.length > 0 && (
-                      <div className="overflow-x-auto">
-                        <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Shortage by topic &amp; difficulty</p>
-                        <table className="w-full min-w-[420px] text-left text-[11px]">
-                          <thead className="text-slate-400"><tr><th className="pb-1 pr-3">Topic</th><th className="pb-1 pr-3">Difficulty</th><th className="pb-1 pr-3 text-right">Requested</th><th className="pb-1 pr-3 text-right">Approved</th><th className="pb-1 text-right">Missing</th></tr></thead>
-                          <tbody>{coverage.topicDifficultyGaps.map((r) => (
-                            <tr key={`${r.topicId}-${r.difficulty}`} className="border-t border-slate-100">
-                              <td className="py-1 pr-3 font-semibold text-ink-950">{r.topicName}</td>
-                              <td className="py-1 pr-3 text-slate-600">{diffLabel(r.difficulty)}</td>
-                              <td className="py-1 pr-3 text-right text-slate-600">{r.requested}</td>
-                              <td className="py-1 pr-3 text-right text-slate-600">{r.available}</td>
-                              <td className="py-1 text-right font-bold text-rose-600">{r.missing}</td>
-                            </tr>
-                          ))}</tbody>
-                        </table>
-                      </div>
+                    {/* Section C: the single, authoritative gap table — shared
+                        with a failed Assemble Forms attempt via
+                        assemblyFailure below (never a second, independently
+                        computed display again). */}
+                    {gapRows.length > 0 && (
+                      <>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Coverage gaps</p>
+                        <GapTable rows={gapRows} />
+                        {assemblyFailure?.kind === 'pool_gap' && (
+                          <p className="rounded-lg bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">Your last Assemble Forms attempt failed because of the gap{gapRows.length === 1 ? '' : 's'} above.</p>
+                        )}
+                        {/* Section D helper actions — plain navigation only.
+                            QuestionBank/QuestionReview filter/prefill wiring
+                            is out of scope for this phase; see final report. */}
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {onNavigate && (
+                            <button type="button" onClick={() => onNavigate('question-bank')} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-slate-300"><BookOpen size={13} /> Open Question Bank</button>
+                          )}
+                          {onNavigate && canReachReview && (
+                            <button type="button" onClick={() => onNavigate('question-review')} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-slate-300"><ClipboardList size={13} /> Open Question Review</button>
+                          )}
+                        </div>
+                      </>
                     )}
 
-                    {coverage.typeGaps.length > 0 && (
-                      <div className="overflow-x-auto">
-                        <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Shortage by question type</p>
-                        <table className="w-full min-w-[360px] text-left text-[11px]">
-                          <thead className="text-slate-400"><tr><th className="pb-1 pr-3">Question type</th><th className="pb-1 pr-3 text-right">Requested</th><th className="pb-1 pr-3 text-right">Approved</th><th className="pb-1 text-right">Missing</th></tr></thead>
-                          <tbody>{coverage.typeGaps.map((r) => (
-                            <tr key={r.questionType} className="border-t border-slate-100">
-                              <td className="py-1 pr-3 font-semibold text-ink-950">{typeLabel(r.questionType)}</td>
-                              <td className="py-1 pr-3 text-right text-slate-600">{r.requested}</td>
-                              <td className="py-1 pr-3 text-right text-slate-600">{r.available}</td>
-                              <td className="py-1 text-right font-bold text-rose-600">{r.missing}</td>
-                            </tr>
-                          ))}</tbody>
-                        </table>
+                    {assemblyFailure?.kind === 'combinatorial_exhaustion' && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                        <div className="flex items-center gap-1.5 font-bold"><TriangleAlert size={13} /> Assembly could not find a valid combination</div>
+                        <p className="mt-1">The approved pool has enough questions in total, but the last attempt couldn't find a combination matching this blueprint's exact total marks and quotas. Review question mark values or the blueprint's distribution, then assemble again.</p>
                       </div>
                     )}
 
                     <p className="text-[10px] leading-4 text-slate-400">
-                      Coverage checks approved questions per topic/difficulty and per question type — the assembler's own preflight. Final assembly also needs a question combination matching the exact total marks and slot/quota interaction; the assembler is authoritative.
+                      Coverage checks approved questions per topic/difficulty and per question type independently — the assembler's own preflight. Final assembly also needs a question combination matching the exact total marks and slot/quota interaction; the assembler is authoritative.
                     </p>
                   </>
                 )}
               </div>
             </Panel>
 
-            {checks && (
-              <Panel className="p-5">
-                <p className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400">Integrity checks</p>
-                <div className="flex flex-wrap gap-2">
-                  {Object.entries(checks).map(([name, passed]) => (
-                    <Pill key={name} tone={passed ? 'mint' : 'rose'}>{name.replaceAll('_', ' ')}: {passed ? 'passed' : 'failed'}</Pill>
-                  ))}
-                </div>
-                <p className="mt-2 text-[10px] text-slate-400">approved_only guarantees no draft / in-review / rejected question is on any assembled form.</p>
-              </Panel>
-            )}
-
-            {forms.length > 1 && (
-              <Panel className="p-5">
-                <p className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400">Form comparison</p>
-                <ComparisonTable forms={forms} />
-              </Panel>
-            )}
-
+            {/* 3. Assembly Controls */}
             <Panel>
-              <SectionHeader title="Generated forms" subtitle="Expand a form to preview the exact frozen questions, options and answer keys a student will receive." />
+              <SectionHeader title="Assembly controls" subtitle="Options used the next time this assessment is assembled." />
+              <div className="space-y-4 p-5 sm:p-6">
+                {/* Layout-polish decision: "Local delivery scope" (audience_key)
+                    is intentionally not exposed here — see the state comment
+                    above `options`. Forms stays a compact, content-sized
+                    field rather than stretching across the row. */}
+                <label className="block text-xs font-bold text-slate-700">Forms<input type="number" min="1" max="10" value={options.form_count} onChange={set('form_count')} className="mt-1.5 w-24 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-mint-400" /></label>
+                <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs font-semibold text-slate-700">
+                  <label className="flex gap-2"><input type="checkbox" checked={options.randomize_item_order} onChange={set('randomize_item_order')} />Randomize item order</label>
+                  <label className="flex gap-2"><input type="checkbox" checked={options.randomize_option_order} onChange={set('randomize_option_order')} />Randomize option order</label>
+                </div>
+
+                {canAssemble ? (
+                  <>
+                    <button
+                      onClick={assemble}
+                      disabled={busy || !selectedId || !readinessState.ready}
+                      title={!readinessState.ready ? readinessState.label : undefined}
+                      // Section E: branded disabled state (muted burgundy),
+                      // never a generic gray — same pattern as the Submit
+                      // Exam / Start exam buttons elsewhere in the app.
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border-2 px-4 py-3 text-xs font-bold shadow-sm transition disabled:cursor-not-allowed disabled:shadow-none enabled:border-transparent enabled:bg-ink-900 enabled:text-white enabled:hover:bg-ink-800 disabled:border-rose-600 disabled:bg-rose-100 disabled:text-rose-700"
+                    >
+                      <Play size={15} />{busy ? 'Assembling…' : 'Assemble forms'}
+                    </button>
+                    {!readinessState.ready && <p className="text-[11px] font-semibold text-slate-500">{readinessState.label} — resolve it in Blueprint Coverage above, then assemble.</p>}
+                  </>
+                ) : (
+                  <p className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-700">Only an Academic Administrator can assemble forms.</p>
+                )}
+
+                {assemblyFailure?.kind === 'incomplete_blueprint' && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                    <div className="flex items-center gap-1.5 font-bold"><TriangleAlert size={13} /> Blueprint incomplete</div>
+                    <p className="mt-1">{(assemblyFailure.requirements || []).join(', ') || 'unknown requirement'}. Fix it in Assessment Builder.</p>
+                  </div>
+                )}
+                {assemblyFailure?.kind === 'forms_in_use' && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                    <div className="flex items-center gap-1.5 font-bold"><TriangleAlert size={13} /> Forms are locked</div>
+                    <p className="mt-1">{assemblyFailure.message}</p>
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </div>
+
+          {/* 3rd row, full-width: Generated Forms */}
+          <Panel>
+            <SectionHeader title="Generated forms" subtitle="Expand a form to preview the exact frozen questions, options and answer keys a student will receive." />
+            <div className="space-y-4 p-5 sm:p-6">
+              {checks && (
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">Integrity checks</p>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(checks).map(([name, passed]) => (
+                      <Pill key={name} tone={passed ? 'mint' : 'rose'}>{name.replaceAll('_', ' ')}: {passed ? 'passed' : 'failed'}</Pill>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-[10px] text-slate-400">approved_only guarantees no draft / in-review / rejected question is on any assembled form.</p>
+                </div>
+              )}
+
+              {forms.length > 1 && (
+                <div>
+                  <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">Form comparison</p>
+                  <ComparisonTable forms={forms} />
+                </div>
+              )}
+
               {!forms.length
                 ? <EmptyState icon={Boxes} title="No forms assembled yet" description="Run assembly once the approved pool can satisfy the blueprint." />
-                : <div className="space-y-3 p-5 sm:p-6">
+                : <div className="space-y-3">
                     {forms.map((form) => (
                       <FormCard key={form.id} form={form} expanded={expanded.has(form.id)} onToggle={() => toggleForm(form.id)} />
                     ))}
                   </div>}
-            </Panel>
-          </div>
+            </div>
+          </Panel>
         </div>
       )}
     </div>
