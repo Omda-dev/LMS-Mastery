@@ -18,10 +18,11 @@ export default function LearningProfile({ onNavigate }) {
   const availableQuestionIds = new Set(practiceRemote.items.map((item) => String(item.id)))
   const answeredIds = Object.keys(saved.practice.answers).filter((id) => availableQuestionIds.has(String(id)))
   const revealedIds = Object.keys(saved.practice.revealed).filter((id) => saved.practice.revealed[id] && availableQuestionIds.has(String(id)))
-  const correct = revealedIds.filter((id) => {
-    const question = practiceRemote.items.find((item) => String(item.id) === String(id))
-    return question && saved.practice.answers[id] === question.answer
-  }).length
+  // Integration-audit Step 5: the practice list response never carries the
+  // correct answer any more (PracticeQuestionController::index()) — read the
+  // already-revealed correct index PracticePlayer.jsx persisted via the
+  // server-backed reveal() call instead of re-deriving it from the list.
+  const correct = revealedIds.filter((id) => saved.practice.answers[id] === saved.practice.correctAnswers[id]).length
   const practicePercent = practiceRemote.items.length ? Math.round((answeredIds.length / practiceRemote.items.length) * 100) : 0
   const totalActivities = planItems.length + practiceRemote.items.length
   const overallPercent = totalActivities ? Math.round(((completedPlan + answeredIds.length) / totalActivities) * 100) : 0

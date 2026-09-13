@@ -49,8 +49,21 @@ export const decideQuestionReview = async (questionId, decision, reason = '') =>
   return asRecord(`/api/questions/${questionId}/review`, { method: 'POST', body })
 }
 
-export const listReviewQuestions = async (status = 'in_review') => {
-  return collectionFrom(await apiRequest(`/api/question-reviews${queryString({ status })}`))
+// Integration-audit Step 9: server-side pagination, same `page`/`per_page`
+// convention listQuestions() (Question Bank) already uses.
+export const listReviewQuestions = async (status = 'in_review', { page = 1, perPage = 20 } = {}) => {
+  return collectionFrom(await apiRequest(`/api/question-reviews${queryString({ status, page, per_page: perPage })}`))
+}
+
+// Integration-audit Step 8: one shared decision + reason for the whole
+// selected batch — mirrors decideQuestionReview()'s single-item contract.
+// Returns { succeeded: [ids], skipped: [{id, reason, status?}], counts }.
+export const bulkDecideQuestionReview = async (questionIds, decision, reason = '') => {
+  const action = String(decision || '').toLowerCase() === 'reject' ? 'reject' : 'approve'
+  return unwrapData(await apiRequest('/api/question-reviews/bulk-decide', {
+    method: 'POST',
+    body: { question_ids: questionIds, decision: action, reason },
+  }))
 }
 
 export const reopenQuestion = async (questionId) =>
@@ -105,6 +118,20 @@ export const generateAssessmentQuestions = async (assessmentId, { signal } = {})
 
   return normalizeGenerationResult(payload)
 }
+
+// Integration-audit Step 6: proxies the AI Question Bank's own deterministic
+// mark-allocation algorithm (POST /api/questions/allocate-marks -> AI's
+// POST /api/question-bank/allocate-marks). Laravel/frontend never
+// reimplement the algorithm — this is advisory only: it suggests a
+// per-difficulty mark breakdown for NEW question authoring, distinct from
+// DeterministicAssemblyService, which independently selects existing
+// approved questions (by their own already-set marks) to hit a form's exact
+// total. Calling this never writes to the blueprint or any question.
+export const allocateMarks = async (totalMarks, difficultyCounts) =>
+  unwrapData(await apiRequest('/api/questions/allocate-marks', {
+    method: 'POST',
+    body: { total_marks: totalMarks, difficulty_counts: difficultyCounts },
+  }))
 
 export const getBlueprint = async (assessmentId) =>
   unwrapData(await apiRequest(`/api/assessments/${assessmentId}/blueprint`))

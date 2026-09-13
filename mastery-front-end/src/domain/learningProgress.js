@@ -2,7 +2,7 @@ const STORAGE_PREFIX = 'mastery.learning.progress'
 
 const storageKey = (userKey) => `${STORAGE_PREFIX}.${String(userKey || 'student').toLowerCase()}`
 
-const emptyProgress = () => ({ plan: {}, practice: { answers: {}, revealed: {}, current: 0, startedAt: null } })
+const emptyProgress = () => ({ plan: {}, practice: { answers: {}, revealed: {}, correctAnswers: {}, current: 0, startedAt: null } })
 
 export function readLearningProgress(userKey) {
   try {
@@ -12,6 +12,10 @@ export function readLearningProgress(userKey) {
       practice: {
         answers: parsed?.practice?.answers && typeof parsed.practice.answers === 'object' ? parsed.practice.answers : {},
         revealed: parsed?.practice?.revealed && typeof parsed.practice.revealed === 'object' ? parsed.practice.revealed : {},
+        // Integration-audit Step 5: the correct index for a revealed question,
+        // fetched from the server (PracticeQuestionController::reveal()) —
+        // never derived from a client-side literal any more.
+        correctAnswers: parsed?.practice?.correctAnswers && typeof parsed.practice.correctAnswers === 'object' ? parsed.practice.correctAnswers : {},
         current: Number.isInteger(parsed?.practice?.current) ? parsed.practice.current : 0,
         startedAt: typeof parsed?.practice?.startedAt === 'string' ? parsed.practice.startedAt : null,
       },
@@ -40,6 +44,7 @@ export function savePracticeProgress(userKey, practice) {
   progress.practice = {
     answers: practice.answers || {},
     revealed: practice.revealed || {},
+    correctAnswers: practice.correctAnswers || {},
     current: Number.isInteger(practice.current) ? practice.current : 0,
     startedAt: typeof practice.startedAt === 'string' ? practice.startedAt : null,
   }

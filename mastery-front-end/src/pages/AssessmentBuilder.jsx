@@ -1,7 +1,7 @@
 import { BookOpen, Boxes, Calendar, CircleAlert, ClipboardCheck, Database, Edit3, Info, Plus, Save, Send, Sparkles, Trash2, Users } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  createManagedAssessment, getBankReadiness, getBlueprint, listManagedAssessments, listTopics, listAcademicModules,
+  allocateMarks, createManagedAssessment, getBankReadiness, getBlueprint, listManagedAssessments, listTopics, listAcademicModules,
   publishManagedAssessment, saveBlueprint, updateManagedAssessment, submitAssessmentForReview, decideAssessmentReview,
 } from '../api/assessmentCore'
 import { releaseAssessmentResults } from '../api/instructor'
@@ -32,11 +32,12 @@ const QUESTION_LABELS = {
 // UUIDs from the academic-structure tree.
 const sessionKey = (session) => String(session?.session_id ?? session?.id ?? '')
 
-// Canonical types the assessment AI generation path can actually produce today
-// (QuestionBankGenerationRequestBuilder maps these to mcq / true_false / essay;
-// every other type either hard-fails validation or imports as the wrong type).
-// The blueprint still supports all 7 canonical types for MANUAL approved-bank use.
-const AI_SUPPORTED_TYPES = new Set(['single_choice', 'true_false', 'open_response'])
+// Integration-audit Step 4: QuestionBankGenerationRequestBuilder now forwards
+// every canonical QuestionType to the AI service unchanged (its own
+// question_type_counts contract accepts all 7 — see AI/QB
+// tests/test_canonical_types_contract.py), so a blueprint's type_counts no
+// longer needs filtering before AI generation is offered.
+const AI_SUPPORTED_TYPES = new Set(['single_choice', 'multiple_response', 'true_false', 'short_answer', 'numeric', 'open_response', 'code'])
 const DIFFICULTY_LABELS = { easy: 'Easy', medium: 'Normal', hard: 'Hard' }
 
 // Stable serialization of a blueprint's assembly-relevant shape, so "does the
@@ -471,6 +472,13 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   // reserved for network/500/unexpected-failure banners.
   const [blueprintErrors, setBlueprintErrors] = useState({})
 
+  // Integration-audit Step 6: an advisory, explicit-action suggestion of
+  // per-difficulty marks for NEW question authoring — never written back
+  // into the blueprint or any question automatically.
+  const [markSuggestion, setMarkSuggestion] = useState(null)
+  const [allocatingMarks, setAllocatingMarks] = useState(false)
+  const [allocateMarksError, setAllocateMarksError] = useState('')
+
   const readinessInFlight = useRef(false)
   const lastReadinessAt = useRef(0)
 
@@ -650,6 +658,29 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
 
   const rowItems = blueprint.rows.reduce((sum, row) => sum + Number(row.easy_count) + Number(row.medium_count) + Number(row.hard_count), 0)
   const typeItems = blueprint.type_counts.reduce((sum, row) => sum + Number(row.item_count), 0)
+  // Integration-audit Step 6: the aggregate difficulty counts the allocate-marks
+  // suggestion is computed from — summed across every topic row, same source
+  // of truth as `rowItems` above.
+  const aggregateDifficultyCounts = useMemo(() => blueprint.rows.reduce((acc, row) => ({
+    easy: acc.easy + (Number(row.easy_count) || 0),
+    medium: acc.medium + (Number(row.medium_count) || 0),
+    hard: acc.hard + (Number(row.hard_count) || 0),
+  }), { easy: 0, medium: 0, hard: 0 }), [blueprint.rows])
+  // A stale suggestion (computed for a difficulty distribution/total that has
+  // since changed) is actively misleading — clear it rather than let it drift.
+  useEffect(() => { setMarkSuggestion(null); setAllocateMarksError('') }, [blueprintFingerprint(blueprint)])
+  const suggestMarks = async () => {
+    setAllocatingMarks(true)
+    setAllocateMarksError('')
+    try {
+      setMarkSuggestion(await allocateMarks(Number(blueprint.total_marks), aggregateDifficultyCounts))
+    } catch (failure) {
+      setMarkSuggestion(null)
+      setAllocateMarksError(failure.message || 'Unable to suggest marks for this distribution.')
+    } finally {
+      setAllocatingMarks(false)
+    }
+  }
   const changeRow = (index, key, value) => setBlueprint((current) => ({ ...current, rows: current.rows.map((row, rowIndex) => rowIndex === index ? { ...row, [key]: value } : row) }))
   const changeType = (index, value) => setBlueprint((current) => ({ ...current, type_counts: current.type_counts.map((row, rowIndex) => rowIndex === index ? { ...row, item_count: value } : row) }))
   const blueprintValid = Boolean(selected) && blueprint.rows.length > 0 && rowItems > 0 && rowItems === typeItems && Number(blueprint.total_marks) > 0
@@ -1009,6 +1040,51 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
             </div>
           )}
         </div>
+
+        {/* Integration-audit Step 6: advisory-only marks-by-difficulty suggestion.
+            Explicit action, never auto-run; never writes to the blueprint or any
+            question. Distinct from DeterministicAssemblyService, which separately
+            selects existing approved questions (by their own already-set marks)
+            to hit a form's exact total — this only helps decide what a NEW
+            question's mark should be while authoring. */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-slate-700">Suggest marks by difficulty</p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Uses the AI Question Bank&apos;s allocator to suggest a per-question mark for new questions you author — it never changes this blueprint or any existing question.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={allocatingMarks || rowItems === 0 || !(Number(blueprint.total_marks) > 0)}
+              onClick={suggestMarks}
+              title={rowItems === 0 ? 'Add a topic/difficulty distribution first' : !(Number(blueprint.total_marks) > 0) ? 'Enter Total marks first' : undefined}
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-700 transition hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {allocatingMarks ? 'Suggesting…' : 'Suggest marks'}
+            </button>
+          </div>
+          {allocateMarksError && <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">{allocateMarksError}</p>}
+          {markSuggestion && (
+            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+              {Object.entries(DIFFICULTY_LABELS).map(([key, label]) => {
+                const perQuestion = markSuggestion.summary?.[key]?.marks_per_question || []
+                return (
+                  <div key={key} className="rounded-lg border border-slate-200 bg-white p-3">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
+                    <p className="mt-1 text-xs font-bold text-ink-950">{markSuggestion.difficulty_counts?.[key] ?? 0} question(s)</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">{perQuestion.length ? `${perQuestion.join(', ')} mark(s) each` : '—'}</p>
+                  </div>
+                )
+              })}
+              <p className="text-[11px] font-semibold text-slate-500 sm:col-span-3">
+                Sum: {markSuggestion.allocations?.reduce((sum, item) => sum + (Number(item.mark) || 0), 0) ?? 0} / {markSuggestion.total_marks} total marks
+              </p>
+            </div>
+          )}
+        </div>
+
         <div id="field-type_counts" tabIndex={-1}><p className="mb-2 text-xs font-bold text-slate-700">Item counts per question type</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{blueprint.type_counts.map((row, index) => {
           const itemCountError = typeCountFieldError(blueprintErrors, index, 'item_count')
           return (
@@ -1052,7 +1128,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
                     title={
                       blueprintDirty ? 'Save the blueprint before generating with AI'
                         : !blueprintValid ? 'Complete the blueprint first'
-                          : aiUnsupportedTypeLabels.length ? `Add ${aiUnsupportedTypeLabels.join(', ')} manually — AI covers Single Choice, True / False and Open Response`
+                          : aiUnsupportedTypeLabels.length ? `Add ${aiUnsupportedTypeLabels.join(', ')} manually — AI cannot generate this type yet`
                             : 'Generate questions from the saved blueprint with AI'
                     }
                     className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1123,7 +1199,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
 
             {aiUnsupportedTypeLabels.length > 0 && (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-4 text-slate-600">
-                AI generation covers Single Choice, True / False and Open Response. {aiUnsupportedTypeLabels.map((label) => `${label} questions currently need to be added manually.`).join(' ')}
+                {aiUnsupportedTypeLabels.map((label) => `${label} questions currently need to be added manually.`).join(' ')}
               </div>
             )}
           </div>
