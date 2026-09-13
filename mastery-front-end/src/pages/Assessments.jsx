@@ -8,6 +8,7 @@ import {
   startAttempt,
 } from '../api/assessmentCore'
 import { EmptyState, ListSkeleton, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
+import { attemptsExhaustedHelperText, resolveAssessmentRowState } from '../domain/assessment'
 
 // Phase O-1: formats a backend ISO datetime for display only. The backend
 // (`availability_status` / `can_start_new_attempt`) — not this — is what
@@ -81,18 +82,19 @@ export default function Assessments({ onNavigate, pageParams }) {
         <SectionHeader title="Your assessments" subtitle="Opening the same active attempt resumes it without resetting time." />
         {loadingAssessments ? <ListSkeleton rows={4} /> : !items.length ? <EmptyState icon={FileQuestion} title="No published assessments" description="Published session quizzes and exams will appear here when they become available to your account." /> : <div className="divide-y divide-slate-100 px-5 pb-3 pt-4 sm:px-6">
           {items.map((item) => {
-            // Phase O-1: availability_status/can_start_new_attempt come from
-            // the backend (Assessment::availabilityStatus()) — the frontend
-            // only labels the UI with them, it never recomputes the window
-            // itself from `new Date()`. An active_attempt_id always keeps
-            // Resume available regardless of the window, matching the backend
-            // (AttemptLifecycleService::startOrResume() never blocks resuming
-            // an attempt the student already legitimately started).
-            const hasActiveAttempt = Boolean(item.active_attempt_id)
-            const isUpcoming = item.availability_status === 'upcoming'
-            const isClosed = item.availability_status === 'closed'
-            const canAct = hasActiveAttempt || item.availability_status == null || item.availability_status === 'available'
-            const disabled = busy === item.id || !canAct
+            // Phase O-1 / student-assessment UX fix: availability_status,
+            // attempt_limit_reached, has_released_result etc. all come from
+            // the backend (Assessment::availabilityStatus(),
+            // Student\AssessmentController) — the frontend only labels the
+            // UI with them, it never recomputes eligibility itself.
+            // resolveAssessmentRowState() is the single place that turns
+            // those fields into one row decision (see domain/assessment.js).
+            const rowState = resolveAssessmentRowState(item)
+            const isUpcoming = rowState.status === 'upcoming'
+            const isClosed = rowState.status === 'closed'
+            const isLimitReached = rowState.status === 'limit_reached'
+            const disabled = busy === item.id || !rowState.ctaActionable
+            const helperText = isLimitReached ? attemptsExhaustedHelperText(item) : null
 
             return (
               <div key={item.id} className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center">
@@ -102,16 +104,43 @@ export default function Assessments({ onNavigate, pageParams }) {
                     <h3 className="text-sm font-bold text-ink-950">{item.title}</h3>
                     <Pill tone="mint">{item.status || 'Available'}</Pill>
                     {isUpcoming && <Pill tone="amber">Upcoming</Pill>}
-                    {isClosed && <Pill tone="slate">Closed for new attempts</Pill>}
+                    {isLimitReached && <Pill tone="rose">Attempt limit reached</Pill>}
+                    {!isLimitReached && isClosed && <Pill tone="slate">Closed for new attempts</Pill>}
                   </div>
                   <p className="mt-1 text-xs text-slate-500">{String(item.type || 'assessment').replaceAll('_', ' ')} · {item.duration_minutes || 'Untimed'} min · limit {item.attempt_limit ?? '—'}</p>
                   {isUpcoming && item.available_from && <p className="mt-1 text-xs font-semibold text-amber-700">Available from {formatWhen(item.available_from)}</p>}
-                  {!isUpcoming && !isClosed && item.last_allowed_start && <p className="mt-1 text-xs text-slate-400">Start by {formatWhen(item.last_allowed_start)}</p>}
-                  {isClosed && !hasActiveAttempt && <p className="mt-1 text-xs text-slate-400">New attempts closed {item.last_allowed_start ? `as of ${formatWhen(item.last_allowed_start)}` : ''}</p>}
+                  {!isUpcoming && !isClosed && !isLimitReached && item.last_allowed_start && <p className="mt-1 text-xs text-slate-400">Start by {formatWhen(item.last_allowed_start)}</p>}
+                  {!isLimitReached && isClosed && rowState.status !== 'active' && <p className="mt-1 text-xs text-slate-400">New attempts closed {item.last_allowed_start ? `as of ${formatWhen(item.last_allowed_start)}` : ''}</p>}
+                  {isLimitReached && (
+                    <p className="mt-1 text-xs font-semibold text-rose-700">
+                      {helperText || 'All attempts for this assessment have been used.'}
+                      {!rowState.showViewResult && ' Your result will appear here once it is released.'}
+                    </p>
+                  )}
                 </div>
-                <button disabled={disabled} title={!canAct ? (isUpcoming ? 'Not open yet' : 'Closed for new attempts') : undefined} onClick={() => start(item)} className="flex items-center justify-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">
-                  {busy === item.id ? 'Opening…' : hasActiveAttempt ? 'Resume' : item.attempts_count ? 'Resume / Start next' : 'Start exam'}<ArrowRight size={13} />
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {isLimitReached && rowState.showViewResult && (
+                    <button
+                      onClick={() => onNavigate('results', { assessmentId: item.id })}
+                      className="rounded-xl border-2 border-rose-600 px-4 py-2.5 text-xs font-bold text-rose-700 transition hover:bg-rose-50"
+                    >
+                      View result
+                    </button>
+                  )}
+                  <button
+                    disabled={disabled}
+                    title={!rowState.ctaActionable ? (isUpcoming ? 'Not open yet' : isLimitReached ? (helperText || 'All attempts for this assessment have been used.') : 'Closed for new attempts') : undefined}
+                    onClick={() => start(item)}
+                    // Disabled state stays on-brand (the same custom
+                    // rose-*/ink-900 burgundy palette the enabled button
+                    // uses — see index.css's @theme) instead of a generic
+                    // gray, while remaining clearly distinct from the
+                    // enabled state at a glance.
+                    className="flex items-center justify-center gap-2 rounded-xl border-2 px-4 py-2.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:shadow-none enabled:border-transparent enabled:bg-ink-900 enabled:text-white enabled:hover:bg-ink-800 disabled:border-rose-600 disabled:bg-rose-100 disabled:text-rose-700"
+                  >
+                    {busy === item.id ? 'Opening…' : rowState.ctaLabel}<ArrowRight size={13} />
+                  </button>
+                </div>
               </div>
             )
           })}

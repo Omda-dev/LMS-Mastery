@@ -122,6 +122,10 @@ Route::middleware([
     Route::post('/revision-plan/items', [RevisionPlanController::class, 'storeItem'])->name('revision-plan.items.store');
     Route::get('/revision-plan/{plan}', [RevisionPlanController::class, 'show'])->name('revision-plan.show');
     Route::get('/practice/questions', [PracticeQuestionController::class, 'index'])->name('practice.questions');
+    // Integration-audit Step 5: the correct answer is only ever returned from
+    // this per-question reveal route (called after the student has already
+    // answered), never from the list above.
+    Route::get('/practice/questions/{question}/reveal', [PracticeQuestionController::class, 'reveal'])->name('practice.questions.reveal');
 
     Route::get('/assignments', [AssignmentController::class, 'index'])->name('assignments.index');
     Route::get('/assignments/{assignment}', [AssignmentController::class, 'show'])->name('assignments.show');

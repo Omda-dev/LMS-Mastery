@@ -31,8 +31,37 @@ class AssessmentResource extends JsonResource
             // availability_status is 'closed' or 'upcoming'.
             'active_attempt_id' => $this->active_attempt_id ?? null,
             'max_attempts' => $this->max_attempts ?? $this->attempt_limit,
+            'attempt_limit' => $this->attempt_limit ?? $this->max_attempts,
+
+            // Student-assessment UX fix: derived server-side, from the exact
+            // same unfiltered per-student attempt count
+            // AttemptLifecycleService::startOrResume() enforces against —
+            // never a client-side guess. `attempts_used`/`attempts_remaining`
+            // are null (not 0) when the caller never attached the
+            // `attempts_used` attribute at all, so the frontend can tell
+            // "genuinely zero attempts" apart from "this endpoint didn't
+            // compute it" instead of assuming an assessment is untouched.
+            'attempts_used' => $this->attempts_used ?? null,
+            'attempts_remaining' => $this->attempts_used !== null
+                ? max(0, $this->resolvedAttemptLimit() - (int) $this->attempts_used)
+                : null,
+            'attempt_limit_reached' => $this->attempts_used !== null
+                && (int) $this->attempts_used >= $this->resolvedAttemptLimit(),
+            'has_released_result' => (bool) ($this->has_released_result ?? false),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];
+    }
+
+    /**
+     * Mirrors AttemptLifecycleService::startOrResume()'s own
+     * `max(1, (int) ($assessment->attempt_limit ?? $assessment->max_attempts ?? 1))`
+     * exactly, so a display value here can never disagree with what actual
+     * enforcement uses. Display-only: this resource never gates a start —
+     * that stays exclusively AttemptLifecycleService's job.
+     */
+    private function resolvedAttemptLimit(): int
+    {
+        return max(1, (int) ($this->attempt_limit ?? $this->max_attempts ?? 1));
     }
 }

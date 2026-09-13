@@ -139,6 +139,14 @@ export const practicePath = (topicId) => (
   topicId ? `${portalPaths.practice}?topic_id=${encodeURIComponent(topicId)}` : portalPaths.practice
 )
 
+// Integration-audit Step 5: the practice-question list never carries the
+// correct answer (see PracticeQuestionController::index()) — this wires
+// PracticePlayer.jsx's existing "Save & check" reveal action to the one
+// route that returns it, only for a question the student has already
+// answered, and only for a question actually eligible for practice.
+export const revealPracticeAnswer = async (questionId) =>
+  unwrapData(await apiRequest(`${portalPaths.practice}/${questionId}/reveal`))
+
 export const addRevisionPlanTopic = (topicId) => apiRequest('/api/student/revision-plan/items', {
   method: 'POST',
   body: { topic_id: topicId },

@@ -75,6 +75,53 @@ export const DIFFICULTY_LABELS = Object.freeze({ easy: 'Easy', medium: 'Normal',
  * (student delivery) and the Form Assembly preview both call it so the preview
  * matches exactly what the student receives.
  */
+/**
+ * Student Assessments page row state. Student-assessment UX fix: the
+ * generic page-level banner ("The configured attempt limit has been
+ * reached.") only ever appeared AFTER a failed start request — this
+ * function lets the page decide the same outcome up front, per row, from
+ * fields AssessmentResource already derives server-side
+ * (`attempt_limit_reached`, `attempts_used`, `has_released_result`, etc. —
+ * see Student\AssessmentController). It never recomputes eligibility
+ * itself, matching the existing `availability_status` convention: read the
+ * backend's own decision, never guess.
+ *
+ * Priority order: an active attempt always wins (resuming is always safe —
+ * AttemptLifecycleService::startOrResume() never blocks it); then an
+ * exhausted attempt limit; then the availability window; otherwise
+ * available with attempts remaining.
+ *
+ * @param {object} item one AssessmentResource item
+ * @returns {{status: string, ctaLabel: string, ctaActionable: boolean, showViewResult: boolean}}
+ */
+export function resolveAssessmentRowState(item = {}) {
+  const hasActiveAttempt = Boolean(item.active_attempt_id)
+  const limitReached = Boolean(item.attempt_limit_reached)
+  const isUpcoming = item.availability_status === 'upcoming'
+  const isClosed = item.availability_status === 'closed'
+  const hasReleasedResult = Boolean(item.has_released_result)
+
+  if (hasActiveAttempt) {
+    return { status: 'active', ctaLabel: 'Resume exam', ctaActionable: true, showViewResult: false }
+  }
+  if (limitReached) {
+    return { status: 'limit_reached', ctaLabel: 'Attempt limit reached', ctaActionable: false, showViewResult: hasReleasedResult }
+  }
+  if (isUpcoming) {
+    return { status: 'upcoming', ctaLabel: 'Not open yet', ctaActionable: false, showViewResult: false }
+  }
+  if (isClosed) {
+    return { status: 'closed', ctaLabel: 'Closed for new attempts', ctaActionable: false, showViewResult: hasReleasedResult }
+  }
+  return { status: 'available', ctaLabel: 'Start exam', ctaActionable: true, showViewResult: false }
+}
+
+/** "You have used all X of X attempts." — only meaningful once the limit is reached. */
+export function attemptsExhaustedHelperText(item = {}) {
+  if (item.attempts_used == null || item.attempt_limit == null) return null
+  return `You have used all ${item.attempts_used} of ${item.attempt_limit} attempts.`
+}
+
 export function applyOptionOrder(options, optionOrder) {
   const list = Array.isArray(options) ? options : []
   if (!Array.isArray(optionOrder) || optionOrder.length === 0) return list
