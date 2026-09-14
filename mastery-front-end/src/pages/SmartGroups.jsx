@@ -58,9 +58,16 @@ const evaluationTone = (status) => {
   return 'slate'
 }
 
+const PAGE_SIZE = 15
+
 export function SmartGroups() {
-  const load = useCallback(() => listSmartGroups(), [])
-  const { items, setItems, loading, error, setError, reload } = useRemoteList('smart-groups', load)
+  // The endpoint paginates. Rather than tracking pages and stitching them
+  // together, "load more" asks for a longer first page: one request, one cache
+  // entry, and no chance of a row going missing or appearing twice when a group
+  // is created or deleted between fetches.
+  const [limit, setLimit] = useState(PAGE_SIZE)
+  const load = useCallback(() => listSmartGroups({ per_page: limit }), [limit])
+  const { items, meta, setItems, loading, error, setError, reload } = useRemoteList(`smart-groups?per_page=${limit}`, load)
   const [students, setStudents] = useState([])
   const [topics, setTopics] = useState([])
   const [form, setForm] = useState({ name: '', topic_id: '', purpose: '' })
@@ -273,16 +280,26 @@ export function SmartGroups() {
   const pendingCount = items.filter((group) => group.status === 'pending_approval').length
   const automaticCount = items.filter((group) => (group.rules || []).length > 0).length
 
+  // meta.total counts every group; the two tallies above can only see the rows
+  // that have been loaded, so while more remain they are described as such
+  // rather than presented as totals they are not.
+  const total = meta?.total ?? items.length
+  const hasMore = items.length < total
+  const loadedHint = hasMore ? `In the ${items.length} loaded` : null
+  // meta describes the page that actually arrived, so while it reports a page
+  // smaller than the one just asked for, the larger fetch is still in flight.
+  const loadingMore = (meta?.per_page ?? limit) < limit
+
   return (
     <div className="animate-in">
       <PageIntro eyebrow="Instructor" title="Smart Group" description="Create a learning-support group by picking students yourself, or by writing a rule that selects them from mastery data. An Academic Administrator approves it before any student sees it — after approval the roster is locked." />
       {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
       {loading ? <StatGridSkeleton count={4} className="mb-6 xl:grid-cols-4" /> : (
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard icon={Layers3} label="Your groups" value={String(items.length)} hint="Manual + automatic" />
-        <StatCard icon={Sparkles} label="Rule based" value={String(automaticCount)} hint="Membership from mastery" tone="violet" />
+        <StatCard icon={Layers3} label="Your groups" value={String(total)} hint="Manual + automatic" />
+        <StatCard icon={Sparkles} label="Rule based" value={String(automaticCount)} hint={loadedHint || 'Membership from mastery'} tone="violet" />
         <StatCard icon={Users} label="Students in scope" value={String(students.length)} hint="Eligible to add" tone="blue" />
-        <StatCard icon={CheckCircle2} label="Awaiting approval" value={String(pendingCount)} hint="Editable until reviewed" tone="violet" />
+        <StatCard icon={CheckCircle2} label="Awaiting approval" value={String(pendingCount)} hint={loadedHint || 'Editable until reviewed'} tone="violet" />
       </div>
       )}
       <div className="grid gap-6 xl:grid-cols-[400px_1fr]">
@@ -353,7 +370,7 @@ export function SmartGroups() {
         </Panel>
         <Panel>
           <SectionHeader title="Your groups" subtitle="Pending groups can be edited or deleted. Once Academic approves, the roster is read-only and a rule-based group can be re-evaluated against current mastery." />
-          {loading && <ListSkeleton rows={4} />}
+          {loading && !items.length && <ListSkeleton rows={4} />}
           {!loading && !items.length && <EmptyState icon={Layers3} title="No groups yet" description="Create one from the form on the left." />}
           {!!items.length && (
             <div className="space-y-4 p-5 sm:p-6">
@@ -454,6 +471,20 @@ export function SmartGroups() {
                   </div>
                 )
               })}
+
+              {hasMore && (
+                <div className="pt-1 text-center">
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => setLimit((current) => current + PAGE_SIZE)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-[11px] font-bold text-slate-700 transition hover:border-mint-400 hover:text-mint-700 disabled:opacity-50"
+                  >
+                    {loadingMore ? 'Loading…' : `Load ${Math.min(PAGE_SIZE, total - items.length)} more`}
+                  </button>
+                  <p className="mt-1.5 text-[10px] text-slate-400">Showing {items.length} of {total}</p>
+                </div>
+              )}
             </div>
           )}
         </Panel>
