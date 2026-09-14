@@ -138,8 +138,15 @@ class DeterministicAssemblyService
                 if ($existing->isNotEmpty()) {
                     AssessmentForm::query()->whereKey($existing->pluck('id'))->delete();
                 }
+                // A question missing any of these cannot fill a slot, and the
+                // assembly below reads all three as enums — so one approved row
+                // with a null type stopped the whole run with "Attempt to read
+                // property value on null" rather than being passed over.
+                // difficulty and topic_id were already excluded here; type was
+                // not.
                 $questions = Question::query()
                     ->where('status', QuestionStatus::APPROVED->value)
+                    ->whereNotNull('type')
                     ->whereNotNull('difficulty')
                     ->whereNotNull('topic_id')
                     ->get();
