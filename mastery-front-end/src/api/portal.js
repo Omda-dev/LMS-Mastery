@@ -97,6 +97,17 @@ export const setMaterialProcessingStatus = (id, status, error = '') => apiReques
 
 export const deleteMaterial = (id) => apiRequest(`${portalPaths.materials}/${id}`, { method: 'DELETE' })
 
+// Material Management multi-select + bulk delete. POST, not DELETE-with-body
+// — matches the project's existing bulk-action convention
+// (questions/bulk-retire, question-reviews/bulk-decide). Same permanent,
+// hard-delete semantics as deleteMaterial() above, just for many ids in one
+// request; all-or-nothing on the backend (BulkDeleteMaterialsRequest/
+// LearningMaterialController::bulkDestroy()).
+export const bulkDeleteMaterials = (materialIds) => apiRequest(`${portalPaths.materials}/bulk-delete`, {
+  method: 'POST',
+  body: { material_ids: materialIds },
+})
+
 export const requestMaterialDeletion = (id) => apiRequest(`${portalPaths.materials}/${id}/deletion-request`, { method: 'POST' })
 
 export const reviewMaterialDeletion = (id, decision) => apiRequest(`${portalPaths.materials}/${id}/deletion-review`, { method: 'POST', body: { decision } })

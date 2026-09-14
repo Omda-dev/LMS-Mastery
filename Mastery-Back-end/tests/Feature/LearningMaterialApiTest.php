@@ -388,6 +388,149 @@ class LearningMaterialApiTest extends TestCase
         $this->assertDatabaseHas('learning_materials', ['id' => $material->id]);
     }
 
+    // ==================== Material Management: multi-select + bulk delete ====================
+
+    public function test_academic_administrator_can_bulk_delete_multiple_materials(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $materialA = $this->materialFor($instructor);
+        $materialB = $this->materialFor($instructor);
+
+        $response = $this->actingAs($administrator, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$materialA->id, $materialB->id]])
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('message', 'Learning materials deleted successfully')
+            ->assertJsonPath('data.count', 2);
+
+        $this->assertEqualsCanonicalizing([$materialA->id, $materialB->id], $response->json('data.deleted_ids'));
+        $this->assertDatabaseMissing('learning_materials', ['id' => $materialA->id]);
+        $this->assertDatabaseMissing('learning_materials', ['id' => $materialB->id]);
+    }
+
+    public function test_content_reviewer_can_bulk_delete_multiple_materials(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $reviewer = $this->userWithRole(RoleEnum::CONTENT_REVIEWER);
+        $materialA = $this->materialFor($instructor);
+        $materialB = $this->materialFor($instructor);
+
+        $this->actingAs($reviewer, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$materialA->id, $materialB->id]])
+            ->assertOk()
+            ->assertJsonPath('data.count', 2);
+
+        $this->assertDatabaseMissing('learning_materials', ['id' => $materialA->id]);
+        $this->assertDatabaseMissing('learning_materials', ['id' => $materialB->id]);
+    }
+
+    public function test_instructor_cannot_bulk_delete_materials(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $material = $this->materialFor($instructor);
+
+        $this->actingAs($instructor, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$material->id]])
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('learning_materials', ['id' => $material->id]);
+    }
+
+    public function test_system_administrator_cannot_bulk_delete_materials(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $administrator = $this->userWithRole(RoleEnum::SYSTEM_ADMINISTRATOR);
+        $material = $this->materialFor($instructor);
+
+        $this->actingAs($administrator, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$material->id]])
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('learning_materials', ['id' => $material->id]);
+    }
+
+    public function test_bulk_delete_removes_storage_files(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $materialA = $this->materialFor($instructor);
+        $materialB = $this->materialFor($instructor);
+
+        $this->actingAs($administrator, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$materialA->id, $materialB->id]])
+            ->assertOk();
+
+        Storage::disk('local')->assertMissing($materialA->path);
+        Storage::disk('local')->assertMissing($materialB->path);
+    }
+
+    /**
+     * Proves LearningMaterialPolicy::delete()/deleteAny() is genuinely
+     * instance-independent (a pure role check, never scoped to who uploaded
+     * a given material) — a moderator can bulk-delete materials uploaded by
+     * two different instructors in one request. This is also why "mixed
+     * authorized/unauthorized materials" cannot occur for this action: the
+     * permission never varies per selected material.
+     */
+    public function test_moderator_can_bulk_delete_materials_uploaded_by_different_instructors(): void
+    {
+        $instructorA = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $instructorB = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $reviewer = $this->userWithRole(RoleEnum::CONTENT_REVIEWER);
+        $materialA = $this->materialFor($instructorA);
+        $materialB = $this->materialFor($instructorB);
+
+        $this->actingAs($reviewer, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$materialA->id, $materialB->id]])
+            ->assertOk()
+            ->assertJsonPath('data.count', 2);
+
+        $this->assertDatabaseMissing('learning_materials', ['id' => $materialA->id]);
+        $this->assertDatabaseMissing('learning_materials', ['id' => $materialB->id]);
+    }
+
+    public function test_bulk_delete_rejects_duplicate_ids(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $material = $this->materialFor($instructor);
+
+        $this->actingAs($administrator, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$material->id, $material->id]])
+            ->assertStatus(422);
+
+        $this->assertDatabaseHas('learning_materials', ['id' => $material->id]);
+    }
+
+    public function test_bulk_delete_rejects_the_whole_request_when_one_id_does_not_exist(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $material = $this->materialFor($instructor);
+        $nonExistentId = $material->id + 999999;
+
+        $this->actingAs($administrator, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$material->id, $nonExistentId]])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['material_ids.1']);
+    }
+
+    public function test_bulk_delete_leaves_valid_materials_intact_when_one_id_is_invalid(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $material = $this->materialFor($instructor);
+        $nonExistentId = $material->id + 999999;
+
+        $this->actingAs($administrator, 'sanctum')
+            ->postJson('/api/materials/bulk-delete', ['material_ids' => [$material->id, $nonExistentId]])
+            ->assertStatus(422);
+
+        // No partial delete: the one genuinely valid material must survive.
+        $this->assertDatabaseHas('learning_materials', ['id' => $material->id]);
+    }
+
     private function userWithRole(RoleEnum $role): User
     {
         $user = User::factory()->create();

@@ -50,6 +50,15 @@ export default function MaterialManagement() {
   ])
   const updateMaterial = (material) => remote.setItems((items) => items.map((item) => item.id === material.id ? material : item))
   const removeMaterial = (id) => remote.setItems((items) => items.filter((item) => item.id !== id))
+  // Bulk delete: removes every deleted id from local state in one pass — no
+  // refetch needed since the backend already confirmed success for exactly
+  // these ids (LearningMaterialController::bulkDestroy()'s all-or-nothing
+  // transaction). Kept separate from removeMaterial() above so single delete
+  // is untouched.
+  const removeMaterials = (ids) => {
+    const idSet = new Set(ids)
+    remote.setItems((items) => items.filter((item) => !idSet.has(item.id)))
+  }
 
   return (
     <div className="animate-in">
@@ -76,7 +85,7 @@ export default function MaterialManagement() {
         <StatCard icon={Upload} label="Awaiting approval" value={String(awaitingApproval)} hint="Needs academic review" tone="amber" />
         <StatCard icon={Layers3} label="Deletion requests" value={String(pendingDeletion)} hint="Awaiting admin decision" tone="blue" />
       </div>}
-      <MaterialLibrary items={remote.items} loading={remote.loading} diplomas={structures} sessions={sessionOptions(structures)} onUpdated={updateMaterial} onRemoved={removeMaterial} />
+      <MaterialLibrary items={remote.items} loading={remote.loading} diplomas={structures} sessions={sessionOptions(structures)} onUpdated={updateMaterial} onRemoved={removeMaterial} onBulkRemoved={removeMaterials} />
       <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={addMaterial} diplomas={structures} sessions={sessionOptions(structures)} />
       <UploadCsvForm open={csvOpen} onClose={() => setCsvOpen(false)} />
     </div>

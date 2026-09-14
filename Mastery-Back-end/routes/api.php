@@ -303,6 +303,7 @@ Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::post('materials', [LearningMaterialController::class, 'store']);
     Route::patch('materials/{material}', [LearningMaterialController::class, 'update']);
     Route::delete('materials/{material}', [LearningMaterialController::class, 'destroy']);
+    Route::post('materials/bulk-delete', [LearningMaterialController::class, 'bulkDestroy']);
     Route::patch('materials/{material}/processing-status', [LearningMaterialController::class, 'updateProcessingStatus']);
     Route::post('materials/{material}/deletion-request', [LearningMaterialController::class, 'requestDeletion']);
     Route::post('materials/{material}/deletion-review', [LearningMaterialController::class, 'reviewDeletion']);

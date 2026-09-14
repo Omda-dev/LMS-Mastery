@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Enums\RoleEnum;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\Material\BulkDeleteMaterialsRequest;
 use App\Http\Requests\Api\Material\StoreLearningMaterialRequest;
 use App\Http\Requests\Api\Material\UpdateLearningMaterialRequest;
 use App\Http\Resources\LearningMaterialResource;
@@ -719,6 +720,89 @@ class LearningMaterialController extends Controller
             ['id' => $material->id],
             'Learning material deleted successfully',
         );
+    }
+
+    /**
+     * POST /api/materials/bulk-delete
+     *
+     * Bulk counterpart to destroy() above — same effective permission
+     * (LearningMaterialPolicy::canModerate(), via the new class-level
+     * deleteAny() ability, since delete() itself never varies per material),
+     * same hard-delete + storage-cleanup + uploader-notification behavior
+     * per material. destroy() itself is intentionally left untouched.
+     *
+     * All-or-nothing: every requested id must exist (also guaranteed by
+     * BulkDeleteMaterialsRequest's `exists:learning_materials,id` rule, but
+     * re-checked here under a row lock in case a row vanished between
+     * validation and this request — mirrors QuestionController::bulkRetire()'s
+     * exact pattern). Any missing id aborts the whole request with 422 and
+     * deletes nothing. File cleanup and notifications only happen after the
+     * DB transaction has committed, so a rolled-back delete never orphans a
+     * file or sends a stale notification.
+     */
+    public function bulkDestroy(BulkDeleteMaterialsRequest $request): JsonResponse
+    {
+        Gate::authorize('deleteAny', LearningMaterial::class);
+
+        $ids = $request->validated('material_ids');
+
+        $materials = DB::transaction(function () use ($ids) {
+            $materials = LearningMaterial::query()
+                ->whereIn('id', $ids)
+                ->lockForUpdate()
+                ->get();
+
+            abort_if(
+                $materials->count() !== count($ids),
+                422,
+                'One or more materials could not be found.',
+            );
+
+            $materials->load('uploader');
+
+            foreach ($materials as $material) {
+                $material->delete();
+            }
+
+            return $materials;
+        });
+
+        $actingUserId = (int) $request->user()->id;
+        foreach ($materials as $material) {
+            $this->finalizeMaterialDeletion($material, $actingUserId);
+        }
+
+        return $this->success(
+            [
+                'deleted_ids' => $materials->pluck('id')->values()->all(),
+                'count' => $materials->count(),
+            ],
+            'Learning materials deleted successfully',
+        );
+    }
+
+    /**
+     * Shared only by bulkDestroy() above — destroy() keeps its own,
+     * unmodified inline logic (extracting a helper there risked changing its
+     * ordering; not worth it for one call site). Replicates destroy()'s
+     * exact uploader-notification copy/condition and storage cleanup call
+     * for one already-deleted material.
+     */
+    private function finalizeMaterialDeletion(LearningMaterial $material, int $actingUserId): void
+    {
+        $uploader = $material->uploader;
+
+        if ($uploader && (int) $material->uploaded_by !== $actingUserId) {
+            app(InAppNotificationService::class)->send(
+                $uploader,
+                'announcement',
+                'Material deleted',
+                "{$material->name} was deleted after review.",
+                'instructor-materials',
+            );
+        }
+
+        Storage::disk($material->disk)->delete($material->path);
     }
 
     /**
