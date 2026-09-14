@@ -1,7 +1,10 @@
-import { CheckCircle2, Layers3, Pencil, Search, Trash2, Users, X } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { CheckCircle2, ChevronDown, Layers3, Pencil, RefreshCw, Search, Sparkles, Trash2, Users, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { listTopics } from '../api/assessmentCore'
-import { createSmartGroup, deleteSmartGroup, listScopeStudents, listSmartGroups, mutateSmartGroupMember, updateSmartGroup } from '../api/instructor'
+import { createSmartGroup, deleteSmartGroup, evaluateSmartGroup, getSmartGroup, listScopeStudents, listSmartGroups, mutateSmartGroupMember, previewSmartGroup, updateSmartGroup } from '../api/instructor'
+import MatchPreview from '../components/smart-groups/MatchPreview'
+import RuleBuilder from '../components/smart-groups/RuleBuilder'
+import { MIN_GROUP_STUDENTS, buildRulePayload, conditionProblems, createCondition, describeRule, validateRule } from '../components/smart-groups/smartGroupRules'
 import { EmptyState, ListSkeleton, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
 import { inputClass, useRemoteList } from './InstructorShared'
 
@@ -33,6 +36,28 @@ function StudentSearch({ students, exclude, onPick, placeholder = 'Search a stud
   )
 }
 
+function ModeTab({ active, onClick, icon: Icon, label, hint }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex-1 rounded-xl border px-3 py-2 text-left transition ${active ? 'border-mint-400 bg-mint-50 shadow-sm' : 'border-slate-200 bg-white hover:border-slate-300'}`}
+    >
+      <span className={`flex items-center gap-1.5 text-[11px] font-bold ${active ? 'text-mint-800' : 'text-slate-700'}`}>
+        <Icon size={13} />{label}
+      </span>
+      <span className="mt-0.5 block text-[10px] leading-4 text-slate-400">{hint}</span>
+    </button>
+  )
+}
+
+const evaluationTone = (status) => {
+  if (status === 'completed') return 'mint'
+  if (status === 'failed') return 'rose'
+  if (status === 'running') return 'blue'
+  return 'slate'
+}
+
 export function SmartGroups() {
   const load = useCallback(() => listSmartGroups(), [])
   const { items, setItems, loading, error, setError, reload } = useRemoteList('smart-groups', load)
@@ -45,32 +70,102 @@ export function SmartGroups() {
   const [editingId, setEditingId] = useState(null)
   const [editForm, setEditForm] = useState({ name: '', topic_id: '', purpose: '' })
 
+  // Automatic membership: a rule the server evaluates, previewed before it is saved.
+  const [mode, setMode] = useState('manual')
+  const [rule, setRule] = useState({ operator: 'AND', conditions: [createCondition()] })
+  const [preview, setPreview] = useState(null)
+  const [previewing, setPreviewing] = useState(false)
+  const [previewSignature, setPreviewSignature] = useState('')
+
+  const [confirmEvaluate, setConfirmEvaluate] = useState(null)
+  const [expandedId, setExpandedId] = useState('')
+  const [history, setHistory] = useState({})
+
   useEffect(() => {
     listScopeStudents().then((data) => setStudents(Array.isArray(data) ? data : [])).catch(() => {})
     listTopics().then((data) => setTopics(Array.isArray(data) ? data : [])).catch(() => {})
   }, [])
 
   const studentLabel = (id, fallback) => fallback || students.find((s) => s.id === id)?.full_name || 'Student'
+  const topicName = useCallback(
+    (id) => {
+      const topic = topics.find((entry) => entry.id === id)
+      return topic ? topic.name || topic.title || '' : ''
+    },
+    [topics],
+  )
   const editing = items.find((group) => group.id === editingId) || null
 
-  const canCreate = form.name.trim() && form.topic_id && picked.length >= 2
+  const automatic = mode === 'automatic'
+  const rulePayload = useMemo(
+    () => buildRulePayload(rule.operator, rule.conditions, form.topic_id),
+    [rule, form.topic_id],
+  )
+  // A preview describes one exact rule. Once the rule moves, the count on screen
+  // is about something the instructor is no longer building, so it is marked
+  // stale instead of quietly standing in for the new one.
+  const previewStale = Boolean(preview) && previewSignature !== JSON.stringify(rulePayload)
+  const ruleProblem = automatic ? validateRule(rule.operator, rule.conditions, form.topic_id) : ''
+  const problems = useMemo(
+    () => (automatic ? conditionProblems(rule.conditions, form.topic_id) : {}),
+    [automatic, rule.conditions, form.topic_id],
+  )
+
+  const matchedCount = preview && !previewStale ? preview.matched_count ?? preview.count ?? 0 : null
+  const canCreate = automatic
+    ? Boolean(form.name.trim()) && !ruleProblem && (matchedCount === null || matchedCount >= MIN_GROUP_STUDENTS)
+    : Boolean(form.name.trim() && form.topic_id && picked.length >= MIN_GROUP_STUDENTS)
+
+  const resetForm = () => {
+    setForm({ name: '', topic_id: '', purpose: '' })
+    setPicked([])
+    setRule({ operator: 'AND', conditions: [createCondition()] })
+    setPreview(null)
+    setPreviewSignature('')
+  }
+
+  const runPreview = async () => {
+    if (ruleProblem) {
+      setError(ruleProblem)
+      return
+    }
+    setPreviewing(true)
+    setError('')
+    try {
+      const result = await previewSmartGroup(rulePayload)
+      setPreview(result)
+      setPreviewSignature(JSON.stringify(rulePayload))
+    } catch (failure) {
+      setPreview(null)
+      setPreviewSignature('')
+      setError(failure.message)
+    } finally {
+      setPreviewing(false)
+    }
+  }
 
   const create = async () => {
     if (!canCreate) {
-      setError('Enter a name, pick a topic, and add at least 2 students.')
+      setError(automatic
+        ? ruleProblem || 'Name the group and build a rule that matches at least 2 students.'
+        : `Enter a name, pick a topic, and add at least ${MIN_GROUP_STUDENTS} students.`)
       return
     }
     setCreating(true)
     setError('')
     try {
-      await createSmartGroup({
+      const body = {
         name: form.name.trim(),
-        topic_id: form.topic_id,
         purpose: form.purpose.trim() || null,
-        students: picked.map((p) => p.id),
-      })
-      setForm({ name: '', topic_id: '', purpose: '' })
-      setPicked([])
+      }
+      // topic_id is optional on the automatic path: the server copies it into any
+      // condition that left one out, but a rule can also carry its own per topic.
+      if (form.topic_id) body.topic_id = form.topic_id
+      if (automatic) Object.assign(body, rulePayload)
+      else body.students = picked.map((p) => p.id)
+
+      await createSmartGroup(body)
+      resetForm()
       await reload()
     } catch (failure) {
       setError(failure.message)
@@ -134,25 +229,73 @@ export function SmartGroups() {
     }
   }
 
+  // The list endpoint loads rules but not evaluations, so the run history is
+  // fetched per group the first time it is opened rather than for every card.
+  const loadHistory = async (groupId) => {
+    setHistory((current) => ({ ...current, [groupId]: 'loading' }))
+    try {
+      const full = await getSmartGroup(groupId)
+      setHistory((current) => ({
+        ...current,
+        [groupId]: Array.isArray(full?.evaluations) ? full.evaluations : [],
+      }))
+    } catch (failure) {
+      setHistory((current) => ({ ...current, [groupId]: [] }))
+      setError(failure.message)
+    }
+  }
+
+  const toggleHistory = (group) => {
+    if (expandedId === group.id) {
+      setExpandedId('')
+      return
+    }
+    setExpandedId(group.id)
+    if (!history[group.id]) loadHistory(group.id)
+  }
+
+  const runEvaluate = async (group) => {
+    setBusy(group.id)
+    setError('')
+    try {
+      await evaluateSmartGroup(group.id)
+      setConfirmEvaluate(null)
+      await reload()
+      if (history[group.id]) await loadHistory(group.id)
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   const pendingCount = items.filter((group) => group.status === 'pending_approval').length
+  const automaticCount = items.filter((group) => (group.rules || []).length > 0).length
 
   return (
     <div className="animate-in">
-      <PageIntro eyebrow="Instructor" title="Smart Group" description="Create a learning-support group and add students by hand, or let the AI propose members. An Academic Administrator approves it before any student sees it — after approval the roster is locked." />
+      <PageIntro eyebrow="Instructor" title="Smart Group" description="Create a learning-support group by picking students yourself, or by writing a rule that selects them from mastery data. An Academic Administrator approves it before any student sees it — after approval the roster is locked." />
       {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
-      {loading ? <StatGridSkeleton count={3} className="mb-6 xl:grid-cols-3" /> : (
-      <div className="mb-6 grid gap-4 sm:grid-cols-3">
-        <StatCard icon={Layers3} label="Your groups" value={String(items.length)} hint="Manual + AI proposed" />
+      {loading ? <StatGridSkeleton count={4} className="mb-6 xl:grid-cols-4" /> : (
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard icon={Layers3} label="Your groups" value={String(items.length)} hint="Manual + automatic" />
+        <StatCard icon={Sparkles} label="Rule based" value={String(automaticCount)} hint="Membership from mastery" tone="violet" />
         <StatCard icon={Users} label="Students in scope" value={String(students.length)} hint="Eligible to add" tone="blue" />
         <StatCard icon={CheckCircle2} label="Awaiting approval" value={String(pendingCount)} hint="Editable until reviewed" tone="violet" />
       </div>
       )}
-      <div className="grid gap-6 xl:grid-cols-[360px_1fr]">
+      <div className="grid gap-6 xl:grid-cols-[400px_1fr]">
         <Panel>
-          <SectionHeader title="New group" subtitle="Name it, pick the topic, and search students to add. Needs at least 2. Then it goes to Academic for approval." />
+          <SectionHeader title="New group" subtitle="Pick students yourself, or write a rule and preview who it matches. Either way it needs at least 2 students and goes to Academic for approval." />
           <div className="space-y-3 p-5 sm:p-6">
+            <div className="flex gap-2">
+              <ModeTab active={!automatic} onClick={() => setMode('manual')} icon={Users} label="Choose students" hint="Search and add by name" />
+              <ModeTab active={automatic} onClick={() => setMode('automatic')} icon={Sparkles} label="Build a rule" hint="Select by mastery data" />
+            </div>
+
             <label className="block text-xs font-bold text-slate-700">Group name<input value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} className={inputClass} /></label>
-            <label className="block text-xs font-bold text-slate-700">Topic
+            <label className="block text-xs font-bold text-slate-700">
+              Topic {automatic && <span className="font-semibold text-slate-400">(optional — used by conditions that have none)</span>}
               <select value={form.topic_id} onChange={(event) => setForm((current) => ({ ...current, topic_id: event.target.value }))} className={inputClass}>
                 <option value="">Select a topic…</option>
                 {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name || topic.title || topic.id}</option>)}
@@ -160,35 +303,67 @@ export function SmartGroups() {
             </label>
             <label className="block text-xs font-bold text-slate-700">Support plan / reason<textarea rows={2} value={form.purpose} onChange={(event) => setForm((current) => ({ ...current, purpose: event.target.value }))} className={inputClass} /></label>
 
-            <div className="text-xs font-bold text-slate-700">
-              Students <span className="font-semibold text-slate-400">({picked.length} added{picked.length < 2 ? ' — need at least 2' : ''})</span>
-              <div className="mt-1.5">
-                <StudentSearch students={students} exclude={picked.map((p) => p.id)} onPick={(student) => setPicked((current) => [...current, student])} />
+            {automatic ? (
+              <div className="space-y-3 border-t border-slate-100 pt-3">
+                <RuleBuilder
+                  operator={rule.operator}
+                  conditions={rule.conditions}
+                  topics={topics}
+                  problems={problems}
+                  disabled={creating}
+                  onChange={(operator, conditions) => setRule({ operator, conditions })}
+                />
+
+                <button
+                  type="button"
+                  disabled={previewing || creating || Boolean(ruleProblem)}
+                  onClick={runPreview}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:border-mint-400 hover:text-mint-700 disabled:opacity-50"
+                >
+                  <Search size={13} />{previewing ? 'Checking…' : 'Preview matches'}
+                </button>
+
+                <MatchPreview preview={preview} stale={previewStale} />
               </div>
-              {!!picked.length && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {picked.map((student) => (
-                    <span key={student.id} className="inline-flex items-center gap-1.5 rounded-lg border border-mint-200 bg-mint-50 px-2 py-1 text-[11px] font-semibold text-mint-800">
-                      {student.full_name}
-                      <button onClick={() => setPicked((current) => current.filter((p) => p.id !== student.id))} className="text-mint-500 hover:text-rose-600"><X size={12} /></button>
-                    </span>
-                  ))}
+            ) : (
+              <div className="text-xs font-bold text-slate-700">
+                Students <span className="font-semibold text-slate-400">({picked.length} added{picked.length < MIN_GROUP_STUDENTS ? ` — need at least ${MIN_GROUP_STUDENTS}` : ''})</span>
+                <div className="mt-1.5">
+                  <StudentSearch students={students} exclude={picked.map((p) => p.id)} onPick={(student) => setPicked((current) => [...current, student])} />
                 </div>
-              )}
-            </div>
+                {!!picked.length && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {picked.map((student) => (
+                      <span key={student.id} className="inline-flex items-center gap-1.5 rounded-lg border border-mint-200 bg-mint-50 px-2 py-1 text-[11px] font-semibold text-mint-800">
+                        {student.full_name}
+                        <button onClick={() => setPicked((current) => current.filter((p) => p.id !== student.id))} className="text-mint-500 hover:text-rose-600"><X size={12} /></button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <button disabled={creating || !canCreate} onClick={create} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:-translate-y-0.5 disabled:translate-y-0 disabled:opacity-50">{creating ? 'Creating…' : 'Create group'}</button>
+            {automatic && !preview && !ruleProblem && (
+              <p className="text-center text-[10px] text-slate-400">Preview first to see who this rule selects.</p>
+            )}
           </div>
         </Panel>
         <Panel>
-          <SectionHeader title="Your groups" subtitle="Pending groups can be edited or deleted. Once Academic approves, they become read-only." />
+          <SectionHeader title="Your groups" subtitle="Pending groups can be edited or deleted. Once Academic approves, the roster is read-only and a rule-based group can be re-evaluated against current mastery." />
           {loading && <ListSkeleton rows={4} />}
           {!loading && !items.length && <EmptyState icon={Layers3} title="No groups yet" description="Create one from the form on the left." />}
           {!!items.length && (
             <div className="space-y-4 p-5 sm:p-6">
               {items.map((group) => {
                 const memberships = Array.isArray(group.memberships) ? group.memberships : []
+                const rules = Array.isArray(group.rules) ? group.rules : []
+                const activeRule = rules.find((entry) => entry.is_active) || rules[0] || null
+                const sentence = activeRule ? describeRule(activeRule.rule_definition, topicName) : ''
                 const editable = group.status === 'pending_approval'
+                const canEvaluate = Boolean(activeRule) && group.status === 'active'
+                const runs = history[group.id]
                 return (
                   <div key={group.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -198,10 +373,20 @@ export function SmartGroups() {
                         <p className="mt-1 text-xs leading-5 text-slate-500">{group.purpose || 'Learning-support group'}</p>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
+                        {activeRule && <Pill tone="violet">Rule based</Pill>}
                         <Pill tone={group.source === 'ai' ? 'violet' : 'slate'}>{group.source === 'ai' ? 'AI proposed' : 'Instructor'}</Pill>
                         <Pill tone={group.status === 'active' ? 'mint' : group.status === 'pending_approval' ? 'amber' : group.status === 'rejected' ? 'rose' : 'slate'}>{group.status === 'pending_approval' ? 'Pending approval' : group.status === 'active' ? 'Approved' : group.status || 'Draft'}</Pill>
                       </div>
                     </div>
+
+                    {sentence && (
+                      <div className="mt-3 rounded-xl border border-violet-100 bg-violet-50/70 px-3 py-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-violet-500">
+                          Membership rule{activeRule.version ? ` · v${activeRule.version}` : ''}
+                        </p>
+                        <p className="mt-0.5 text-[11px] font-semibold leading-5 text-violet-900">{sentence}</p>
+                      </div>
+                    )}
 
                     <div className="mt-3 flex flex-wrap gap-1.5">
                       {!memberships.length && <span className="text-[11px] text-slate-400">No members yet</span>}
@@ -219,13 +404,51 @@ export function SmartGroups() {
                       </div>
                     )}
 
-                    {editable ? (
-                      <div className="mt-3 flex gap-2">
-                        <button disabled={busy === group.id} onClick={() => openEdit(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-700 transition hover:border-mint-400 disabled:opacity-50"><Pencil size={13} />Edit</button>
-                        <button disabled={busy === group.id} onClick={() => removeGroup(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 px-3 py-2 text-[11px] font-bold text-rose-700 transition hover:bg-rose-50 disabled:opacity-50"><Trash2 size={13} />Delete</button>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {editable && (
+                        <>
+                          <button disabled={busy === group.id} onClick={() => openEdit(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-700 transition hover:border-mint-400 disabled:opacity-50"><Pencil size={13} />Edit</button>
+                          <button disabled={busy === group.id} onClick={() => removeGroup(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 px-3 py-2 text-[11px] font-bold text-rose-700 transition hover:bg-rose-50 disabled:opacity-50"><Trash2 size={13} />Delete</button>
+                        </>
+                      )}
+                      {canEvaluate && (
+                        <button disabled={busy === group.id} onClick={() => setConfirmEvaluate(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 px-3 py-2 text-[11px] font-bold text-violet-700 transition hover:bg-violet-50 disabled:opacity-50"><RefreshCw size={13} />{busy === group.id ? 'Re-evaluating…' : 'Re-evaluate'}</button>
+                      )}
+                      {activeRule && (
+                        <button onClick={() => toggleHistory(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 transition hover:border-slate-300">
+                          <ChevronDown size={13} className={`transition ${expandedId === group.id ? 'rotate-180' : ''}`} />Run history
+                        </button>
+                      )}
+                    </div>
+
+                    {!editable && (
+                      <p className="mt-2 text-[11px] font-semibold text-slate-400">
+                        Roster locked — {group.status === 'active' ? 'approved by Academic' : group.status === 'rejected' ? 'rejected' : 'under review'}. {memberships.length} member(s).
+                        {activeRule && group.status === 'active' && ' Re-evaluating refreshes it from current mastery.'}
+                      </p>
+                    )}
+
+                    {expandedId === group.id && (
+                      <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                        {runs === 'loading' && <p className="text-[11px] text-slate-400">Loading run history…</p>}
+                        {Array.isArray(runs) && !runs.length && <p className="text-[11px] text-slate-400">This rule has not been evaluated yet.</p>}
+                        {Array.isArray(runs) && !!runs.length && (
+                          <ul className="space-y-1.5">
+                            {runs.map((run) => (
+                              <li key={run.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <span className="font-semibold text-slate-700">
+                                  {run.trigger || 'manual'}
+                                  {run.rule_version ? <span className="text-slate-400"> · rule v{run.rule_version}</span> : null}
+                                </span>
+                                <span className="flex items-center gap-2">
+                                  <span className="font-bold text-slate-600">{run.matched_count ?? 0} matched</span>
+                                  <Pill tone={evaluationTone(run.status)}>{run.status || 'pending'}</Pill>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
-                    ) : (
-                      <p className="mt-3 text-[11px] font-semibold text-slate-400">Roster locked — {group.status === 'active' ? 'approved by Academic' : group.status === 'rejected' ? 'rejected' : 'under review'}. {memberships.length} member(s).</p>
                     )}
                   </div>
                 )
@@ -234,6 +457,28 @@ export function SmartGroups() {
           )}
         </Panel>
       </div>
+
+      {confirmEvaluate && (
+        <Modal title={`Re-evaluate: ${confirmEvaluate.name}`} onClose={() => setConfirmEvaluate(null)}>
+          <div className="space-y-3">
+            <p className="text-xs leading-5 text-slate-600">
+              This runs the membership rule against current data and rebuilds the rule-selected part
+              of the roster: students who no longer match are dropped and newly matching ones are added.
+            </p>
+            <p className="text-xs leading-5 text-slate-600">
+              Anyone you added by hand stays — only members the rule picked are replaced.
+            </p>
+            <p className="text-xs leading-5 text-slate-600">
+              The group currently has <span className="font-bold text-ink-950">{(confirmEvaluate.memberships || []).length}</span> member(s),
+              of which <span className="font-bold text-ink-950">{(confirmEvaluate.memberships || []).filter((m) => m.source === 'manual').length}</span> were added by hand.
+            </p>
+            <div className="flex gap-2">
+              <button onClick={() => setConfirmEvaluate(null)} className="flex-1 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:border-slate-300">Cancel</button>
+              <button disabled={busy === confirmEvaluate.id} onClick={() => runEvaluate(confirmEvaluate)} className="flex-1 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{busy === confirmEvaluate.id ? 'Re-evaluating…' : 'Re-evaluate now'}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {editing && (
         <Modal title={`Edit: ${editing.name}`} onClose={() => setEditingId(null)}>
@@ -268,7 +513,7 @@ export function SmartGroups() {
                   </span>
                 ))}
               </div>
-              <p className="mt-2 text-[10px] text-slate-400">At least 2 students required. AI-added members can only be removed by re-running the AI.</p>
+              <p className="mt-2 text-[10px] text-slate-400">At least {MIN_GROUP_STUDENTS} students required. Members added by a rule are replaced the next time it runs.</p>
             </div>
           </div>
         </Modal>

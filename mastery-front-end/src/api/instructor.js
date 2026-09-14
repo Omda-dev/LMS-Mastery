@@ -45,6 +45,11 @@ export const createSmartGroup = async (group) =>
 export const listScopeStudents = async () =>
   unwrapItems(await apiRequest('/api/instructor/smart-groups/students'))
 
+// The list endpoint loads rules but not evaluations; this one loads both, so it
+// is what the run history asks for when a card is expanded.
+export const getSmartGroup = async (groupId) =>
+  unwrapRecord(await apiRequest(`/api/instructor/smart-groups/${groupId}`))
+
 export const updateSmartGroup = async (groupId, body) =>
   unwrapRecord(await apiRequest(`/api/instructor/smart-groups/${groupId}`, {
     method: 'PATCH',
