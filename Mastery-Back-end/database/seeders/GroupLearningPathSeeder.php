@@ -186,11 +186,16 @@ class GroupLearningPathSeeder extends Seeder
             ]
         );
 
+        // type is set on the question as well as the version: form assembly reads
+        // it off the question, and an approved question without one used to stop
+        // a whole assembly run. 'mcq' was not a valid QuestionType either — the
+        // enum has single_choice, not mcq.
         $question = \App\Models\Question::query()->firstOrCreate(
             ['source' => 'ai_generated'],
             [
                 'difficulty' => 'easy',
                 'status' => 'approved',
+                'type' => 'single_choice',
                 'mark' => 5,
             ]
         );
@@ -200,7 +205,7 @@ class GroupLearningPathSeeder extends Seeder
             [
                 'version' => 1,
                 'content' => ['prompt' => 'What is HTML?'],
-                'type' => 'mcq',
+                'type' => 'single_choice',
                 'answer_key' => ['A'],
             ]
         );
