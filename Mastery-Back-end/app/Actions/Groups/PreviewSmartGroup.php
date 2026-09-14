@@ -14,14 +14,22 @@ class PreviewSmartGroup
 
     public function handle(
         MasteryGroup|array $groupOrDefinition,
+        ?array $scopeStudentIds = null,
     ): array {
         $studentIds = $groupOrDefinition instanceof MasteryGroup
-            ? $this->evaluator->evaluate($groupOrDefinition)
-            : $this->evaluator->evaluateDefinition($groupOrDefinition);
+            ? $this->evaluator->evaluate($groupOrDefinition, $scopeStudentIds)
+            : $this->evaluator->evaluateDefinition($groupOrDefinition, $scopeStudentIds);
+
+        $matchingStudents = \App\Models\Student::query()
+            ->whereIn('id', $studentIds)
+            ->get(['id', 'full_name', 'external_id'])
+            ->all();
 
         return [
             'count' => $studentIds->count(),
+            'matched_count' => $studentIds->count(),
             'student_ids' => $studentIds->values()->all(),
+            'matching_students' => $matchingStudents,
         ];
     }
 }

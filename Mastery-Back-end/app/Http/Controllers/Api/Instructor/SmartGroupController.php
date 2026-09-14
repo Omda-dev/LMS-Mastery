@@ -19,6 +19,7 @@ use App\Models\Student;
 use App\Support\InstructorScopeGuard;
 use App\Enums\RoleEnum;
 use App\Services\Notifications\InAppNotificationService;
+use App\Services\SmartGroupRuleEvaluator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -56,17 +57,42 @@ class SmartGroupController extends Controller
         StoreSmartGroupRequest $request,
         CreateSmartGroup $action,
         MutateSmartGroupMembers $members,
+        InstructorScopeGuard $scopeGuard,
+        SmartGroupRuleEvaluator $evaluator,
     ): JsonResponse {
         $this->authorize('create', MasteryGroup::class);
 
         $conditions = $request->validated('conditions');
+        $topLevelTopicId = $request->validated('topic_id');
+        if ($conditions && $topLevelTopicId) {
+            foreach ($conditions as &$condition) {
+                if (empty($condition['topic_id'])) {
+                    $condition['topic_id'] = $topLevelTopicId;
+                }
+            }
+            unset($condition);
+        }
+
         $ruleDefinition = $conditions
             ? ['operator' => $request->validated('operator'), 'conditions' => $conditions]
             : null;
         $studentIds = $request->validated('students', []);
 
+        $matchedStudentIds = collect();
+        if ($ruleDefinition !== null) {
+            $scopeStudentIds = $scopeGuard->isPrivilegedAdmin($request->user())
+                ? null
+                : $scopeGuard->studentIdsInScope($request->user());
+
+            $matchedStudentIds = $evaluator->evaluateDefinition($ruleDefinition, $scopeStudentIds);
+
+            if ($matchedStudentIds->count() < 2) {
+                return $this->error('Automatic smart group requires at least 2 matching students.', 422);
+            }
+        }
+
         try {
-            $group = DB::transaction(function () use ($request, $action, $members, $ruleDefinition, $studentIds) {
+            $group = DB::transaction(function () use ($request, $action, $members, $ruleDefinition, $studentIds, $matchedStudentIds) {
                 $group = $action->handle(
                     [
                         'name' => $request->validated('name'),
@@ -78,8 +104,19 @@ class SmartGroupController extends Controller
                     $ruleDefinition,
                 );
 
-                foreach ($studentIds as $studentId) {
-                    $members->add($group, Student::query()->findOrFail($studentId), (string) $request->user()->id);
+                if ($ruleDefinition !== null) {
+                    foreach ($matchedStudentIds as $matchedId) {
+                        $group->smartGroupMemberships()->create([
+                            'student_id' => $matchedId,
+                            'source' => 'ai',
+                            'evaluation_id' => null,
+                            'matched_at' => now(),
+                        ]);
+                    }
+                } else {
+                    foreach ($studentIds as $studentId) {
+                        $members->add($group, Student::query()->findOrFail($studentId), (string) $request->user()->id);
+                    }
                 }
 
                 return $group;
@@ -219,19 +256,23 @@ class SmartGroupController extends Controller
     public function preview(
         PreviewSmartGroupRequest $request,
         PreviewSmartGroup $action,
+        InstructorScopeGuard $scopeGuard,
     ): JsonResponse {
         $this->authorize('preview', MasteryGroup::class);
         $groupId = $request->validated('group_id');
+        $scopeStudentIds = $scopeGuard->isPrivilegedAdmin($request->user())
+            ? null
+            : $scopeGuard->studentIdsInScope($request->user());
 
         if ($groupId) {
             $group = MasteryGroup::query()->findOrFail($groupId);
             $this->authorize('view', $group);
-            $result = $action->handle($group);
+            $result = $action->handle($group, $scopeStudentIds);
         } else {
             $result = $action->handle([
                 'operator' => $request->validated('operator'),
                 'conditions' => $request->validated('conditions'),
-            ]);
+            ], $scopeStudentIds);
         }
 
         return $this->success($result, 'Smart group preview generated successfully');

@@ -83,6 +83,11 @@ class Student extends Model
         return $this->hasMany(SmartGroupMembership::class);
     }
 
+    public function dailyPlans(): HasMany
+    {
+        return $this->hasMany(DailyPlan::class);
+    }
+
     /**
      * @return array{group_id: string|null, diploma_id: string|null, group_name: string|null, diploma_name: string|null}
      */

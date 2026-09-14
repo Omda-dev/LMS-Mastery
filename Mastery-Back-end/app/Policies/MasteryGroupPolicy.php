@@ -62,6 +62,6 @@ class MasteryGroupPolicy
             return $user->instructorScopes()->whereKey($group->delivery_scope_id)->exists();
         }
 
-        return $this->scopeGuard->isInstructor($user);
+        return false;
     }
 }

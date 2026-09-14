@@ -13,6 +13,13 @@ class StoreSmartGroupRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('operator') && is_string($this->operator)) {
+            $this->merge(['operator' => strtoupper($this->operator)]);
+        }
+    }
+
     public function rules(): array
     {
         return [
@@ -25,7 +32,7 @@ class StoreSmartGroupRequest extends FormRequest
             // Rule is optional and not exposed to instructors; when present it must be well-formed.
             'operator' => ['required_with:conditions', 'string', Rule::in(SmartGroupLogicalOperatorEnum::values())],
             'conditions' => ['sometimes', 'array', 'min:1'],
-            'conditions.*.field' => ['required_with:conditions', 'string'],
+            'conditions.*.field' => ['required_with:conditions', 'string', Rule::in(\App\Enums\SmartGroupConditionFieldEnum::values())],
             'conditions.*.operator' => ['required_with:conditions', 'string'],
             'conditions.*.value' => ['nullable'],
             'conditions.*.topic_id' => ['nullable', 'string'],

@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AMIT Mastery — Unified Database Schema V2</title>
+<style>
+  body { margin: 0; padding: 24px; font-family: Arial, sans-serif; background: #fff; color: #111; }
+  h1 { margin: 0 0 8px; }
+  h2 { margin-top: 42px; }
+  .note { padding: 12px 16px; border: 1px solid #ccc; border-radius: 8px; margin: 12px 0 24px; line-height: 1.5; }
+  .erd { overflow-x: auto; margin: 16px 0 36px; }
+  svg text, svg tspan, svg .label, svg .entityLabel { fill: #000 !important; color: #000 !important; }
+</style>
+</head>
+<body>
+
+<h1>AMIT Mastery — Unified Database Schema V2</h1>
+<div class="note">
+  <strong>Architecture decisions:</strong>
+  COHORT is removed completely. CRM Group and Mastery Group are separate domains.
+  CRM owns operational delivery structure and enrolment membership. Mastery owns learning,
+  assessment, targeting, grading and mastery evidence. Production CRM integration starts in Sprint 4.
+</div>
+
+<h2>1. Identity, Academic Structure & CRM Integration</h2>
+<div class="erd" id="erd1"></div>
+
+<h2>2. Syllabus, Content & Groups</h2>
+<div class="erd" id="erd2"></div>
+
+<h2>3. Question Bank, Assessment, Assembly & Attempts</h2>
+<div class="erd" id="erd3"></div>
+
+<h2>4. Grading, Release & Mastery</h2>
+<div class="erd" id="erd4"></div>
+
+<h2>5. Assignments, Submissions & Audit</h2>
+<div class="erd" id="erd5"></div>
+
+<script type="module">
+import mermaid from 'https://esm.sh/mermaid@11/dist/mermaid.esm.min.mjs';
+
+const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+mermaid.initialize({
+  startOnLoad: false,
+  theme: 'base',
+  fontFamily: 'Arial, sans-serif',
+  themeVariables: {
+    darkMode: dark,
+    fontSize: '13px',
+    fontFamily: 'Arial, sans-serif',
+    lineColor: dark ? '#9c9a92' : '#73726c',
+    textColor: '#000000'
+  }
+});
+
+const diagrams = {
+erd1: `erDiagram
+  APP_USER ||--o| STUDENT : is
+  APP_USER ||--o| STAFF_PROFILE : is
+  APP_USER ||--o{ AUTH_SESSION : logs_in
+  APP_USER ||--o{ INSTRUCTOR_SCOPE : has
+  APP_USER ||--o{ AUDIT_LOG : performs
+  DIPLOMA ||--o{ COURSE : contains
+  COURSE ||--o{ ROUND : has_b2b
+  COURSE ||--o{ CRM_GROUP : contains
+  ROUND ||--o{ CRM_GROUP : contains_b2b
+  STUDENT ||--o{ ENROLMENT : has
+  CRM_GROUP ||--o{ ENROLMENT : contains
+  ROUND ||--o{ ENROLMENT : scopes_b2b
+  COURSE ||--o{ COURSE_SESSION : has
+  IMPORT_BATCH ||--o{ STUDENT : imports
+  CRM_SYNC_CONFIG ||--o{ CRM_SYNC_RUN : schedules
+  CRM_SYNC_RUN ||--o{ CRM_SYNC_RUN_RECORD : contains
+  CRM_WEBHOOK_EVENT ||--o{ CRM_SYNC_RUN_RECORD : may_create
+  MIGRATION_RUN ||--o{ MIGRATION_MAPPING : produces
+  MIGRATION_RUN ||--o{ MIGRATION_CONFLICT : contains
+
+  APP_USER {
+    uuid id PK
+    string role
+    string status
+  }
+  STUDENT {
+    uuid id PK
+    uuid user_id FK
+    string crm_external_id UK
+    string status
+    timestamp withdrawn_at
+    timestamp last_synced_at
+  }
+  STAFF_PROFILE {
+    uuid id PK
+    uuid user_id FK
+    string full_name
+  }
+  AUTH_SESSION {
+    uuid id PK
+    uuid user_id FK
+    timestamp expires_at
+  }
+  INSTRUCTOR_SCOPE {
+    uuid id PK
+    uuid instructor_user_id FK
+    uuid course_id FK
+    uuid round_id FK
+    uuid crm_group_id FK
+    string scope_type
+  }
+  DIPLOMA {
+    uuid id PK
+    string crm_external_id UK
+    string code
+    string source_system
+    boolean is_active
+    timestamp last_synced_at
+  }
+  COURSE {
+    uuid id PK
+    uuid diploma_id FK
+    string crm_external_id UK
+    string external_id
+    string source_system
+    boolean is_active
+    timestamp last_synced_at
+  }
+  ROUND {
+    uuid id PK
+    uuid course_id FK
+    string crm_external_id UK
+    string name
+    string status
+    boolean is_active
+    timestamp starts_at
+    timestamp ends_at
+    timestamp last_synced_at
+  }
+  CRM_GROUP {
+    uuid id PK
+    uuid course_id FK
+    uuid round_id FK
+    string crm_external_id UK
+    string name
+    string status
+    boolean is_active
+    timestamp last_synced_at
+  }
+  ENROLMENT {
+    uuid id PK
+    uuid student_id FK
+    uuid crm_group_id FK
+    uuid round_id FK
+    string crm_external_id UK
+    string status
+    timestamp enrolled_at
+    timestamp withdrawn_at
+    timestamp last_synced_at
+  }
+  COURSE_SESSION {
+    uuid id PK
+    uuid course_id FK
+    string crm_external_id UK
+    int sequence
+    timestamp official_start_at
+    timestamp official_end_at
+    string content_status
+    timestamp published_at
+    boolean is_active
+    timestamp last_synced_at
+  }
+  IMPORT_BATCH {
+    uuid id PK
+    uuid uploaded_by FK
+    string status
+  }
+  CRM_SYNC_CONFIG {
+    uuid id PK
+    string schedule
+    boolean enabled
+    timestamp last_run_at
+    timestamp next_run_at
+    uuid updated_by FK
+  }
+  CRM_SYNC_RUN {
+    uuid id PK
+    uuid config_id FK
+    string trigger
+    string status
+    timestamp started_at
+    timestamp completed_at
+    int duration_ms
+    int created_count
+    int updated_count
+    int skipped_count
+    int rejected_count
+    int failed_count
+  }
+  CRM_SYNC_RUN_RECORD {
+    uuid id PK
+    uuid sync_run_id FK
+    string entity_type
+    string external_id
+    string operation
+    string status
+    string reason
+    json payload
+  }
+  CRM_WEBHOOK_EVENT {
+    uuid id PK
+    string event_id UK
+    string event_type
+    string external_id
+    json payload
+    string status
+    int attempts
+    timestamp received_at
+    timestamp processed_at
+    string error_message
+  }
+  MIGRATION_RUN {
+    uuid id PK
+    string status
+    boolean dry_run
+    timestamp started_at
+    timestamp completed_at
+    uuid created_by FK
+  }
+  MIGRATION_MAPPING {
+    uuid id PK
+    uuid migration_run_id FK
+    string entity_type
+    uuid local_id
+    string crm_external_id
+  }
+  MIGRATION_CONFLICT {
+    uuid id PK
+    uuid migration_run_id FK
+    string entity_type
+    uuid local_id
+    string crm_external_id
+    string conflict_type
+    json details
+    string status
+    uuid resolved_by FK
+    timestamp resolved_at
+    string resolution_notes
+  }
+  AUDIT_LOG {
+    uuid id PK
+    uuid actor_id FK
+    string action
+    string outcome
+    string source_address
+    json details
+  }`,
+
+erd2: `erDiagram
+  COURSE ||--o{ COURSE_SESSION : has
+  COURSE_SESSION ||--o{ SESSION_TOPIC : covers
+  TOPIC ||--o{ SESSION_TOPIC : covered_by
+  TOPIC ||--o{ TOPIC : parent_of
+  COURSE_SESSION ||--o{ MATERIAL : has
+  MATERIAL ||--o{ MATERIAL_CHUNK : split_into
+  MASTERY_GROUP ||--o{ MASTERY_GROUP_MEMBER : contains_static
+  STUDENT ||--o{ MASTERY_GROUP_MEMBER : member
+  MASTERY_GROUP ||--o| SMART_GROUP_RULE : defines
+  MASTERY_GROUP ||--o{ SMART_GROUP_EVALUATION : evaluated
+  SMART_GROUP_EVALUATION ||--o{ SMART_GROUP_MEMBERSHIP : produces
+  STUDENT ||--o{ SMART_GROUP_MEMBERSHIP : matches
+  MASTERY_GROUP ||--o{ SMART_GROUP_MEMBERSHIP : contains_derived
+  APP_USER ||--o{ MASTERY_GROUP : creates
+  MASTERY_GROUP ||--o{ ASSESSMENT_AUDIENCE : targets
+
+  TOPIC {
+    uuid id PK
+    uuid parent_topic_id FK
+    string name
+  }
+  COURSE_SESSION {
+    uuid id PK
+    uuid course_id FK
+    string crm_external_id UK
+    int sequence
+    timestamp official_start_at
+    timestamp official_end_at
+    string content_status
+  }
+  SESSION_TOPIC {
+    uuid id PK
+    uuid session_id FK
+    uuid topic_id FK
+    numeric weight
+  }
+  MATERIAL {
+    uuid id PK
+    uuid session_id FK
+    string type
+    string status
+  }
+  MATERIAL_CHUNK {
+    uuid id PK
+    uuid material_id FK
+    vector embedding
+  }
+  MASTERY_GROUP {
+    uuid id PK
+    string name
+    string type
+    string purpose
+    uuid created_by FK
+    uuid delivery_scope_id FK
+    string status
+  }
+  MASTERY_GROUP_MEMBER {
+    uuid id PK
+    uuid group_id FK
+    uuid student_id FK
+    uuid added_by FK
+    timestamp created_at
+  }
+  SMART_GROUP_RULE {
+    uuid id PK
+    uuid group_id FK
+    int version
+    json rule_definition
+    boolean is_active
+    timestamp created_at
+  }
+  SMART_GROUP_EVALUATION {
+    uuid id PK
+    uuid group_id FK
+    int rule_version
+    string trigger
+    string status
+    timestamp started_at
+    timestamp completed_at
+    int matched_count
+  }
+  SMART_GROUP_MEMBERSHIP {
+    uuid id PK
+    uuid group_id FK
+    uuid student_id FK
+    uuid evaluation_id FK
+    timestamp matched_at
+  }
+  ASSESSMENT_AUDIENCE {
+    uuid id PK
+    uuid assessment_id FK
+    uuid crm_group_id FK
+    uuid mastery_group_id FK
+    string audience_type
+  }`,
+
+erd3: `erDiagram
+  GENERATION_BRIEF ||--o{ QUESTION : may_produce
+  TOPIC ||--o{ QUESTION : classifies
+  QUESTION ||--o{ QUESTION_VERSION : versions
+  QUESTION_VERSION ||--o{ QUESTION_OPTION : has
+  QUESTION ||--o{ QUESTION_REVIEW : reviewed_by
+  QUESTION ||--o{ QUESTION_EXPOSURE : exposed
+  BLUEPRINT ||--o{ BLUEPRINT_TOPIC_RULE : defines
+  BLUEPRINT ||--o{ BLUEPRINT_DIFFICULTY_RULE : defines
+  BLUEPRINT ||--o{ BLUEPRINT_TYPE_RULE : defines
+  BLUEPRINT ||--o{ ASSESSMENT : shapes
+  ASSESSMENT ||--o{ ASSESSMENT_FORM : has
+  ASSESSMENT_FORM ||--o{ FORM_ITEM : contains
+  QUESTION_VERSION ||--o{ FORM_ITEM : delivered_as
+  ASSESSMENT_FORM ||--o{ ATTEMPT : assigned
+  ATTEMPT ||--o{ ATTEMPT_ANSWER : contains
+  FORM_ITEM ||--o{ ATTEMPT_ANSWER : answered
+  QUESTION_VERSION ||--o{ ATTEMPT_ANSWER : answers_version
+  ASSESSMENT ||--o{ ASSEMBLY_RUN : assembled
+  ASSEMBLY_RUN ||--o{ ASSESSMENT_FORM : produces
+
+  QUESTION {
+    uuid id PK
+    uuid topic_id FK
+    uuid brief_id FK
+    string source
+    string status
+    string difficulty
+    numeric mark
+    string language
+  }
+  QUESTION_VERSION {
+    uuid id PK
+    uuid question_id FK
+    int version
+    json answer_key
+    uuid rubric_id FK
+    json configuration
+    string provenance_hash
+  }
+  QUESTION_OPTION {
+    uuid id PK
+    uuid question_version_id FK
+    string value
+    boolean is_correct
+    int position
+  }
+  QUESTION_REVIEW {
+    uuid id PK
+    uuid question_id FK
+    uuid reviewer_id FK
+    string action
+    string from_status
+    string to_status
+    timestamp reviewed_at
+  }
+  QUESTION_EXPOSURE {
+    uuid id PK
+    uuid question_id FK
+    uuid delivery_scope_id FK
+    uuid student_id FK
+    timestamp used_at
+  }
+  GENERATION_BRIEF {
+    uuid id PK
+    string model_version
+    string status
+  }
+  BLUEPRINT {
+    uuid id PK
+    string name
+    int total_marks
+    string status
+  }
+  BLUEPRINT_TOPIC_RULE {
+    uuid id PK
+    uuid blueprint_id FK
+    uuid topic_id FK
+    numeric weight
+    int question_count
+  }
+  BLUEPRINT_DIFFICULTY_RULE {
+    uuid id PK
+    uuid blueprint_id FK
+    string difficulty
+    int question_count
+  }
+  BLUEPRINT_TYPE_RULE {
+    uuid id PK
+    uuid blueprint_id FK
+    string question_type
+    int question_count
+  }
+  ASSESSMENT {
+    uuid id PK
+    uuid blueprint_id FK
+    string type
+    boolean is_graded
+    string release_mode
+    timestamp scheduled_release_at
+    int max_attempts
+    string result_selection
+  }
+  ASSESSMENT_FORM {
+    uuid id PK
+    uuid assessment_id FK
+    int form_index
+    string version
+    string deterministic_seed
+  }
+  FORM_ITEM {
+    uuid id PK
+    uuid form_id FK
+    uuid question_version_id FK
+    int position
+    string option_order_seed
+  }
+  ASSEMBLY_RUN {
+    uuid id PK
+    uuid assessment_id FK
+    uuid delivery_scope_id FK
+    string deterministic_seed
+    string status
+    json validation_result
+  }
+  ATTEMPT {
+    uuid id PK
+    uuid assessment_id FK
+    uuid form_id FK
+    uuid student_id FK
+    timestamp started_at
+    timestamp expires_at
+    timestamp submitted_at
+    string state
+    numeric score
+    string result_status
+    string result_selection
+    timestamp released_at
+  }
+  ATTEMPT_ANSWER {
+    uuid id PK
+    uuid attempt_id FK
+    uuid form_item_id FK
+    uuid question_version_id FK
+    json answer
+    string grading_status
+    string grading_source
+    numeric marks_awarded
+    timestamp graded_at
+    uuid graded_by FK
+    string feedback
+  }`,
+
+erd4: `erDiagram
+  QUESTION_VERSION ||--o| RUBRIC : uses
+  RUBRIC ||--o{ RUBRIC_CRITERIA : contains
+  ATTEMPT_ANSWER ||--o{ ATTEMPT_ANSWER_CRITERIA : graded_by
+  RUBRIC_CRITERIA ||--o{ ATTEMPT_ANSWER_CRITERIA : criterion
+  ATTEMPT_ANSWER ||--o{ GRADE_PROPOSAL : may_receive
+  GRADE_PROPOSAL ||--o{ GRADE_PROPOSAL_DECISION : decided
+  ATTEMPT ||--o{ GRADE_CHANGE_AUDIT : changes
+  ATTEMPT_ANSWER ||--o{ GRADE_CHANGE_AUDIT : item_changes
+  ASSESSMENT ||--o{ ASSESSMENT_RESULT_RELEASE : releases
+  STUDENT ||--o{ MASTERY_SCORE : has
+  TOPIC ||--o{ MASTERY_SCORE : measured
+  MASTERY_SCORE ||--o{ MASTERY_EVIDENCE : explained_by
+  ATTEMPT_ANSWER ||--o{ MASTERY_EVIDENCE : contributes
+  ATTEMPT ||--o{ MASTERY_EVIDENCE : source
+  DIPLOMA ||--o| DIPLOMA_CONFIG : configures
+
+  RUBRIC {
+    uuid id PK
+    string name
+    string description
+    int version
+    boolean is_active
+  }
+  RUBRIC_CRITERIA {
+    uuid id PK
+    uuid rubric_id FK
+    string name
+    string description
+    numeric max_marks
+    numeric weight
+    int position
+  }
+  ATTEMPT_ANSWER_CRITERIA {
+    uuid id PK
+    uuid attempt_answer_id FK
+    uuid rubric_criterion_id FK
+    numeric marks_awarded
+    string comment
+    uuid graded_by FK
+  }
+  GRADE_PROPOSAL {
+    uuid id PK
+    uuid attempt_answer_id FK
+    string model_version
+    numeric proposed_marks
+    numeric confidence
+    string justification
+    string status
+  }
+  GRADE_PROPOSAL_DECISION {
+    uuid id PK
+    uuid proposal_id FK
+    string decision
+    numeric final_marks
+    numeric adjustment
+    uuid decided_by FK
+    timestamp decided_at
+    string reason
+  }
+  GRADE_CHANGE_AUDIT {
+    uuid id PK
+    uuid attempt_id FK
+    uuid attempt_answer_id FK
+    json old_value
+    json new_value
+    uuid actor_id FK
+    string reason
+    timestamp created_at
+  }
+  ASSESSMENT_RESULT_RELEASE {
+    uuid id PK
+    uuid assessment_id FK
+    uuid attempt_id FK
+    string release_mode
+    uuid released_by FK
+    timestamp released_at
+  }
+  MASTERY_SCORE {
+    uuid id PK
+    uuid student_id FK
+    uuid topic_id FK
+    numeric score
+    string band
+    string confidence
+    int evidence_count
+    string status
+    string formula_version
+    timestamp calculated_at
+  }
+  MASTERY_EVIDENCE {
+    uuid id PK
+    uuid mastery_score_id FK
+    uuid attempt_id FK
+    uuid attempt_answer_id FK
+    uuid assessment_id FK
+    uuid topic_id FK
+    numeric raw_value
+    numeric difficulty_weight
+    numeric recency_weight
+    numeric observation_weight
+    numeric contribution
+  }
+  DIPLOMA_CONFIG {
+    uuid id PK
+    uuid diploma_id FK
+    int minimum_observations
+    numeric weak_threshold
+    numeric developing_threshold
+    numeric strong_threshold
+    json formula_config
+    string formula_version
+  }`,
+
+erd5: `erDiagram
+  DIPLOMA ||--o{ ASSIGNMENT : owns
+  COURSE ||--o{ ASSIGNMENT : owns
+  COURSE_SESSION ||--o{ ASSIGNMENT : owns
+  ASSIGNMENT ||--o{ DELIVERABLE : requires
+  ASSIGNMENT ||--o{ SUBMISSION : receives
+  STUDENT ||--o{ SUBMISSION : submits
+  MASTERY_GROUP ||--o{ SUBMISSION : group_submits
+  SUBMISSION ||--o{ SUBMISSION_FILE : contains
+  DELIVERABLE ||--o{ SUBMISSION_FILE : satisfies
+  COURSE_SESSION ||--o| SESSION_QUIZ : has
+  ASSESSMENT ||--o| SESSION_QUIZ : attached
+  APP_USER ||--o{ ASSISTANT_LOG : generates
+  STUDENT ||--o{ ASSISTANT_LOG : owns
+  STUDENT ||--o{ REVISION_PLAN : owns
+  REVISION_PLAN ||--o{ PLAN_ITEM : contains
+  TOPIC ||--o{ PLAN_ITEM : targets
+
+  ASSIGNMENT {
+    uuid id PK
+    uuid diploma_id FK
+    uuid course_id FK
+    uuid session_id FK
+    string title
+    string status
+    string source
+  }
+  DELIVERABLE {
+    uuid id PK
+    uuid assignment_id FK
+    string type
+  }
+  SUBMISSION {
+    uuid id PK
+    uuid assignment_id FK
+    uuid student_id FK
+    uuid mastery_group_id FK
+    int version
+    string status
+  }
+  SUBMISSION_FILE {
+    uuid id PK
+    uuid submission_id FK
+    uuid deliverable_id FK
+  }
+  SESSION_QUIZ {
+    uuid id PK
+    uuid session_id FK
+    uuid assessment_id FK
+  }
+  REVISION_PLAN {
+    uuid id PK
+    uuid student_id FK
+    date horizon_end
+  }
+  PLAN_ITEM {
+    uuid id PK
+    uuid plan_id FK
+    uuid topic_id FK
+    date scheduled_date
+  }
+  ASSISTANT_LOG {
+    uuid id PK
+    uuid student_id FK
+    uuid actor_id FK
+    boolean cited
+    int latency_ms
+  }`
+};
+
+for (const [id, definition] of Object.entries(diagrams)) {
+  const { svg } = await mermaid.render(id + '-svg', definition);
+  document.getElementById(id).innerHTML = svg;
+}
+</script>
+</body>
+</html>

@@ -14,20 +14,26 @@ use InvalidArgumentException;
 class SmartGroupRuleEvaluator
 {
     public function evaluate(
-        MasteryGroup $group
+        MasteryGroup $group,
+        ?array $scopeStudentIds = null
     ): Collection {
         $rule = $group->smartGroupRules()
             ->where('is_active', true)
             ->latest('version')
             ->firstOrFail();
 
-        return $this->evaluateDefinition($rule->rule_definition);
+        return $this->evaluateDefinition($rule->rule_definition, $scopeStudentIds);
     }
 
     public function evaluateDefinition(
-        array $definition
+        array $definition,
+        ?array $scopeStudentIds = null
     ): Collection {
         $query = Student::query();
+
+        if ($scopeStudentIds !== null) {
+            $query->whereIn('students.id', $scopeStudentIds);
+        }
 
         $this->applyDefinition(
             $query,
@@ -114,6 +120,8 @@ class SmartGroupRuleEvaluator
         if (
             $field ===
             SmartGroupConditionFieldEnum::TOPIC_MASTERY->value
+            || $field ===
+            SmartGroupConditionFieldEnum::MASTERY->value
         ) {
             $this->applyTopicMasteryCondition(
                 $query,

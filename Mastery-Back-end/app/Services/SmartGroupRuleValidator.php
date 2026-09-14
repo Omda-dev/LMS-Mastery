@@ -128,6 +128,7 @@ class SmartGroupRuleValidator
                 $condition['field'],
                 [
                     SmartGroupConditionFieldEnum::TOPIC_MASTERY->value,
+                    SmartGroupConditionFieldEnum::MASTERY->value,
                     SmartGroupConditionFieldEnum::MASTERY_BAND->value,
                     SmartGroupConditionFieldEnum::LAST_ACTIVITY_AT->value,
                     SmartGroupConditionFieldEnum::LAST_SCORE->value,
@@ -148,6 +149,7 @@ class SmartGroupRuleValidator
                 $condition['field'],
                 [
                     SmartGroupConditionFieldEnum::TOPIC_MASTERY->value,
+                    SmartGroupConditionFieldEnum::MASTERY->value,
                     SmartGroupConditionFieldEnum::MASTERY_BAND->value,
                     SmartGroupConditionFieldEnum::LAST_ACTIVITY_AT->value,
                     SmartGroupConditionFieldEnum::LAST_SCORE->value,

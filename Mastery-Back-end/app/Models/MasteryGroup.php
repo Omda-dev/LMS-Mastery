@@ -69,6 +69,11 @@ class MasteryGroup extends Model
         return $this->hasMany(SmartGroupMembership::class, 'group_id');
     }
 
+    public function practiceExams(): HasMany
+    {
+        return $this->hasMany(SmartGroupPracticeExam::class, 'group_id');
+    }
+
     public function scopeActive($query)
     {
         return $query->where('status', \App\Enums\GroupStatus::ACTIVE->value);
