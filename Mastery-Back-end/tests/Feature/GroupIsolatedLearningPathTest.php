@@ -92,9 +92,9 @@ class GroupIsolatedLearningPathTest extends TestCase
         $this->session6 = CourseSession::query()->create(['course_id' => $this->course->id, 'crm_external_id' => 'cs-6', 'sequence' => 6, 'official_start_at' => now(), 'official_end_at' => now()->addHour()]);
 
         // Create Groups
-        $this->group1 = Group::query()->create(['name' => 'Group 1', 'academic_node_id' => $academicNode->id]);
-        $this->group2 = Group::query()->create(['name' => 'Group 2', 'academic_node_id' => $academicNode->id]);
-        $this->group3 = Group::query()->create(['name' => 'Group 3', 'academic_node_id' => $academicNode->id]);
+        $this->group1 = Group::query()->create(['name' => 'Group 1', 'academic_node_id' => $academicNode->id, 'status' => 'active']);
+        $this->group2 = Group::query()->create(['name' => 'Group 2', 'academic_node_id' => $academicNode->id, 'status' => 'active']);
+        $this->group3 = Group::query()->create(['name' => 'Group 3', 'academic_node_id' => $academicNode->id, 'status' => 'active']);
 
         // Assign Instructor A to Group 1 and Group 2, Instructor B to Group 3
         $this->instructorA->academicScopeAssignments()->create(['diploma_node_id' => $academicNode->id, 'group_id' => $this->group1->id]);
