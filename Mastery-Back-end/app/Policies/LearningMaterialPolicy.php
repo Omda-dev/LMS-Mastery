@@ -54,6 +54,19 @@ class LearningMaterialPolicy
         return $this->canModerate($user);
     }
 
+    /**
+     * Class-level bulk-delete ability — mirrors QuestionPolicy's
+     * retire()/retireAny() pairing. delete() above is instance-independent
+     * (canModerate() never varies per material), so this exists purely to
+     * authorize the whole bulk request once, the same way viewAny() already
+     * does for a class-level check, without changing delete()'s own
+     * single-material semantics at all.
+     */
+    public function deleteAny(User $user): bool
+    {
+        return $this->canModerate($user);
+    }
+
     public function requestDeletion(User $user, LearningMaterial $material): bool
     {
         return $this->canModerate($user);

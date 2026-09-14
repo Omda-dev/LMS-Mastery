@@ -1,6 +1,6 @@
 import { Check, CheckCircle2, FolderOpen, Pencil, Search, Trash2, X, XCircle } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { deleteMaterial, reviewMaterialDeletion, setMaterialProcessingStatus } from '../../api/portal'
+import { useEffect, useMemo, useState } from 'react'
+import { bulkDeleteMaterials, deleteMaterial, reviewMaterialDeletion, setMaterialProcessingStatus } from '../../api/portal'
 import { CAPABILITY, itemAllows } from '../../context/permissions'
 import { ROLE_IDS } from '../../context/roles'
 import { useUser } from '../../context/UserContext'
@@ -82,7 +82,7 @@ const indexingLabel = (status) => {
   return status || 'Processing'
 }
 
-export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], onUpdated, onRemoved }) {
+export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], onUpdated, onRemoved, onBulkRemoved }) {
   const { can, activeRole } = useUser()
   const isAcademic = activeRole === ROLE_IDS.ACADEMIC_ADMINISTRATOR
   const isReviewer = activeRole === ROLE_IDS.CONTENT_REVIEWER
@@ -100,6 +100,12 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
   const [rejecting, setRejecting] = useState(null)
   const [reason, setReason] = useState('')
 
+  // Multi-select + bulk delete — same Set-based pattern as QuestionBank.jsx's
+  // selectedIds/toggleRow/toggleAll/clearSelection. Only ever shown/usable
+  // for roles that can already delete a single material (canModerate below).
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [bulkDeleting, setBulkDeleting] = useState(false)
+
   const query = search.trim().toLowerCase()
   const diplomaOptions = uniqueLabels(items, materialDiploma)
   const scopedByDiploma = diplomaFilter ? items.filter((item) => materialDiploma(item) === diplomaFilter) : items
@@ -114,6 +120,24 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
   const hasFilters = Boolean(query || diplomaFilter || sessionFilter || groupFilter)
 
   useEffect(() => { setVisibleLimit(10) }, [query, diplomaFilter, sessionFilter, groupFilter, items.length])
+
+  // Selection: scoped to the currently rendered rows only (pagedItems, not
+  // every filtered result) — a row not currently on screen can never be
+  // selected or silently swept up by "select all". A filter/search change
+  // can hide a previously-selected row from view, so selection is cleared
+  // then; "Show more" only ever reveals additional rows (never hides one),
+  // so it does not clear selection.
+  const currentPageIds = useMemo(() => new Set(pagedItems.map((item) => item.id)), [pagedItems])
+  const allSelected = currentPageIds.size > 0 && [...currentPageIds].every((id) => selectedIds.has(id))
+  useEffect(() => { setSelectedIds(new Set()) }, [query, diplomaFilter, sessionFilter, groupFilter])
+
+  const toggleRow = (id) => setSelectedIds((current) => {
+    const next = new Set(current)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    return next
+  })
+  const toggleAll = () => setSelectedIds(allSelected ? new Set() : new Set(currentPageIds))
+  const clearSelection = () => setSelectedIds(new Set())
 
   const removeMaterial = async (material) => {
     setBusyId(material.id)
@@ -167,18 +191,49 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
     }
   }
 
+  // Bulk delete — same permanent/hard-delete semantics as removeMaterial()
+  // above, for the selected ids in one request. Only ever reachable via the
+  // bulk action bar, itself gated on canModerate (§ selection UI below).
+  const performBulkDelete = async (ids) => {
+    setBulkDeleting(true)
+    setError('')
+    try {
+      const payload = await bulkDeleteMaterials(ids)
+      const deletedIds = payload?.data?.deleted_ids ?? ids
+      onBulkRemoved(deletedIds)
+      setSelectedIds(new Set())
+      return true
+    } catch (requestError) {
+      // Keep the selection intact on failure so the user can retry without
+      // re-selecting everything.
+      setError(requestError.message || 'Unable to delete the selected materials.')
+      return false
+    } finally {
+      setBulkDeleting(false)
+    }
+  }
+
   const openConfirmation = (material, action) => setConfirmation({ material, action })
+  const openBulkConfirmation = () => setConfirmation({ material: null, action: 'bulk-delete', ids: [...selectedIds] })
 
   const confirmAction = async () => {
     if (!confirmation) return
-    const { material, action } = confirmation
-    const completed = action === 'delete'
-      ? await removeMaterial(material)
-      : await reviewDeletion(material, action)
+    const { material, action, ids } = confirmation
+    const completed = action === 'bulk-delete'
+      ? await performBulkDelete(ids)
+      : action === 'delete'
+        ? await removeMaterial(material)
+        : await reviewDeletion(material, action)
     if (completed) setConfirmation(null)
   }
 
-  const confirmationCopy = confirmation && ({
+  const bulkCount = confirmation?.ids?.length ?? 0
+  const confirmationCopy = confirmation && (confirmation.action === 'bulk-delete' ? {
+    title: `Delete ${bulkCount} selected material${bulkCount === 1 ? '' : 's'}?`,
+    description: `This will permanently delete the ${bulkCount} selected material${bulkCount === 1 ? '' : 's'} and ${bulkCount === 1 ? 'its uploaded file' : 'their uploaded files'}. This action cannot be undone. Only Academic Administrators and Content Reviewers can delete materials.`,
+    button: `Delete ${bulkCount} material${bulkCount === 1 ? '' : 's'}`,
+    tone: 'rose',
+  } : {
     delete: {
       title: 'Delete material',
       description: 'This will permanently delete the material and its uploaded file. Only Academic Administrators and Content Reviewers can delete materials.',
@@ -247,8 +302,17 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
             </select>
           </div>
         )}
+        {canModerate && selectedIds.size > 0 && (
+          <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-mint-400 bg-teal-50 px-4 py-3 sm:mx-6">
+            <p className="text-xs font-bold text-ink-950">{selectedIds.size} material{selectedIds.size === 1 ? '' : 's'} selected</p>
+            <div className="flex gap-2">
+              <button type="button" onClick={clearSelection} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50">Clear selection</button>
+              <button type="button" disabled={bulkDeleting} onClick={() => { setError(''); openBulkConfirmation() }} className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-60">Delete selected</button>
+            </div>
+          </div>
+        )}
         {error && <p className="mx-5 mt-4 rounded-xl bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 sm:mx-6">{error}</p>}
-        {loading && <TableSkeleton columns={6} />}
+        {loading && <TableSkeleton columns={canModerate ? 7 : 6} />}
         {!loading && !items.length && <EmptyState icon={FolderOpen} title="No materials loaded" description="Uploaded learning materials will appear here." />}
         {!loading && !!items.length && !visibleItems.length && <EmptyState icon={Search} title="No matching materials" description={hasFilters ? 'Nothing matches this name, diploma, session, or group. Try a different filter.' : 'Uploaded learning materials will appear here.'} />}
         {!!visibleItems.length && (
@@ -256,6 +320,17 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
             <table className="mt-4 w-full min-w-[860px] table-fixed text-left text-sm">
               <thead className="text-[10px] uppercase tracking-wider text-slate-400">
                 <tr>
+                  {canModerate && (
+                    <th className="w-8 pb-3 pr-2">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all currently rendered materials"
+                        checked={allSelected}
+                        onChange={toggleAll}
+                        className="h-4 w-4 rounded border-slate-300 text-rose-700 focus:ring-rose-500"
+                      />
+                    </th>
+                  )}
                   <th className="w-10 pb-3 pr-3">#</th>
                   <th className="w-[24%] pb-3 pr-4">Material</th>
                   <th className="w-[20%] pb-3 pr-4">Academic scope</th>
@@ -276,6 +351,17 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
                   const allowApprove = canModerate || itemAllows(permissions.approve, CAPABILITY.MATERIAL_REVIEW, can)
                   return (
                     <tr key={item.id} className="align-top">
+                      {canModerate && (
+                        <td className="py-3.5 pr-2">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${item.name || item.title}`}
+                            checked={selectedIds.has(item.id)}
+                            onChange={() => toggleRow(item.id)}
+                            className="h-4 w-4 rounded border-slate-300 text-rose-700 focus:ring-rose-500"
+                          />
+                        </td>
+                      )}
                       <td className="py-3.5 pr-3 text-xs font-bold text-slate-400">{index + 1}</td>
                       <td className="py-3.5 pr-4">
                         <p className="break-words font-bold leading-5 text-ink-950">{item.name || item.title}</p>
@@ -344,18 +430,24 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
         )}
       </Panel>
       {editing && <EditMaterialForm material={editing} diplomas={diplomas} sessions={sessions} onClose={() => setEditing(null)} onUpdated={onUpdated} />}
-      {confirmation && confirmationCopy && <Modal title={confirmationCopy.title} onClose={() => setConfirmation(null)}>
-        <div className="space-y-4">
-          <div className={`rounded-xl border px-3 py-3 ${confirmationCopy.tone === 'rose' ? 'border-rose-100 bg-rose-50' : 'border-slate-200 bg-slate-50'}`}>
-            <p className="text-sm font-bold text-ink-950">{confirmation.material.name || confirmation.material.title}</p>
-            <p className="mt-1 text-xs leading-5 text-slate-600">{confirmationCopy.description}</p>
-          </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setConfirmation(null)} disabled={busyId === confirmation.material.id} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:opacity-50">Cancel</button>
-            <button type="button" onClick={confirmAction} disabled={busyId === confirmation.material.id} className={`rounded-xl px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50 ${confirmationCopy.tone === 'rose' ? 'bg-rose-700 hover:bg-rose-800' : 'bg-ink-900 hover:bg-slate-800'}`}>{busyId === confirmation.material.id ? 'Saving…' : confirmationCopy.button}</button>
-          </div>
-        </div>
-      </Modal>}
+      {confirmation && confirmationCopy && (() => {
+        const confirmBusy = confirmation.action === 'bulk-delete' ? bulkDeleting : busyId === confirmation.material?.id
+        return (
+          <Modal title={confirmationCopy.title} onClose={confirmBusy ? () => {} : () => setConfirmation(null)}>
+            <div className="space-y-4">
+              <div className={`rounded-xl border px-3 py-3 ${confirmationCopy.tone === 'rose' ? 'border-rose-100 bg-rose-50' : 'border-slate-200 bg-slate-50'}`}>
+                {confirmation.material && <p className="text-sm font-bold text-ink-950">{confirmation.material.name || confirmation.material.title}</p>}
+                <p className={confirmation.material ? 'mt-1 text-xs leading-5 text-slate-600' : 'text-xs leading-5 text-slate-600'}>{confirmationCopy.description}</p>
+              </div>
+              {error && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setConfirmation(null)} disabled={confirmBusy} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:opacity-50">Cancel</button>
+                <button type="button" onClick={confirmAction} disabled={confirmBusy} className={`rounded-xl px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50 ${confirmationCopy.tone === 'rose' ? 'bg-rose-700 hover:bg-rose-800' : 'bg-ink-900 hover:bg-slate-800'}`}>{confirmBusy ? 'Saving…' : confirmationCopy.button}</button>
+              </div>
+            </div>
+          </Modal>
+        )
+      })()}
     </>
   )
 }

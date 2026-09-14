@@ -486,7 +486,12 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                     {assemblyFailure?.kind === 'combinatorial_exhaustion' && (
                       <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
                         <div className="flex items-center gap-1.5 font-bold"><TriangleAlert size={13} /> Assembly could not find a valid combination</div>
-                        <p className="mt-1">{describeCombinatorialExhaustionMessage(assemblyFailure.totalMarks)}</p>
+                        {/* Search-hang fix: a budget-exhausted attempt carries
+                            its own honest message (never "no combination
+                            exists" — only "not confirmed within budget");
+                            the marks-based message stays exactly as before
+                            for the genuine, fully-explored no-combination case. */}
+                        <p className="mt-1">{assemblyFailure.message || describeCombinatorialExhaustionMessage(assemblyFailure.totalMarks)}</p>
                       </div>
                     )}
 

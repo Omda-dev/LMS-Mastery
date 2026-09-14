@@ -256,6 +256,9 @@ class TestApisSeeder extends Seeder
                 ]
             );
 
+            // type must match the version created below. Form assembly reads it
+            // off the question itself, and an approved question with none used to
+            // stop a whole assembly run.
             $questionOne = Question::updateOrCreate(
                 [
                     'source' => 'human_authored',
@@ -264,6 +267,7 @@ class TestApisSeeder extends Seeder
                     'topic_id' => $topic->id,
                     'brief_id' => null,
                     'status' => 'approved',
+                    'type' => 'single_choice',
                     'difficulty' => 'easy',
                     'mark' => 1,
                     'language' => 'en',
@@ -278,6 +282,7 @@ class TestApisSeeder extends Seeder
                     'topic_id' => $childTopic->id,
                     'brief_id' => null,
                     'status' => 'approved',
+                    'type' => 'short_answer',
                     'difficulty' => 'easy',
                     'mark' => 2,
                     'language' => 'en',
