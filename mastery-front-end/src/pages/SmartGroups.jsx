@@ -232,6 +232,7 @@ export function SmartGroups() {
   // The list endpoint loads rules but not evaluations, so the run history is
   // fetched per group the first time it is opened rather than for every card.
   const loadHistory = async (groupId) => {
+    setError('')
     setHistory((current) => ({ ...current, [groupId]: 'loading' }))
     try {
       const full = await getSmartGroup(groupId)
