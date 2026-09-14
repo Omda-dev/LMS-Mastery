@@ -4,12 +4,15 @@ namespace Tests\Feature;
 
 use App\Enums\RoleEnum;
 use App\Exceptions\BankGapException;
+use App\Models\AssemblyRun;
 use App\Models\Assessment;
+use App\Models\AssessmentForm;
 use App\Models\Attempt;
 use App\Models\Question;
 use App\Models\Student;
 use App\Models\Topic;
 use App\Models\User;
+use App\Services\Assessment\BlueprintInspector;
 use App\Services\Assessment\DeterministicAssemblyService;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RolePermissionSeeder;
@@ -377,6 +380,190 @@ class AssessmentAssemblyApiTest extends TestCase
             ->assertStatus(409)
             ->assertJsonPath('code', 'bank_gap')
             ->assertJsonPath('details.missing', 1);
+    }
+
+    // ==================== Form Assembly search-hang fix ====================
+
+    /**
+     * Regression test built from the exact pathological SHAPE that hung the
+     * server in production (one topic, 15 slots across three difficulties,
+     * a scarce type locked to a single difficulty, and a large
+     * interchangeable pool at another) — not the live assessment's id. The
+     * assignment IS feasible; this proves the fixed search (MRV + forward-
+     * checking + budget) still finds it, quickly, rather than merely timing
+     * out "safely" — every constraint must hold on the result.
+     */
+    public function test_assembly_succeeds_quickly_for_a_feasible_but_tightly_constrained_blueprint(): void
+    {
+        $admin = $this->academicAdmin();
+        $topic = Topic::create(['name' => 'Generative AI Overview']);
+
+        // easy: a large, mostly-interchangeable single_choice pool, plus
+        // exactly as many multiple_response candidates as the type quota
+        // needs and no other difficulty they could come from.
+        for ($i = 0; $i < 18; $i++) {
+            $this->approvedQuestion($admin, $topic, 'easy', 'single_choice');
+        }
+        for ($i = 0; $i < 3; $i++) {
+            $this->approvedQuestion($admin, $topic, 'easy', 'true_false');
+        }
+        for ($i = 0; $i < 2; $i++) {
+            $this->approvedQuestion($admin, $topic, 'easy', 'multiple_response');
+        }
+        $this->approvedQuestion($admin, $topic, 'easy', 'short_answer');
+        $this->approvedQuestion($admin, $topic, 'easy', 'open_response');
+
+        for ($i = 0; $i < 4; $i++) {
+            $this->approvedQuestion($admin, $topic, 'medium', 'short_answer');
+        }
+        for ($i = 0; $i < 2; $i++) {
+            $this->approvedQuestion($admin, $topic, 'medium', 'true_false');
+        }
+        for ($i = 0; $i < 2; $i++) {
+            $this->approvedQuestion($admin, $topic, 'medium', 'open_response');
+        }
+        for ($i = 0; $i < 2; $i++) {
+            $this->approvedQuestion($admin, $topic, 'medium', 'code');
+        }
+        $this->approvedQuestion($admin, $topic, 'medium', 'single_choice');
+
+        // hard: numeric only available here — exactly the scarce,
+        // difficulty-locked requirement that must be resolved before the
+        // oversized easy pool explodes the search.
+        for ($i = 0; $i < 5; $i++) {
+            $this->approvedQuestion($admin, $topic, 'hard', 'numeric');
+        }
+        for ($i = 0; $i < 2; $i++) {
+            $this->approvedQuestion($admin, $topic, 'hard', 'code');
+        }
+        $this->approvedQuestion($admin, $topic, 'hard', 'single_choice');
+        $this->approvedQuestion($admin, $topic, 'hard', 'short_answer');
+        $this->approvedQuestion($admin, $topic, 'hard', 'open_response');
+
+        $assessment = $this->assessment($admin);
+        $blueprint = $assessment->blueprint()->create([
+            'total_marks' => 50,
+            'easy_mark_allocations' => [1, 1, 1, 1, 1],
+            'medium_mark_allocations' => [4, 4, 4, 3, 3],
+            'hard_mark_allocations' => [6, 6, 5, 5, 5],
+        ]);
+        $blueprint->rows()->create(['topic_id' => $topic->id, 'easy_count' => 5, 'medium_count' => 5, 'hard_count' => 5]);
+        foreach ([
+            'single_choice' => 3, 'multiple_response' => 2, 'true_false' => 2,
+            'short_answer' => 2, 'open_response' => 2, 'numeric' => 2, 'code' => 2,
+        ] as $type => $count) {
+            $blueprint->typeCounts()->create(['question_type' => $type, 'item_count' => $count]);
+        }
+
+        $service = app(DeterministicAssemblyService::class);
+        $start = microtime(true);
+        $result = $service->assemble($assessment, $admin, [
+            'audience_key' => 'local-test', 'form_count' => 1, 'seed' => 777001,
+            'randomize_item_order' => true, 'randomize_option_order' => true,
+        ]);
+        $elapsed = microtime(true) - $start;
+
+        $this->assertLessThan(5.0, $elapsed, 'Assembly must complete in practical time for a genuinely feasible blueprint.');
+        $this->assertSame(1, $result['created']);
+
+        $items = $result['forms']->first()->formQuestions;
+
+        $this->assertCount(15, $items, 'Exact total item count.');
+        $this->assertEquals(50.0, (float) $items->sum('points'), 'Exact total marks preserved.');
+        $this->assertSame(15, $items->pluck('question_id')->unique()->count(), 'No duplicate question ids within the form.');
+
+        $byDifficulty = $items->groupBy(fn ($item) => $item->question_snapshot['difficulty']);
+        $this->assertCount(5, $byDifficulty['easy'] ?? [], 'Correct easy difficulty quota.');
+        $this->assertCount(5, $byDifficulty['medium'] ?? [], 'Correct medium difficulty quota.');
+        $this->assertCount(5, $byDifficulty['hard'] ?? [], 'Correct hard difficulty quota.');
+
+        $byType = $items->groupBy(fn ($item) => $item->question_snapshot['type']);
+        $this->assertCount(3, $byType['single_choice'] ?? [], 'Correct single_choice type quota.');
+        $this->assertCount(2, $byType['multiple_response'] ?? [], 'Correct multiple_response type quota.');
+        $this->assertCount(2, $byType['true_false'] ?? [], 'Correct true_false type quota.');
+        $this->assertCount(2, $byType['short_answer'] ?? [], 'Correct short_answer type quota.');
+        $this->assertCount(2, $byType['open_response'] ?? [], 'Correct open_response type quota.');
+        $this->assertCount(2, $byType['numeric'] ?? [], 'Correct numeric type quota.');
+        $this->assertCount(2, $byType['code'] ?? [], 'Correct code type quota.');
+    }
+
+    /**
+     * Search-budget guard: rather than constructing a genuinely huge search
+     * (which would make this test itself slow), this injects an
+     * artificially tiny node budget via the constructor override the fix
+     * added — the smallest clean way to exercise the guard deterministically
+     * and instantly. Any multi-slot blueprint exceeds a budget of 3 almost
+     * immediately, regardless of whether it is actually solvable.
+     */
+    public function test_assembly_aborts_cleanly_through_bank_gap_exception_when_the_search_budget_is_exhausted(): void
+    {
+        $admin = $this->academicAdmin();
+        $topic = Topic::create(['name' => 'Generative AI Overview']);
+        for ($i = 0; $i < 18; $i++) {
+            $this->approvedQuestion($admin, $topic, 'easy', 'single_choice');
+        }
+        for ($i = 0; $i < 2; $i++) {
+            $this->approvedQuestion($admin, $topic, 'easy', 'multiple_response');
+        }
+        for ($i = 0; $i < 5; $i++) {
+            $this->approvedQuestion($admin, $topic, 'hard', 'numeric');
+        }
+
+        $assessment = $this->assessment($admin);
+        $blueprint = $assessment->blueprint()->create(['total_marks' => 7]);
+        $blueprint->rows()->create(['topic_id' => $topic->id, 'easy_count' => 5, 'medium_count' => 0, 'hard_count' => 2]);
+        $blueprint->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 3]);
+        $blueprint->typeCounts()->create(['question_type' => 'multiple_response', 'item_count' => 2]);
+        $blueprint->typeCounts()->create(['question_type' => 'numeric', 'item_count' => 2]);
+
+        $service = new DeterministicAssemblyService(app(BlueprintInspector::class), maxSearchNodes: 3);
+
+        try {
+            $service->assemble($assessment, $admin, [
+                'audience_key' => 'local-test', 'form_count' => 1, 'seed' => 555002,
+            ]);
+            $this->fail('Expected the search budget guard to abort assembly.');
+        } catch (BankGapException $exception) {
+            $this->assertSame('search_budget_exhausted', $exception->details['reason']);
+            $this->assertArrayHasKey('nodes_explored', $exception->details);
+            $this->assertSame(3, $exception->details['budget']);
+        }
+
+        // Controlled failure, not a hang: no partial form persisted, and the
+        // assembly_run this same call created must be "failed", never left
+        // "running" — both already handled by assemble()'s existing
+        // catch (BankGapException) block, unchanged by this fix.
+        $this->assertSame(0, AssessmentForm::where('assessment_id', $assessment->id)->count(), 'No partial form must persist.');
+        $run = AssemblyRun::where('assessment_id', $assessment->id)->latest('created_at')->first();
+        $this->assertNotNull($run);
+        $this->assertSame('failed', $run->status, 'assembly_run must not be left running.');
+    }
+
+    private function approvedQuestion(User $creator, Topic $topic, string $difficulty, string $type): Question
+    {
+        $answer = match ($type) {
+            'single_choice' => ['correct' => 'A'],
+            'multiple_response' => ['correct' => ['A', 'B']],
+            'true_false' => ['correct' => true],
+            'numeric' => ['correct' => 1],
+            'code' => ['starter_code' => '', 'rubric' => 'Grade for correctness.'],
+            default => ['model_answer' => 'Expected answer.'],
+        };
+        $options = in_array($type, ['single_choice', 'multiple_response'], true) ? ['A', 'B', 'C'] : null;
+
+        return Question::create([
+            'created_by' => $creator->id,
+            'topic_id' => $topic->id,
+            'type' => $type,
+            'difficulty' => $difficulty,
+            'language' => 'en',
+            'source' => 'human',
+            'content' => "Question {$type} {$difficulty} ".uniqid(),
+            'options' => $options,
+            'correct_answer' => $answer,
+            'default_points' => 1,
+            'status' => 'approved',
+        ]);
     }
 
     private function academicAdmin(): User

@@ -15,9 +15,75 @@ use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
+/**
+ * Constraints enforced by selectQuestions()/search() — documented here before
+ * the search-hang fix below, and preserved unchanged by it (see the
+ * Form-Assembly-hang audit/fix report for the full investigation):
+ *
+ *   1. Topic requirement: each slot has a fixed topic_id (from its blueprint
+ *      row); only a candidate with that exact topic_id may fill it.
+ *   2. Difficulty quota: each slot has a fixed difficulty (easy/medium/hard),
+ *      with the number of slots per (topic, difficulty) fixed by the
+ *      blueprint row's own easy_count/medium_count/hard_count.
+ *   3. Question type quota: a single global count per canonical type, shared
+ *      across every slot regardless of topic/difficulty; a full assignment
+ *      must consume every type's quota down to exactly zero.
+ *   4. Unique question ids within one form: the same specific Question can
+ *      never fill two slots in the same form.
+ *   5. Assigned-mark behaviour: when the blueprint has a mark allocation for
+ *      a slot's difficulty, EVERY candidate contributes that fixed amount
+ *      regardless of its own mark — the mark belongs to the slot, not the
+ *      question. Falls back to the candidate's own default_points otherwise.
+ *   6. Exact total marks: a complete assignment is only valid if the summed
+ *      contributions equal the blueprint's total_marks (within floating
+ *      point tolerance).
+ *   7. Exposure ordering: among candidates that are otherwise interchangeable
+ *      for a slot, the least-exposed-so-far question is preferred first.
+ *   8. Deterministic seed ordering: ties in exposure are broken by a pure
+ *      function of (seed, a fixed per-slot value, question id) — the same
+ *      seed against the same data always explores candidates in the same
+ *      order and therefore always finds the same assignment.
+ *
+ * None of the above changed. What changed is *which slot search() decides to
+ * fill next* (previously always the next slot in blueprint-definition order;
+ * now the remaining slot with the fewest currently-viable candidates — MRV /
+ * fail-first), plus a cheap, safe forward-check before committing to a
+ * candidate, plus a hard node/time budget that turns "search never returns"
+ * into a normal, quick BankGapException. Reordering which slot is filled
+ * when does not change constraint 6 (assigned marks sum to the same total
+ * regardless of fill order — sum is commutative) and does not change
+ * constraint 8's determinism (still a pure function of seed + data), though
+ * for a blueprint with more than one valid assignment it can change *which*
+ * valid assignment a given seed lands on, compared to before this fix — see
+ * the fix report for why no existing behaviour actually depends on that.
+ */
 class DeterministicAssemblyService
 {
-    public function __construct(private readonly BlueprintInspector $inspector) {}
+    /**
+     * Primary, deterministic search guard — the same input always exhausts
+     * the same budget at the same point. Sized well above what MRV +
+     * forward-checking need for the pathological shape this fix was built
+     * for (tens of nodes in practice — see the fix report's measured
+     * runtime), while still bounding worst-case wall time to a few seconds.
+     */
+    private const DEFAULT_MAX_SEARCH_NODES = 200_000;
+
+    /**
+     * Secondary safety net only — protects against an unexpectedly slow
+     * per-node cost (e.g. a very large approved pool) that the node count
+     * alone might not bound tightly enough. Checked every SEARCH_TIME_CHECK_INTERVAL
+     * nodes, never on every node, so it never dominates the node budget's
+     * own cost.
+     */
+    private const DEFAULT_MAX_SEARCH_SECONDS = 5.0;
+
+    private const SEARCH_TIME_CHECK_INTERVAL = 2048;
+
+    public function __construct(
+        private readonly BlueprintInspector $inspector,
+        private readonly int $maxSearchNodes = self::DEFAULT_MAX_SEARCH_NODES,
+        private readonly float $maxSearchSeconds = self::DEFAULT_MAX_SEARCH_SECONDS,
+    ) {}
 
     public function assemble(Assessment $assessment, User $actor, array $options): array
     {
@@ -159,6 +225,12 @@ class DeterministicAssemblyService
 
             return $result;
         } catch (BankGapException $exception) {
+            // Already covers the new search_budget_exhausted reason too —
+            // search()/selectQuestions() throw the exact same exception type
+            // as every other blocker, so this catch, the transaction
+            // rollback it happens inside (no partial forms/exposure ever
+            // persist), and the assembly_run status update all apply
+            // unchanged, with zero code added here.
             $run->update(['status' => 'failed', 'failure_details' => $exception->details]);
             throw $exception;
         }
@@ -210,6 +282,13 @@ class DeterministicAssemblyService
             ->mapWithKeys(fn ($row) => [$row->question_type->value => (int) $row->item_count])
             ->all();
 
+        // Unchanged: the two cheap, independent preflight checks. Still run
+        // once upfront exactly as before — they catch the simple, common
+        // gaps for free before any search starts. What they do NOT catch —
+        // a topic that is individually short on some (difficulty, type)
+        // combination even though both of these independent totals pass —
+        // is precisely the shape search() below now has to actually explore,
+        // safely and boundedly, rather than being expected to rule out here.
         foreach ($slots->groupBy(fn ($slot) => $slot['topic_id'].'|'.$slot['difficulty']) as $cellSlots) {
             $slot = $cellSlots->first();
             $available = $questions->where('topic_id', $slot['topic_id'])->filter(fn ($q) => $q->difficulty->value === $slot['difficulty'])->count();
@@ -224,62 +303,276 @@ class DeterministicAssemblyService
             }
         }
 
+        // Index the approved pool once by (topic, difficulty, type) so every
+        // MRV/forward-check/candidate lookup inside search() below is an
+        // O(1) array access instead of repeatedly re-filtering the full
+        // pool — this is what makes the extra bookkeeping those add
+        // affordable per node.
+        $pool = [];
+        foreach ($questions as $question) {
+            $pool[$question->topic_id][$question->difficulty->value][$question->type->value][] = $question;
+        }
+
         $slotList = $slots->all();
-        $selected = $this->search($slotList, $questions, $quotas, [], 0.0, (float) $blueprint->total_marks, $exposure, $seed, 0);
+        $remaining = array_keys($slotList);
+        $nodeCount = 0;
+        $deadline = microtime(true) + $this->maxSearchSeconds;
+        $selected = $this->search($slotList, $pool, $quotas, [], $remaining, 0.0, (float) $blueprint->total_marks, $exposure, $seed, $deadline, $nodeCount);
         if ($selected === null) {
             $slot = $slots->first();
             $neededType = array_key_first(array_filter($quotas));
             throw new BankGapException(['topic' => $slot['topic'] ?? 'any', 'difficulty' => $slot['difficulty'] ?? 'any', 'type' => $neededType ?? 'any', 'missing' => 1]);
         }
 
-        // $selected[$n] was built at recursion index $n in exact lockstep
-        // with $slotList[$n] (search() below only ever appends one question
-        // per index step) — so zipping the two by position recovers each
-        // chosen question's assigned_mark without changing search()'s
-        // recursion/backtracking logic at all.
+        // $selected is keyed by slot index (search() below fills slots in
+        // MRV order, not blueprint order), so restore blueprint order before
+        // pairing each chosen question back up with ITS OWN slot's
+        // assigned_mark — this keeps the non-randomized item order
+        // (randomize_item_order=false) identical to blueprint-definition
+        // order, exactly as before this fix.
+        ksort($selected);
+
         return collect($selected)->map(fn ($question, $index) => [
             'question' => $question,
             'assigned_mark' => $slotList[$index]['assigned_mark'],
         ]);
     }
 
-    private function search(array $slots, Collection $questions, array $quotas, array $selected, float $marks, float $targetMarks, Collection $exposure, int $seed, int $index): ?array
-    {
-        if ($index === count($slots)) {
+    /**
+     * MRV (minimum-remaining-values) backtracking with forward-checking and
+     * a hard node/time budget — see this class's own docblock for the full
+     * list of constraints this preserves unchanged, and the Form-Assembly-
+     * hang fix report for why the previous fixed left-to-right slot order
+     * could explode combinatorially on a feasible-but-tightly-constrained
+     * blueprint.
+     *
+     * At each call: picks whichever REMAINING slot currently has the fewest
+     * viable candidates (ties broken by lowest original slot index, so the
+     * choice is fully deterministic) and branches on that slot's candidates
+     * first — a scarce, tightly-constrained requirement gets resolved
+     * immediately instead of discovered many levels deep, after a much
+     * larger, mostly-interchangeable pool has already been explored.
+     *
+     * @param  array<int, array{topic_id: string, topic: string, difficulty: string, assigned_mark: ?float}>  $slots  every slot, indexed 0..n-1 (immutable for the whole search)
+     * @param  array<string, array<string, array<string, list<Question>>>>  $pool  [topic_id][difficulty][type] => candidates (immutable for the whole search)
+     * @param  array<string, int>  $quotas  remaining type quota at this node
+     * @param  array<int, Question>  $selected  slot index => chosen Question, for slots already filled on this branch
+     * @param  list<int>  $remaining  slot indices not yet filled, on this branch
+     * @return array<int, Question>|null  slot index => Question on success, null if no assignment exists from here
+     */
+    private function search(
+        array $slots,
+        array $pool,
+        array $quotas,
+        array $selected,
+        array $remaining,
+        float $marks,
+        float $targetMarks,
+        Collection $exposure,
+        int $seed,
+        float $deadline,
+        int &$nodeCount,
+    ): ?array {
+        // Hard safety budget — required regardless of how well MRV/forward-
+        // checking perform on any given blueprint. Node count is the
+        // primary, deterministic guard (same input always exhausts it at
+        // the same point); the wall-clock deadline is only a secondary
+        // backstop, checked infrequently so it never dominates cost.
+        $nodeCount++;
+        if ($nodeCount > $this->maxSearchNodes
+            || ($nodeCount % self::SEARCH_TIME_CHECK_INTERVAL === 0 && microtime(true) > $deadline)
+        ) {
+            throw new BankGapException([
+                'reason' => 'search_budget_exhausted',
+                'message' => 'Assembly could not find a valid combination within the search budget.',
+                'nodes_explored' => $nodeCount,
+                'budget' => $this->maxSearchNodes,
+            ]);
+        }
+
+        if ($remaining === []) {
             return abs($marks - $targetMarks) < 0.001 && array_sum($quotas) === 0 ? $selected : null;
         }
         if ($marks > $targetMarks) {
             return null;
         }
 
-        $slot = $slots[$index];
-        $selectedIds = collect($selected)->pluck('id');
-        $candidates = $questions
-            ->where('topic_id', $slot['topic_id'])
-            ->filter(fn ($question) => $question->difficulty->value === $slot['difficulty'])
-            ->filter(fn ($question) => ($quotas[$question->type->value] ?? 0) > 0)
-            ->reject(fn ($question) => $selectedIds->contains($question->id))
-            ->sortBy(fn ($question) => sprintf('%08d-%010u', (int) ($exposure[$question->id] ?? 0), $this->hash($seed + $index, $question->id)));
+        // MRV: scan the remaining slots for the one with the fewest viable
+        // candidates right now. Generic — this only ever looks at counts,
+        // never at a specific topic/difficulty/type value.
+        $chosenPos = null;
+        $candidates = null;
+        foreach ($remaining as $pos => $slotIndex) {
+            $slotCandidates = $this->candidatesFor($pool, $slots[$slotIndex], $quotas, $selected);
+            if ($candidates === null || count($slotCandidates) < count($candidates)) {
+                $chosenPos = $pos;
+                $candidates = $slotCandidates;
+                if (count($candidates) <= 1) {
+                    break; // nothing can be more constrained than 0 or 1 viable candidates
+                }
+            }
+        }
 
-        // Marks-architecture fix: when this slot carries an AI-allocated
-        // mark, every candidate contributes that FIXED amount to the
-        // running total, regardless of which specific approved question
-        // fills it — the mark belongs to the slot (this assessment's own
-        // allocation), not to the question. Falls back to the question's
-        // own default_points, exactly as before, when the slot has none.
+        if ($candidates === []) {
+            return null; // this remaining slot has zero viable candidates right now — dead branch
+        }
+
+        $slotIndex = $remaining[$chosenPos];
+        $slot = $slots[$slotIndex];
+        $nextRemaining = $remaining;
+        unset($nextRemaining[$chosenPos]);
+        $nextRemaining = array_values($nextRemaining);
+
+        // Marks-architecture fix (unchanged): when this slot carries an
+        // AI-allocated mark, every candidate contributes that FIXED amount,
+        // regardless of which specific approved question fills it.
         $slotMark = $slot['assigned_mark'] ?? null;
 
-        foreach ($candidates as $question) {
+        $sorted = collect($candidates)->sortBy(
+            // Uses the slot's own fixed index (not recursion depth, which
+            // now varies with MRV order) so the tie-break stays a pure,
+            // stable function of (seed, this specific slot, question id) —
+            // determinism preserved exactly as before.
+            fn ($question) => sprintf('%08d-%010u', (int) ($exposure[$question->id] ?? 0), $this->hash($seed + $slotIndex, $question->id))
+        );
+
+        foreach ($sorted as $question) {
             $nextQuotas = $quotas;
             $nextQuotas[$question->type->value]--;
+            $nextSelected = $selected;
+            $nextSelected[$slotIndex] = $question;
+
+            // Forward-check: a cheap, NECESSARY-only feasibility check on
+            // every other remaining slot/type — never rejects a state that
+            // is genuinely still solvable, only ever prunes a branch that is
+            // already provably dead, so it can never cause a false failure
+            // for a feasible blueprint like this one.
+            if (! $this->remainsFeasible($pool, $slots, $nextRemaining, $nextQuotas, $nextSelected)) {
+                continue;
+            }
+
             $contribution = $slotMark ?? (float) $question->default_points;
-            $result = $this->search($slots, $questions, $nextQuotas, [...$selected, $question], $marks + $contribution, $targetMarks, $exposure, $seed, $index + 1);
+            $result = $this->search(
+                $slots, $pool, $nextQuotas, $nextSelected, $nextRemaining,
+                $marks + $contribution, $targetMarks, $exposure, $seed, $deadline, $nodeCount,
+            );
             if ($result !== null) {
                 return $result;
             }
         }
 
         return null;
+    }
+
+    /**
+     * Every not-yet-selected approved question compatible with this slot
+     * right now: same topic and difficulty as the slot, and a canonical type
+     * the remaining quota still allows.
+     *
+     * @param  array<string, array<string, array<string, list<Question>>>>  $pool
+     * @param  array{topic_id: string, difficulty: string}  $slot
+     * @param  array<string, int>  $quotas
+     * @param  array<int, Question>  $selected
+     * @return list<Question>
+     */
+    private function candidatesFor(array $pool, array $slot, array $quotas, array $selected): array
+    {
+        $selectedIds = [];
+        foreach ($selected as $question) {
+            $selectedIds[$question->id] = true;
+        }
+
+        $candidates = [];
+        foreach (($pool[$slot['topic_id']][$slot['difficulty']] ?? []) as $type => $typeQuestions) {
+            if (($quotas[$type] ?? 0) <= 0) {
+                continue;
+            }
+            foreach ($typeQuestions as $question) {
+                if (! isset($selectedIds[$question->id])) {
+                    $candidates[] = $question;
+                }
+            }
+        }
+
+        return $candidates;
+    }
+
+    /**
+     * Necessary-only feasibility check on the remaining, not-yet-filled
+     * slots: re-derives the same two independent checks selectQuestions()
+     * already runs once upfront (topic×difficulty slot-group coverage,
+     * per-type coverage) — but incrementally, after each tentative pick, so
+     * a branch that dooms a later requirement is abandoned immediately
+     * instead of many levels deeper.
+     *
+     * Passing this check is never a guarantee a full assignment exists from
+     * here (only search() itself proves that) — it only ever guarantees the
+     * opposite: failing it means no assignment can possibly exist from here.
+     * That asymmetry is exactly what makes pruning on a `false` result safe,
+     * and is why this never rejects a genuinely feasible state.
+     *
+     * @param  array<string, array<string, array<string, list<Question>>>>  $pool
+     * @param  array<int, array{topic_id: string, difficulty: string}>  $slots
+     * @param  list<int>  $remaining
+     * @param  array<string, int>  $quotas
+     * @param  array<int, Question>  $selected
+     */
+    private function remainsFeasible(array $pool, array $slots, array $remaining, array $quotas, array $selected): bool
+    {
+        $selectedIds = [];
+        foreach ($selected as $question) {
+            $selectedIds[$question->id] = true;
+        }
+
+        $groupNeeds = [];
+        foreach ($remaining as $slotIndex) {
+            $slot = $slots[$slotIndex];
+            $key = $slot['topic_id'].'|'.$slot['difficulty'];
+            $groupNeeds[$key] = ($groupNeeds[$key] ?? 0) + 1;
+        }
+
+        // Per remaining (topic, difficulty) group: enough remaining
+        // candidates of ANY still-open type to fill every slot in that group.
+        foreach ($groupNeeds as $key => $needed) {
+            [$topicId, $difficulty] = explode('|', $key, 2);
+            $available = 0;
+            foreach (($pool[$topicId][$difficulty] ?? []) as $type => $typeQuestions) {
+                if (($quotas[$type] ?? 0) <= 0) {
+                    continue;
+                }
+                foreach ($typeQuestions as $question) {
+                    if (! isset($selectedIds[$question->id])) {
+                        $available++;
+                    }
+                }
+            }
+            if ($available < $needed) {
+                return false;
+            }
+        }
+
+        // Per remaining type: enough remaining candidates across ANY
+        // remaining (topic, difficulty) group to satisfy that type's quota.
+        $remainingGroups = array_keys($groupNeeds);
+        foreach ($quotas as $type => $needed) {
+            if ($needed <= 0) {
+                continue;
+            }
+            $available = 0;
+            foreach ($remainingGroups as $key) {
+                [$topicId, $difficulty] = explode('|', $key, 2);
+                foreach (($pool[$topicId][$difficulty][$type] ?? []) as $question) {
+                    if (! isset($selectedIds[$question->id])) {
+                        $available++;
+                    }
+                }
+            }
+            if ($available < $needed) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function hash(int $seed, string $value): int

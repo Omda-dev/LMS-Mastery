@@ -143,6 +143,20 @@ describe('describeAssemblyFailure', () => {
     expect(describeAssemblyFailure(null, { topic: 'any', difficulty: 'any', type: 'single_choice', missing: 1 })).toEqual({ kind: 'combinatorial_exhaustion' })
   })
 
+  // Form Assembly search-hang fix -------------------------------------------
+
+  it('maps search_budget_exhausted to the existing combinatorial_exhaustion rendering path, with an honest, budget-specific message', () => {
+    const result = describeAssemblyFailure(null, { reason: 'search_budget_exhausted', nodes_explored: 200001, budget: 200000 })
+    expect(result.kind).toBe('combinatorial_exhaustion')
+    expect(result.message).toBe('Unable to assemble a valid form within the current blueprint constraints. Review question type, difficulty, and available approved-question coverage.')
+  })
+
+  it('never claims the bank is definitely missing questions for a budget-exhausted attempt', () => {
+    const result = describeAssemblyFailure(null, { reason: 'search_budget_exhausted' })
+    expect(result.message.toLowerCase()).not.toContain('missing')
+    expect(result.message.toLowerCase()).not.toContain('no valid combination of their assigned marks')
+  })
+
   it('includes the blueprint\'s exact total marks when coverage carries it, without naming a topic/type', () => {
     const coverage = { topicDifficultyGaps: [], typeGaps: [], totalMarks: 20 }
     const result = describeAssemblyFailure(coverage, { topic: 'Module 1', difficulty: 'easy', type: 'single_choice', missing: 1 })

@@ -329,6 +329,19 @@ export function describeAssemblyFailure(coverage, details = {}) {
   if (details.reason === 'forms_in_use') {
     return { kind: 'forms_in_use', message: details.message || 'These forms already have student attempts and cannot be regenerated.' }
   }
+  // Form Assembly search-hang fix: the backend aborted its search after a
+  // bounded budget rather than exploring forever — this is deliberately
+  // reported through the SAME `combinatorial_exhaustion` kind (reusing the
+  // existing rendering path, unchanged for the genuine "search finished and
+  // proved no combination exists" case below) rather than a new kind, with
+  // an explicit `message` that never claims the bank is definitely missing
+  // questions — only that this attempt could not confirm one within budget.
+  if (details.reason === 'search_budget_exhausted') {
+    return {
+      kind: 'combinatorial_exhaustion',
+      message: 'Unable to assemble a valid form within the current blueprint constraints. Review question type, difficulty, and available approved-question coverage.',
+    }
+  }
   const rows = combinedGapRows(coverage)
   if (rows.length > 0) {
     return { kind: 'pool_gap', rows }
