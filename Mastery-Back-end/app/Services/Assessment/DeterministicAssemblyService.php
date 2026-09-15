@@ -163,9 +163,17 @@ class DeterministicAssemblyService
                     // — see selectQuestions()'s docblock for why a plain
                     // Question collection is no longer enough.
                     $selected = $this->selectQuestions($assessment, $questions, $exposure, $formSeed);
-                    $ordered = $options['randomize_item_order'] ?? $assessment->randomize_item_order
-                        ? $selected->sortBy(fn ($pair) => $this->hash($formSeed + 17, $pair['question']->id))->values()
-                        : $selected->values();
+                    // Per-student randomization redesign: item/option order
+                    // is no longer shuffled here at assembly time — this is
+                    // now always the form's CANONICAL/base order (selection
+                    // order), which Form Assembly's own preview and marks
+                    // review continue to read. randomize_item_order/
+                    // randomize_option_order still exist on the assessment,
+                    // but now only affect AttemptLifecycleService::snapshotItems()
+                    // — a fresh, independent shuffle per STUDENT attempt,
+                    // frozen into attempts.item_order_snapshot. See that
+                    // class for the actual randomization.
+                    $ordered = $selected->values();
 
                     $form = AssessmentForm::create([
                         'assessment_id' => $assessment->id,
@@ -180,12 +188,12 @@ class DeterministicAssemblyService
                     foreach ($ordered as $position => $pair) {
                         $question = $pair['question'];
                         $optionValues = $question->optionValues();
+                        // Always null at assembly time now — see the
+                        // comment above $ordered. AttemptLifecycleService::
+                        // shuffleOptionOrder() is the only writer of a
+                        // non-null option order from here on, and it writes
+                        // to the per-attempt snapshot, never back to this row.
                         $optionOrder = null;
-                        if (($options['randomize_option_order'] ?? $assessment->randomize_option_order) && $optionValues !== []) {
-                            $optionOrder = collect(array_keys($optionValues))
-                                ->sortBy(fn ($option) => $this->hash($formSeed + 31, $question->id.'|'.$option))
-                                ->values()->all();
-                        }
                         // Marks-architecture fix: prefer the blueprint's own
                         // AI-allocated mark for the slot this question filled
                         // (assigned_mark, resolved in selectQuestions() below)

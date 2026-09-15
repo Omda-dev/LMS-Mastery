@@ -7,7 +7,9 @@ use App\Enums\AttemptState;
 use App\Events\AttemptSubmitted;
 use App\Models\Assessment;
 use App\Models\AssessmentForm;
+use App\Models\AssessmentGroupForm;
 use App\Models\Attempt;
+use App\Models\Group;
 use App\Models\Student;
 use App\Services\CodeExecution\CodeQuestionConfig;
 use Illuminate\Support\Facades\DB;
@@ -74,8 +76,12 @@ class AttemptLifecycleService
                 throw new RuntimeException('The configured attempt limit has been reached.');
             }
 
-            $form = $this->selectForm($assessment, $startedCount);
-            $snapshot = $this->snapshotItems($form->loadMissing(['formQuestions.question', 'items.questionVersion']));
+            $form = $this->selectForm($assessment, $student);
+            $snapshot = $this->snapshotItems(
+                $form->loadMissing(['formQuestions.question', 'items.questionVersion']),
+                $assessment,
+                $student,
+            );
 
             if ($snapshot === []) {
                 throw new RuntimeException('No assessment form is available yet.');
@@ -217,8 +223,19 @@ class AttemptLifecycleService
         $selected->update(['selected_for_result' => true]);
     }
 
-    private function selectForm(Assessment $assessment, int $startedCount): AssessmentForm
+    /**
+     * Group-specific exam versions redesign: a form is now resolved by the
+     * student's OWN assigned group (via assessment_group_forms), never by a
+     * round-robin on the student's own attempt count. Zero assigned groups
+     * preserves the historical open-assessment behavior — the single
+     * default form, deterministically the first ready one (never round-robin
+     * any more, even across multiple attempts — see the redesign's explicit
+     * product decision).
+     */
+    private function selectForm(Assessment $assessment, Student $student): AssessmentForm
     {
+        $assignedGroup = $this->resolveAssignedGroupForStudent($assessment, $student);
+
         $formsQuery = $assessment->forms()->with(['formQuestions', 'items.questionVersion']);
         $latestScopeId = $assessment->forms()
             ->whereNotNull('delivery_scope_id')
@@ -242,35 +259,129 @@ class AttemptLifecycleService
             throw new RuntimeException('No assessment form is available yet.');
         }
 
-        return $forms[$startedCount % $forms->count()];
-    }
-
-    private function snapshotItems(AssessmentForm $form): array
-    {
-        if ($form->formQuestions->isNotEmpty()) {
-            return $form->formQuestions
-                ->sortBy('position')
-                ->values()
-                ->map(function ($item): array {
-                    $safe = $this->studentSafeQuestion($item->question_snapshot ?? [], $item);
-                    $content = $safe['content'] ?? $safe['prompt'] ?? $safe['text'] ?? null;
-
-                    return [
-                        'id' => $item->id,
-                        'assessment_form_question_id' => $item->id,
-                        'question_id' => $item->question_id,
-                        'position' => $item->position,
-                        'points' => $item->points,
-                        'option_order' => $item->option_order,
-                        'topic_id' => $item->question?->topic_id ?? ($safe['topic_id'] ?? null),
-                        ...$safe,
-                        'content' => $content,
-                        'prompt' => $content,
-                    ];
-                })
-                ->all();
+        if (! $assignedGroup) {
+            return $forms->first();
         }
 
+        $mapping = AssessmentGroupForm::query()
+            ->where('assessment_id', $assessment->id)
+            ->where('group_id', $assignedGroup->id)
+            ->first();
+
+        if (! $mapping) {
+            throw new RuntimeException('No exam form has been assigned to your group yet. Contact an administrator.');
+        }
+
+        $form = $forms->firstWhere('id', $mapping->assessment_form_id);
+        if (! $form) {
+            throw new RuntimeException('No assessment form is available yet.');
+        }
+
+        return $form;
+    }
+
+    /**
+     * The student's own assigned group among THIS assessment's assigned
+     * groups only (never any other group the student might belong to
+     * elsewhere). Null for a zero-assigned-group assessment. Never
+     * arbitrarily resolves an ambiguous case — a student in more than one
+     * of the assessment's own assigned groups fails loudly instead (the
+     * redesign's explicit "do not use database order to resolve ambiguity"
+     * rule); a student in none of them is a defensive guard only —
+     * Assessment::isVisibleToStudent() already blocks that case earlier in
+     * startOrResume().
+     */
+    private function resolveAssignedGroupForStudent(Assessment $assessment, Student $student): ?Group
+    {
+        $assignedGroupIds = $assessment->groups()->pluck('groups.id');
+        if ($assignedGroupIds->isEmpty()) {
+            return null;
+        }
+
+        $studentGroups = Group::query()
+            ->whereIn('id', $assignedGroupIds)
+            ->whereHas('students', fn ($query) => $query->where('students.id', $student->id)->where('enrollments.status', 'active'))
+            ->get();
+
+        if ($studentGroups->isEmpty()) {
+            throw new RuntimeException('This assessment is not available.');
+        }
+
+        if ($studentGroups->count() > 1) {
+            throw new RuntimeException('This assessment is misconfigured: you belong to more than one of its assigned groups, so no single form can be resolved. Contact an administrator.');
+        }
+
+        return $studentGroups->first();
+    }
+
+    /**
+     * Builds this attempt's frozen delivery snapshot. The form's own
+     * canonical/base order (assessment_form_questions.position/option_order)
+     * is NEVER mutated here — only a per-attempt COPY is reordered, once, at
+     * snapshot-build time, then frozen into attempts.item_order_snapshot for
+     * the rest of the attempt's life (stable across refresh/resume/relogin —
+     * this method never runs again for an existing attempt).
+     */
+    private function snapshotItems(AssessmentForm $form, Assessment $assessment, Student $student): array
+    {
+        $items = $form->formQuestions->isNotEmpty()
+            ? $this->snapshotFromFormQuestions($form)
+            : $this->snapshotFromLegacyItems($form);
+
+        if ($assessment->randomize_item_order) {
+            $items = $this->shuffleItemOrder($items, $assessment, $form, $student);
+        }
+
+        // Relabel `position` to match the (possibly shuffled) delivery
+        // order — a per-attempt-snapshot-only relabeling of the COPY; the
+        // form's own assessment_form_questions.position is untouched.
+        $items = array_values($items);
+        foreach ($items as $index => &$item) {
+            $item['position'] = $index + 1;
+        }
+        unset($item);
+
+        if ($assessment->randomize_option_order) {
+            $items = array_map(
+                fn (array $item) => $this->shuffleOptionOrder($item, $assessment, $form, $student),
+                $items,
+            );
+        }
+
+        return $items;
+    }
+
+    private function snapshotFromFormQuestions(AssessmentForm $form): array
+    {
+        return $form->formQuestions
+            ->sortBy('position')
+            ->values()
+            ->map(function ($item): array {
+                $safe = $this->studentSafeQuestion($item->question_snapshot ?? [], $item);
+                $content = $safe['content'] ?? $safe['prompt'] ?? $safe['text'] ?? null;
+
+                return [
+                    'id' => $item->id,
+                    'assessment_form_question_id' => $item->id,
+                    'question_id' => $item->question_id,
+                    'position' => $item->position,
+                    'points' => $item->points,
+                    // The form's own (now always-canonical, never
+                    // assembly-time-randomized) option order — only a
+                    // starting point; shuffleOptionOrder() below overwrites
+                    // it per-attempt when randomize_option_order is on.
+                    'option_order' => $item->option_order,
+                    'topic_id' => $item->question?->topic_id ?? ($safe['topic_id'] ?? null),
+                    ...$safe,
+                    'content' => $content,
+                    'prompt' => $content,
+                ];
+            })
+            ->all();
+    }
+
+    private function snapshotFromLegacyItems(AssessmentForm $form): array
+    {
         return $form->items
             ->sortBy('position')
             ->values()
@@ -291,6 +402,64 @@ class AttemptLifecycleService
                 ];
             })
             ->all();
+    }
+
+    /**
+     * Permutes the item LIST (never adds/removes/duplicates an item — same
+     * question set, only order) using a deterministic hash keyed on stable
+     * identifiers (assessment + form + student + each item's own id) — so a
+     * hypothetical rebuild from the same inputs would reproduce identically,
+     * even though nothing ever actually re-derives a stored snapshot.
+     *
+     * @param  list<array<string, mixed>>  $items
+     * @return list<array<string, mixed>>
+     */
+    private function shuffleItemOrder(array $items, Assessment $assessment, AssessmentForm $form, Student $student): array
+    {
+        $seed = $assessment->id.'|'.$form->id.'|'.$student->id.'|item-order';
+
+        return collect($items)
+            ->sortBy(fn (array $item) => $this->hash($seed, (string) ($item['id'] ?? $item['question_id'] ?? '')))
+            ->values()
+            ->all();
+    }
+
+    /**
+     * `options` is always a plain 0-indexed list by the time it reaches a
+     * snapshot (Question::optionValues()/DeterministicAssemblyService already
+     * strip the original associative option keys down to array_values()) —
+     * `option_order` is therefore a permutation of NUMERIC INDICES into that
+     * list, exactly matching the existing applyOptionOrder() frontend
+     * contract (mastery-front-end/src/domain/assessment.js) and
+     * DeterministicAssemblyService's own (now assembly-time-unused, but
+     * still the same convention) option_order computation. A true/false
+     * question (or anything with 0/1 options) is left untouched — nothing
+     * meaningful to shuffle. Never touches `options`, `answer_key`,
+     * `correct_answer`, `question_id`, or `points` — correctness is keyed,
+     * not position-based (see GradingService), so shuffling display order
+     * here can never change what counts as correct.
+     */
+    private function shuffleOptionOrder(array $item, Assessment $assessment, AssessmentForm $form, Student $student): array
+    {
+        $options = $item['options'] ?? [];
+        if (! is_array($options) || count($options) < 2) {
+            return $item;
+        }
+
+        $seed = $assessment->id.'|'.$form->id.'|'.$student->id.'|option-order|'.($item['id'] ?? $item['question_id'] ?? '');
+
+        $item['option_order'] = collect(array_keys($options))
+            ->sortBy(fn ($index) => $this->hash($seed, (string) $index))
+            ->values()
+            ->all();
+
+        return $item;
+    }
+
+    /** Same tiny deterministic-hash pattern DeterministicAssemblyService::hash() already uses for its own seeded shuffles. */
+    private function hash(string $seed, string $value): int
+    {
+        return (int) sprintf('%u', crc32($seed.'|'.$value));
     }
 
     /**

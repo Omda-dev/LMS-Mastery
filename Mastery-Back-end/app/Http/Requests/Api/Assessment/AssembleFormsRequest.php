@@ -18,7 +18,12 @@ class AssembleFormsRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'form_count' => ['required', 'integer', 'min:1', 'max:10'],
+            // Group-specific exam versions redesign: form_count is now
+            // server-derived from assigned group count
+            // (AssessmentAssemblyController::assemble() always overrides
+            // this) — accepted only for backward compatibility with older
+            // clients that still send it.
+            'form_count' => ['sometimes', 'integer', 'min:1', 'max:10'],
             // Phase S-1: seed is backend-owned. An explicit value is still
             // accepted (backward compatibility), but the normal Academic
             // request no longer needs to supply one — AssemblySeedResolver

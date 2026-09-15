@@ -172,6 +172,12 @@ class Assessment extends Model
         return $this->belongsToMany(Group::class, 'assessment_group');
     }
 
+    /** Group -> Form assignments for this assessment (see assessment_group_forms). */
+    public function groupForms(): HasMany
+    {
+        return $this->hasMany(AssessmentGroupForm::class);
+    }
+
     /**
      * G-1 (Assigned Groups access control): an assessment with zero assigned
      * groups stays visible to every eligible student (backward-compatible

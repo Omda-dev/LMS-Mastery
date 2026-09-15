@@ -34,8 +34,16 @@ class StoreAssessmentRequest extends FormRequest
             'duration_minutes' => ['nullable', 'integer', 'min:1', 'max:1440'],
             'available_from' => ['nullable', 'date'],
             'last_allowed_start' => ['nullable', 'date'],
-            'attempt_limit' => ['required', 'integer', 'min:1', 'max:100'],
-            'result_selection_rule' => ['required', Rule::in(['highest', 'latest', 'first'])],
+            // One-attempt-per-student redesign: the frontend no longer shows
+            // or sends these — new assessments rely entirely on the
+            // `assessments` table's own column defaults (attempt_limit=1,
+            // result_selection_rule='highest', migration
+            // 2026_08_24_000002_add_blueprints_forms_and_exposure.php).
+            // Still validated and honored when an older client (or a
+            // legacy/administrative flow) DOES send them, for API backward
+            // compatibility — never silently dropped, only no longer required.
+            'attempt_limit' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'result_selection_rule' => ['sometimes', Rule::in(['highest', 'latest', 'first'])],
             'result_release_mode' => ['required', Rule::in(['manual', 'immediate', 'scheduled'])],
             'scheduled_release_at' => ['nullable', 'date', 'after:now', 'required_if:result_release_mode,scheduled'],
             'group_ids' => ['nullable', 'array'],

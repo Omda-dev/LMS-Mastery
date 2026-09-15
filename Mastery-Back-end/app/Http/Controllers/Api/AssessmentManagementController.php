@@ -48,6 +48,16 @@ class AssessmentManagementController extends Controller
 
         $type = AssessmentType::from($validated['type']);
         $assessment = Assessment::create([
+            // One-attempt-per-student redesign: attempt_limit/result_selection_rule
+            // are no longer required from the frontend (StoreAssessmentRequest
+            // now validates them as 'sometimes') — set explicitly here so the
+            // in-memory model (and this response) reflects the same safe
+            // defaults the `assessments` table's own columns already default
+            // to, rather than leaving the attribute null until the next
+            // fetch (Eloquent does not backfill a DB column default into the
+            // model that just created the row).
+            'attempt_limit' => 1,
+            'result_selection_rule' => 'highest',
             ...$validated,
             'created_by' => $request->user()->id,
             'is_graded' => $type->isGraded(),
@@ -109,21 +119,51 @@ class AssessmentManagementController extends Controller
             422,
             'This assessment cannot be published in its current state.',
         );
-        $assessment->load('blueprint.rows', 'blueprint.typeCounts', 'forms.formQuestions', 'forms.items');
+        $assessment->load('blueprint.rows', 'blueprint.typeCounts', 'forms.formQuestions', 'forms.items', 'groups', 'groupForms');
 
         if ($assessment->isGraded() && ($reasons = $inspector->reasons($assessment)) !== []) {
             return $this->error('A complete blueprint is required before publishing.', 422, [
                 'blueprint' => $reasons,
             ]);
         }
-        $readyForms = $assessment->forms
+
+        $assignedGroupCount = $assessment->groups->count();
+        // Group-specific exam versions redesign: with assigned groups, the
+        // AUTHORITATIVE required form count is the group count itself
+        // (AssessmentAssemblyController::assemble() already assembles
+        // exactly that many) — never the possibly-stale `assessments.
+        // form_count` column, which is no longer kept in sync with group
+        // count on every group change.
+        $requiredFormCount = $assignedGroupCount > 0 ? $assignedGroupCount : $assessment->form_count;
+
+        $deliverableByScope = $assessment->forms
             ->filter(fn ($form) => $form->isDeliverable())
-            ->groupBy('delivery_scope_id')
-            ->max(fn ($forms) => $forms->count()) ?? 0;
-        if ($assessment->isGraded() && $readyForms < $assessment->form_count) {
+            ->groupBy('delivery_scope_id');
+        // The scope with the most ready forms is "the current assembly" —
+        // the same one $readyForms below measures. Scoping the group-mapping
+        // check to only these forms (rather than every form this assessment
+        // has EVER had) avoids flagging a stale, orphaned form left over
+        // from an earlier assembly run with a different (larger) form count
+        // as "unmapped" — DeterministicAssemblyService's own reassembly
+        // cleanup only ever deletes forms within the newly-requested seed
+        // range, a pre-existing behavior this redesign does not change.
+        $currentScopeForms = $deliverableByScope->sortByDesc(fn ($forms) => $forms->count())->first() ?? collect();
+        $readyForms = $currentScopeForms->count();
+        if ($assessment->isGraded() && $readyForms < $requiredFormCount) {
             return $this->error('Generate all configured equivalent forms before publishing.', 422, [
-                'forms' => ['required' => $assessment->form_count, 'ready' => $readyForms],
+                'forms' => ['required' => $requiredFormCount, 'ready' => $readyForms],
             ]);
+        }
+
+        // Group -> Form assignment completeness (redesign requirement 7):
+        // every assigned group must have exactly one mapped form, and every
+        // form produced by the latest assembly must be mapped to exactly
+        // one assigned group — never silently fall back to another form.
+        if ($assessment->isGraded() && $assignedGroupCount > 0) {
+            $mappingError = $this->groupFormMappingError($assessment, $currentScopeForms);
+            if ($mappingError !== null) {
+                return $this->error($mappingError['message'], 422, $mappingError['details']);
+            }
         }
 
         $assessment->update([
@@ -143,6 +183,44 @@ class AssessmentManagementController extends Controller
             AssessmentManagementResource::make($assessment->fresh()->load('creator')),
             'Assessment published successfully'
         );
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection  $currentScopeForms  the same deliverable-forms-in-the-current-scope collection publish() already computed
+     * @return array{message: string, details: array}|null  null when the mapping is already complete
+     */
+    private function groupFormMappingError(Assessment $assessment, $currentScopeForms): ?array
+    {
+        $assignedGroups = $assessment->groups;
+        $mappings = $assessment->groupForms;
+
+        $assignedGroupIds = $assignedGroups->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $mappedGroupIds = $mappings->pluck('group_id')->map(fn ($id) => (string) $id)->values();
+
+        $unmappedGroupIds = $assignedGroupIds->diff($mappedGroupIds);
+        if ($unmappedGroupIds->isNotEmpty()) {
+            $unmappedNames = $assignedGroups
+                ->filter(fn ($group) => $unmappedGroupIds->contains((string) $group->id))
+                ->pluck('name')->values()->all();
+
+            return [
+                'message' => 'Every assigned group must have exactly one assigned form before publishing.',
+                'details' => ['reason' => 'unmapped_groups', 'groups' => $unmappedNames],
+            ];
+        }
+
+        $deliverableFormIds = $currentScopeForms->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $mappedFormIds = $mappings->pluck('assessment_form_id')->map(fn ($id) => (string) $id)->values();
+        $unmappedFormIds = $deliverableFormIds->diff($mappedFormIds);
+
+        if ($unmappedFormIds->isNotEmpty()) {
+            return [
+                'message' => 'Every assembled form must be assigned to a group before publishing.',
+                'details' => ['reason' => 'unmapped_forms', 'form_count' => $unmappedFormIds->count()],
+            ];
+        }
+
+        return null;
     }
 
     /**

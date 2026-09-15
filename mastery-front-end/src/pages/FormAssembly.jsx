@@ -1,6 +1,6 @@
-import { BookOpen, Boxes, ChevronDown, ChevronRight, ClipboardList, Database, Play, RefreshCw, TriangleAlert } from 'lucide-react'
+import { BookOpen, Boxes, ChevronDown, ChevronRight, ClipboardList, Database, Play, RefreshCw, TriangleAlert, Users } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { assembleForms, getBankReadiness, getBlueprint, listForms, listManagedAssessments, updateFormMarks } from '../api/assessmentCore'
+import { assembleForms, getBankReadiness, getBlueprint, getGroupForms, listForms, listManagedAssessments, updateFormMarks, updateGroupForms, updateManagedAssessment } from '../api/assessmentCore'
 import { QuestionAnswerKey } from '../components/question-bank'
 import { DetailSkeleton, EmptyState, PageIntro, Panel, Pill, SectionHeader } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
@@ -156,11 +156,12 @@ function FormCard({
             <Pill tone="mint">{form.status || 'ready'}</Pill>
             {nonApprovedCount > 0 && <Pill tone="rose">{nonApprovedCount} not approved</Pill>}
             {form.locked_by_attempts && <Pill tone="amber">Locked · has attempts</Pill>}
+            {form.assigned_group && <Pill tone="slate">{form.assigned_group.name}</Pill>}
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
             {/* UX-2C correction: Seed is backend-owned (Phase S-1) and must not
                 be surfaced anywhere in normal Academic UX, including here. */}
-            {form.item_count ?? form.items?.length ?? 0} questions · {form.total_marks ?? '—'} marks · {form.audience_key || '—'}
+            {form.item_count ?? form.items?.length ?? 0} questions · {form.total_marks ?? '—'} marks
           </p>
         </div>
         {expanded ? <ChevronDown size={18} className="mt-0.5 shrink-0 text-slate-400" /> : <ChevronRight size={18} className="mt-0.5 shrink-0 text-slate-400" />}
@@ -368,8 +369,21 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   // assembly identity/seed-reuse/exposure history). It stays fixed at this
   // one stable internal default, exactly as every assemble() call already
   // behaved before this change — no backend/delivery-scope behavior differs.
-  const [options, setOptions] = useState({ form_count: 2, audience_key: 'mastery-local-default', randomize_item_order: true, randomize_option_order: true })
+  //
+  // Group-specific exam versions redesign: `form_count` is no longer part of
+  // this state — the backend now derives it entirely from assigned group
+  // count (AssessmentAssemblyController::assemble()), so there is nothing
+  // left for this page to send or show as an editable number.
+  const [options, setOptions] = useState({ audience_key: 'mastery-local-default', randomize_item_order: true, randomize_option_order: true })
   const [checks, setChecks] = useState(null)
+  // Group -> Form assignment (assessment_group_forms). `groupForms.groups`
+  // is every assigned group with its current mapping (or null);
+  // `pendingMappings` is the in-progress edit state (groupId -> formId),
+  // seeded from the loaded mapping and only persisted on an explicit Save.
+  const [groupForms, setGroupForms] = useState({ groups: [], mappings: [] })
+  const [pendingMappings, setPendingMappings] = useState({})
+  const [savingGroupForms, setSavingGroupForms] = useState(false)
+  const [groupFormsError, setGroupFormsError] = useState('')
   // Raw `details` from a failed assemble() bank_gap response — interpreted
   // in exactly one place, `assemblyFailure` below (Section C).
   const [gap, setGap] = useState(null)
@@ -411,6 +425,17 @@ export default function FormAssembly({ onNavigate, pageParams }) {
     } catch (failure) { setError(failure.message) }
   }, [])
 
+  const loadGroupForms = useCallback(async (id) => {
+    if (!id) { setGroupForms({ groups: [], mappings: [] }); setPendingMappings({}); return }
+    try {
+      const data = await getGroupForms(id)
+      const groups = data.groups || []
+      setGroupForms({ groups, mappings: data.mappings || [] })
+      setPendingMappings(Object.fromEntries(groups.map((g) => [g.group_id, g.assessment_form_id || ''])))
+      setGroupFormsError('')
+    } catch (failure) { setGroupFormsError(failure.message) }
+  }, [])
+
   const refreshReadiness = useCallback(async () => {
     try {
       const data = await getBankReadiness()
@@ -420,11 +445,12 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   }, [])
 
   useEffect(() => {
-    if (!selectedId) { setForms([]); setBlueprint(null); return }
+    if (!selectedId) { setForms([]); setBlueprint(null); setGroupForms({ groups: [], mappings: [] }); setPendingMappings({}); return }
     setGap(null); setChecks(null); setMessage('')
     loadForms(selectedId)
+    loadGroupForms(selectedId)
     getBlueprint(selectedId).then((data) => setBlueprint(data && Array.isArray(data.rows) && data.rows.length ? data : null)).catch(() => setBlueprint(null))
-  }, [selectedId, loadForms])
+  }, [selectedId, loadForms, loadGroupForms])
 
   useEffect(() => {
     const onFocus = () => refreshReadiness()
@@ -435,8 +461,16 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const selected = useMemo(() => assessments.find((item) => String(item.id) === String(selectedId)), [assessments, selectedId])
 
   useEffect(() => {
-    if (selected) setOptions((current) => ({ ...current, form_count: selected.form_count ?? current.form_count, randomize_item_order: selected.randomize_item_order, randomize_option_order: selected.randomize_option_order }))
+    if (selected) setOptions((current) => ({ ...current, randomize_item_order: selected.randomize_item_order, randomize_option_order: selected.randomize_option_order }))
   }, [selected])
+
+  // Group-specific exam versions: derived purely for display ("N assigned
+  // groups -> N forms" / "no assigned groups -> 1 form") — the backend is
+  // the actual authority (AssessmentAssemblyController::assemble()); this
+  // never overrides or validates anything, only explains what will happen
+  // the next time Assemble forms runs.
+  const assignedGroupCount = selected?.groups?.length || 0
+  const requiredFormCount = assignedGroupCount > 0 ? assignedGroupCount : 1
 
   const resolveTopicName = useCallback((topicId) => (blueprint?.rows || []).find((r) => String(r.topic_id) === String(topicId))?.topic_name, [blueprint])
   const coverage = useMemo(() => computePoolCoverage(blueprint, readiness, { resolveTopicName, pendingAiCells: pendingAi }), [blueprint, readiness, pendingAi, resolveTopicName])
@@ -448,6 +482,28 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const assemblyFailure = useMemo(() => (gap ? describeAssemblyFailure(coverage, gap) : null), [gap, coverage])
 
   const set = (key) => (event) => setOptions((current) => ({ ...current, [key]: event.target.type === 'checkbox' ? event.target.checked : event.target.value }))
+
+  // Per-student randomization redesign: randomize_item_order/randomize_option_order
+  // now only ever matter as the ASSESSMENT's own persisted setting
+  // (AttemptLifecycleService::snapshotItems() reads them directly off the
+  // Assessment record, never from an assemble() request) — so toggling
+  // either checkbox here must persist to the assessment itself, not just to
+  // this page's local `options`/the next assemble() call. Sends the
+  // assessment's own already-loaded full shape back with just this one
+  // field changed, the same full-payload PUT AssessmentBuilder.jsx's own
+  // edit form uses.
+  const toggleRandomize = async (key, checked) => {
+    setOptions((current) => ({ ...current, [key]: checked }))
+    if (!selected) return
+    try {
+      await updateManagedAssessment(selectedId, { ...selected, [key]: checked })
+      setAssessments((current) => current.map((a) => (String(a.id) === String(selectedId) ? { ...a, [key]: checked } : a)))
+    } catch (failure) {
+      setOptions((current) => ({ ...current, [key]: !checked }))
+      setError(failure.message)
+    }
+  }
+
   const toggleForm = (id) => setExpanded((current) => {
     const next = new Set(current)
     if (next.has(id)) next.delete(id); else next.add(id)
@@ -458,13 +514,18 @@ export default function FormAssembly({ onNavigate, pageParams }) {
     if (!selectedId) return
     setBusy(true); setError(''); setGap(null); setChecks(null); setMessage('')
     try {
-      const result = await assembleForms(selectedId, { ...options, form_count: Number(options.form_count) })
+      const result = await assembleForms(selectedId, options)
       setForms(result.forms || result.items || [])
       setChecks(result.checks || null)
       if (result.created === 0 && result.repeatable) {
         setMessage('Same inputs — the existing deterministic form set was reused. No new forms were generated.')
       } else if (result.created > 0) {
         setMessage(`${result.created} equivalent form${result.created === 1 ? '' : 's'} assembled from the approved Question Bank.`)
+        // A genuine reassembly cascade-clears stale Group -> Form mappings
+        // server-side (assessment_group_forms.assessment_form_id FK) — reload
+        // so the assignment section reflects "unmapped" immediately rather
+        // than showing forms that no longer exist.
+        loadGroupForms(selectedId)
       }
       refreshReadiness()
     } catch (failure) {
@@ -517,6 +578,37 @@ export default function FormAssembly({ onNavigate, pageParams }) {
     }
   }
 
+  // Group -> Form assignment: local edit state only, persisted on explicit
+  // Save (never per-select auto-save — the one-form-per-group invariant is
+  // easier to reason about, and cheaper to correct, as one batch write).
+  const changeGroupMapping = (groupId, formId) => {
+    setPendingMappings((current) => ({ ...current, [groupId]: formId }))
+  }
+
+  const pendingMappingsDirty = useMemo(
+    () => groupForms.groups.some((g) => (pendingMappings[g.group_id] || '') !== (g.assessment_form_id || '')),
+    [groupForms, pendingMappings],
+  )
+
+  const saveGroupForms = async () => {
+    setSavingGroupForms(true)
+    setGroupFormsError('')
+    try {
+      const mappings = Object.entries(pendingMappings)
+        .filter(([, formId]) => formId)
+        .map(([groupId, formId]) => ({ group_id: groupId, assessment_form_id: formId }))
+      const result = await updateGroupForms(selectedId, mappings)
+      const groups = result.groups || []
+      setGroupForms({ groups, mappings: result.mappings || [] })
+      setPendingMappings(Object.fromEntries(groups.map((g) => [g.group_id, g.assessment_form_id || ''])))
+      setMessage('Group assignments saved.')
+    } catch (failure) {
+      setGroupFormsError(failure.message)
+    } finally {
+      setSavingGroupForms(false)
+    }
+  }
+
   const deliverableForms = forms.filter((f) => (f.item_count ?? f.items?.length ?? 0) > 0).length
 
   return (
@@ -553,7 +645,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
               {selected && (
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-slate-600">
                   <span><span className="font-bold text-ink-950">Type</span> {ASSESSMENT_TYPE_LABELS[selected.type] || selected.type}</span>
-                  <span><span className="font-bold text-ink-950">Requested forms</span> {selected.form_count} <span className="text-slate-400">(ready {deliverableForms})</span></span>
+                  <span><span className="font-bold text-ink-950">Forms</span> {requiredFormCount} <span className="text-slate-400">(ready {deliverableForms}) · {assignedGroupCount > 0 ? `${assignedGroupCount} assigned group${assignedGroupCount === 1 ? '' : 's'}` : 'no assigned groups'}</span></span>
                   <span><span className="font-bold text-ink-950">Blueprint marks</span> {blueprint?.total_marks ?? '—'}</span>
                 </div>
               )}
@@ -640,12 +732,25 @@ export default function FormAssembly({ onNavigate, pageParams }) {
               <div className="space-y-4 p-5 sm:p-6">
                 {/* Layout-polish decision: "Local delivery scope" (audience_key)
                     is intentionally not exposed here — see the state comment
-                    above `options`. Forms stays a compact, content-sized
-                    field rather than stretching across the row. */}
-                <label className="block text-xs font-bold text-slate-700">Forms<input type="number" min="1" max="10" value={options.form_count} onChange={set('form_count')} className="mt-1.5 w-24 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-mint-400" /></label>
+                    above `options`. Forms count is no longer an editable
+                    control at all (group-specific exam versions redesign) —
+                    the backend derives it from assigned group count; the
+                    Assessment Overview bar above already shows what that
+                    number currently is. */}
+                <p className="text-[11px] font-semibold text-slate-500">
+                  {assignedGroupCount > 0
+                    ? `${requiredFormCount} form${requiredFormCount === 1 ? '' : 's'} will be assembled — one per assigned group.`
+                    : 'No groups are assigned — a single default form will be assembled.'}
+                </p>
                 <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs font-semibold text-slate-700">
-                  <label className="flex gap-2"><input type="checkbox" checked={options.randomize_item_order} onChange={set('randomize_item_order')} />Randomize item order</label>
-                  <label className="flex gap-2"><input type="checkbox" checked={options.randomize_option_order} onChange={set('randomize_option_order')} />Randomize option order</label>
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" className="mt-0.5" checked={options.randomize_item_order} onChange={(event) => toggleRandomize('randomize_item_order', event.target.checked)} />
+                    <span>Randomize item order<span className="block text-[10px] font-medium text-slate-400">Shuffle the assigned form's question order independently for each student.</span></span>
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" className="mt-0.5" checked={options.randomize_option_order} onChange={(event) => toggleRandomize('randomize_option_order', event.target.checked)} />
+                    <span>Randomize option order<span className="block text-[10px] font-medium text-slate-400">Shuffle answer choices independently for each student where applicable.</span></span>
+                  </label>
                 </div>
 
                 {canAssemble ? (
@@ -686,6 +791,73 @@ export default function FormAssembly({ onNavigate, pageParams }) {
               </div>
             </Panel>
           </div>
+
+          {/* Group -> Form Assignment — only meaningful once the assessment
+              has assigned groups at all; a zero-group assessment uses the
+              single default form automatically (AttemptLifecycleService),
+              so this section stays hidden rather than showing an empty,
+              confusing table. */}
+          {assignedGroupCount > 0 && (
+            <Panel>
+              <SectionHeader
+                title="Group → Form Assignment"
+                subtitle="Each assigned group must have exactly one form; a form can belong to only one group."
+              />
+              <div className="space-y-3 p-5 sm:p-6">
+                {groupFormsError && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{groupFormsError}</p>}
+                {forms.length === 0 ? (
+                  <p className="text-[11px] font-semibold text-slate-400">Assemble forms first, then assign one to each group below.</p>
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      {groupForms.groups.map((group) => {
+                        const currentFormId = pendingMappings[group.group_id] || ''
+                        const usedByOther = new Set(
+                          Object.entries(pendingMappings)
+                            .filter(([gid, fid]) => gid !== group.group_id && fid)
+                            .map(([, fid]) => fid),
+                        )
+                        const isUnmapped = !currentFormId
+                        return (
+                          <div key={group.group_id} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${isUnmapped ? 'border-amber-200 bg-amber-50' : 'border-slate-200 bg-white'}`}>
+                            <div className="flex items-center gap-2 text-xs font-bold text-ink-950">
+                              <Users size={14} className="text-slate-400" />
+                              {group.group_name}
+                              {isUnmapped && <Pill tone="amber">Unmapped</Pill>}
+                            </div>
+                            <select
+                              value={currentFormId}
+                              onChange={(event) => changeGroupMapping(group.group_id, event.target.value)}
+                              className="w-48 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none focus:border-mint-400"
+                            >
+                              <option value="">Select a form…</option>
+                              {forms.map((form) => (
+                                <option key={form.id} value={form.id} disabled={usedByOther.has(form.id)}>
+                                  {formName(form)}{usedByOther.has(form.id) ? ' (assigned to another group)' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )
+                      })}
+                    </div>
+                    {canAssemble && (
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={saveGroupForms}
+                          disabled={savingGroupForms || !pendingMappingsDirty}
+                          className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {savingGroupForms ? 'Saving…' : 'Save assignments'}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </Panel>
+          )}
 
           {/* 3rd row, full-width: Generated Forms */}
           <Panel>

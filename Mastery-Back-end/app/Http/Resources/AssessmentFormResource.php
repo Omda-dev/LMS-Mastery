@@ -64,6 +64,14 @@ class AssessmentFormResource extends JsonResource
             'seed' => $this->seed ?? $this->deterministic_seed,
             'status' => $this->status ?? 'generated',
             'audience_key' => $this->whenLoaded('deliveryScope', fn () => $this->deliveryScope?->audience_key),
+            // Group-specific exam versions redesign: which assigned group (if
+            // any) this form is mapped to — read-only display; the
+            // assessment_group_forms table itself stays the sole source of
+            // truth for student form resolution.
+            'assigned_group' => $this->whenLoaded('groupAssignment', fn () => $this->groupAssignment?->group ? [
+                'id' => $this->groupAssignment->group->id,
+                'name' => $this->groupAssignment->group->name,
+            ] : null),
             'item_count' => $itemCount,
             'total_marks' => $totalMarks,
             'distribution' => $distribution,

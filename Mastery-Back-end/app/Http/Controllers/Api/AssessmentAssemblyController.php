@@ -8,14 +8,17 @@ use App\Exceptions\BankGapException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Assessment\AssembleFormsRequest;
 use App\Http\Requests\Api\Assessment\UpdateFormMarksRequest;
+use App\Http\Requests\Api\Assessment\UpdateGroupFormsRequest;
 use App\Http\Resources\AssessmentFormResource;
 use App\Models\Assessment;
 use App\Models\AssessmentForm;
+use App\Models\AssessmentGroupForm;
 use App\Models\Question;
 use App\Services\Assessment\AssemblySeedResolver;
 use App\Services\Assessment\DeterministicAssemblyService;
 use App\Services\Security\AuditService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -33,6 +36,12 @@ class AssessmentAssemblyController extends Controller
                 // supplies immutable display metadata (topic name, source).
                 'formQuestions.question:id,topic_id,source,type',
                 'formQuestions.question.topic:id,name',
+                // Group-specific exam versions redesign: which assigned
+                // group (if any) this form belongs to — read-only display,
+                // never itself the source of truth for student form
+                // resolution (AttemptLifecycleService reads
+                // assessment_group_forms directly).
+                'groupAssignment.group:id,name',
             ])
             // Manual marks-override feature: AssessmentFormResource's
             // locked_by_attempts reads this — loaded here (not lazily per
@@ -44,6 +53,62 @@ class AssessmentAssemblyController extends Controller
         return $this->success(['items' => AssessmentFormResource::collection($forms)], 'Forms retrieved successfully');
     }
 
+    /**
+     * GET /api/assessments/{assessment}/group-forms
+     *
+     * Current Group -> Form assignments plus every assigned group's mapping
+     * status, so the frontend can render "clearly show unmapped groups"
+     * without a second round trip.
+     */
+    public function groupForms(Assessment $assessment): JsonResponse
+    {
+        Gate::authorize('viewAny', Assessment::class);
+
+        $groups = $assessment->groups()->get(['groups.id', 'groups.name']);
+        $mappings = $assessment->groupForms()->with('form:id,form_index,version')->get();
+        $mappingByGroupId = $mappings->keyBy(fn (AssessmentGroupForm $m) => (string) $m->group_id);
+
+        return $this->success([
+            'groups' => $groups->map(fn ($group) => [
+                'group_id' => $group->id,
+                'group_name' => $group->name,
+                'assessment_form_id' => $mappingByGroupId->get((string) $group->id)?->assessment_form_id,
+            ])->values(),
+            'mappings' => $mappings->map(fn (AssessmentGroupForm $m) => [
+                'group_id' => $m->group_id,
+                'assessment_form_id' => $m->assessment_form_id,
+            ])->values(),
+        ], 'Group-form assignments retrieved successfully');
+    }
+
+    /**
+     * PUT /api/assessments/{assessment}/group-forms — a full replace of this
+     * assessment's Group -> Form assignments (see UpdateGroupFormsRequest
+     * for the exact validation this relies on). Never touches Attempt rows
+     * — an already-started attempt's own `form_id` was captured once, at
+     * attempt-creation time, and is never re-derived from this mapping
+     * afterward (AttemptLifecycleService::startOrResume() only reads it for
+     * a brand-new attempt).
+     */
+    public function updateGroupForms(UpdateGroupFormsRequest $request, Assessment $assessment): JsonResponse
+    {
+        $mappings = collect($request->validated('mappings'));
+
+        DB::transaction(function () use ($assessment, $mappings) {
+            AssessmentGroupForm::query()->where('assessment_id', $assessment->id)->delete();
+
+            foreach ($mappings as $mapping) {
+                AssessmentGroupForm::query()->create([
+                    'assessment_id' => $assessment->id,
+                    'group_id' => $mapping['group_id'],
+                    'assessment_form_id' => $mapping['assessment_form_id'],
+                ]);
+            }
+        });
+
+        return $this->groupForms($assessment);
+    }
+
     public function assemble(
         AssembleFormsRequest $request,
         Assessment $assessment,
@@ -52,6 +117,17 @@ class AssessmentAssemblyController extends Controller
     ): JsonResponse {
         Gate::authorize('assemble', $assessment);
 
+        // Group-specific exam versions redesign: form_count is no longer a
+        // client-editable choice — the backend is authoritative. N assigned
+        // groups -> exactly N forms (one per group, see assessment_group_forms);
+        // zero assigned groups -> 1 form, preserving the historical open/
+        // unscoped-assessment behavior exactly. Whatever form_count the
+        // request happened to send (old clients, backward compatibility) is
+        // always overridden here, never merely validated against.
+        $options = $request->validated();
+        $groupCount = $assessment->groups()->count();
+        $options['form_count'] = $groupCount > 0 ? $groupCount : 1;
+
         // Phase S-1: seed is backend-owned. The normal Academic request omits
         // it entirely; the resolver reuses the persisted base seed for this
         // (assessment, delivery scope) if one already exists, or generates a
@@ -59,7 +135,6 @@ class AssessmentAssemblyController extends Controller
         // compatibility) always wins. DeterministicAssemblyService itself is
         // unchanged — it still just receives a plain positive int in
         // $options['seed'], exactly as before.
-        $options = $request->validated();
         $options['seed'] = $seedResolver->resolve(
             $assessment,
             $options['audience_key'],
@@ -81,7 +156,7 @@ class AssessmentAssemblyController extends Controller
         // needs without changing the assembler's own eager-loads. `$result['forms']`
         // may be a base Collection, so load per model rather than on the collection.
         $result['forms']->each(fn ($form) => $form->loadMissing([
-            'deliveryScope', 'assessment', 'formQuestions.question.topic',
+            'deliveryScope', 'assessment', 'formQuestions.question.topic', 'groupAssignment.group',
         ])->loadCount('attempts'));
 
         return $this->success([

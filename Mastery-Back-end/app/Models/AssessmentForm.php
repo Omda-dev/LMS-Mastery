@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class AssessmentForm extends Model
 {
@@ -43,6 +44,12 @@ class AssessmentForm extends Model
     public function attempts(): HasMany
     {
         return $this->hasMany(Attempt::class, 'form_id');
+    }
+
+    /** The single Group this form is assigned to for this assessment, if any (see assessment_group_forms). */
+    public function groupAssignment(): HasOne
+    {
+        return $this->hasOne(AssessmentGroupForm::class, 'assessment_form_id');
     }
 
     public function isDeliverable(): bool

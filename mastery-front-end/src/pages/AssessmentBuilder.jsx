@@ -117,10 +117,16 @@ const localInputToIso = (value) => {
   return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }
 
+// One-attempt-per-student redesign: attempt_limit/result_selection_rule are
+// deliberately absent here and never sent by submit() below — the backend
+// now defaults them itself for a new assessment (attempt_limit=1,
+// result_selection_rule='highest') and leaves an existing assessment's
+// values untouched on update (StoreAssessmentRequest validates both as
+// 'sometimes' — see AssessmentManagementController::store()/update()).
 const emptyAssessment = () => ({
   title: '', type: ASSESSMENT_TYPE.SESSION_QUIZ, form_count: 1,
-  randomize_item_order: true, randomize_option_order: true, duration_minutes: 45, attempt_limit: 1,
-  result_selection_rule: 'highest', result_release_mode: 'manual', scheduled_release_at: '',
+  randomize_item_order: true, randomize_option_order: true, duration_minutes: 45,
+  result_release_mode: 'manual', scheduled_release_at: '',
   available_from: '', last_allowed_start: '',
 })
 
@@ -197,7 +203,6 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
       ...form,
       form_count: Number(form.form_count),
       duration_minutes: form.duration_minutes ? Number(form.duration_minutes) : null,
-      attempt_limit: Number(form.attempt_limit),
       // TZ-1: convert the local datetime-local values back to UTC instants.
       scheduled_release_at: localInputToIso(form.scheduled_release_at),
       available_from: localInputToIso(form.available_from),
@@ -263,19 +268,18 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
 
       <section className="space-y-3 border-t border-slate-100 pt-5">
         <p className={sectionLabelClass}>Attempt &amp; Results</p>
+        {/* One-attempt-per-student redesign: Attempt limit / Result rule are
+            no longer shown — every student gets exactly one attempt, so
+            neither setting has anything to control any more. The backend
+            still accepts and stores both (attempt_limit defaults to 1,
+            result_selection_rule to 'highest') for API/data backward
+            compatibility with assessments created before this change. */}
+        <p className="text-[11px] font-semibold text-slate-400">Every student receives exactly one attempt.</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className={labelClass}>Duration (minutes)
             <input id="field-duration_minutes" min="1" type="number" placeholder="Untimed" value={form.duration_minutes || ''} onChange={set('duration_minutes')} className={cls('duration_minutes')} aria-invalid={Boolean(fieldErrors.duration_minutes) || undefined} aria-describedby={describedBy('duration_minutes')} />
             <span className="mt-1 block text-[10px] font-medium text-slate-400">Time starts when the student begins.</span>
             <FieldError id="field-duration_minutes-error" message={fieldErrors.duration_minutes} />
-          </label>
-          <label className={labelClass}>Attempt limit
-            <input id="field-attempt_limit" min="1" type="number" value={form.attempt_limit} onChange={set('attempt_limit')} className={cls('attempt_limit')} aria-invalid={Boolean(fieldErrors.attempt_limit) || undefined} aria-describedby={describedBy('attempt_limit')} />
-            <FieldError id="field-attempt_limit-error" message={fieldErrors.attempt_limit} />
-          </label>
-          <label className={labelClass}>Result rule
-            <select id="field-result_selection_rule" value={form.result_selection_rule} onChange={set('result_selection_rule')} className={cls('result_selection_rule')} aria-invalid={Boolean(fieldErrors.result_selection_rule) || undefined} aria-describedby={describedBy('result_selection_rule')}><option value="highest">Highest</option><option value="latest">Latest</option><option value="first">First</option></select>
-            <FieldError id="field-result_selection_rule-error" message={fieldErrors.result_selection_rule} />
           </label>
           <label className={labelClass}>Release mode
             <select id="field-result_release_mode" value={form.result_release_mode} onChange={set('result_release_mode')} className={cls('result_release_mode')} aria-invalid={Boolean(fieldErrors.result_release_mode) || undefined} aria-describedby={describedBy('result_release_mode')}><option value="manual">Manual</option><option value="immediate">Immediate</option><option value="scheduled">Scheduled</option></select>

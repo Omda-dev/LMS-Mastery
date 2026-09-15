@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Enums\RoleEnum;
 use App\Models\Assessment;
 use App\Models\AssessmentForm;
+use App\Models\AssessmentGroupForm;
 use App\Models\Enrollment;
 use App\Models\Group;
 use App\Models\Question;
@@ -136,6 +137,7 @@ class AssessmentGroupAccessTest extends TestCase
         $this->enroll($student, $group);
         [$assessment] = $this->assembledAssessment();
         $assessment->groups()->sync([$group->id]);
+        $this->mapGroupToForm($assessment, $group);
 
         Sanctum::actingAs($user, ['*']);
 
@@ -155,6 +157,7 @@ class AssessmentGroupAccessTest extends TestCase
         $enrollment = $this->enroll($student, $group);
         [$assessment] = $this->assembledAssessment();
         $assessment->groups()->sync([$group->id]);
+        $this->mapGroupToForm($assessment, $group);
 
         Sanctum::actingAs($user, ['*']);
 
@@ -181,6 +184,7 @@ class AssessmentGroupAccessTest extends TestCase
         $enrollment = $this->enroll($student, $group);
         [$assessment] = $this->assembledAssessment(['attempt_limit' => 2]);
         $assessment->groups()->sync([$group->id]);
+        $this->mapGroupToForm($assessment, $group);
 
         Sanctum::actingAs($user, ['*']);
 
@@ -228,6 +232,24 @@ class AssessmentGroupAccessTest extends TestCase
             'group_id' => $group->id,
             'status' => $status,
             'enrolled_at' => now(),
+        ]);
+    }
+
+    /**
+     * Group-specific exam versions redesign: once an assessment has assigned
+     * groups, a student's group must have an explicit assessment_group_forms
+     * mapping before they can start an attempt (AttemptLifecycleService::
+     * selectForm()) — this fixture assigns the assessment's own (single)
+     * assembled form to $group, mirroring what Form Assembly's Group -> Form
+     * UI would persist.
+     */
+    private function mapGroupToForm(Assessment $assessment, Group $group): void
+    {
+        $form = $assessment->forms()->firstOrFail();
+        AssessmentGroupForm::create([
+            'assessment_id' => $assessment->id,
+            'group_id' => $group->id,
+            'assessment_form_id' => $form->id,
         ]);
     }
 

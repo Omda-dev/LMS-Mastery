@@ -220,6 +220,24 @@ export const updateFormMarks = async (assessmentId, formId, items) =>
     body: { items },
   })
 
+// Group -> Form assignment (assessment_group_forms). `{ groups: [{group_id,
+// group_name, assessment_form_id}], mappings: [{group_id, assessment_form_id}] }`
+// — `groups` already carries every assigned group's current mapping (or
+// null) so the frontend can "clearly show unmapped groups" without a second
+// round trip.
+export const getGroupForms = async (assessmentId) =>
+  unwrapData(await apiRequest(`/api/assessments/${assessmentId}/group-forms`))
+
+// `mappings` is a FULL REPLACE of this assessment's group-form assignments —
+// [{ group_id, assessment_form_id }, ...]. Never mutates an already-started
+// attempt's own form (AttemptLifecycleService only reads this mapping when
+// creating a brand-new attempt).
+export const updateGroupForms = async (assessmentId, mappings) =>
+  unwrapData(await apiRequest(`/api/assessments/${assessmentId}/group-forms`, {
+    method: 'PUT',
+    body: { mappings },
+  }))
+
 export const startAttempt = async (assessmentId) =>
   asRecord(`/api/student/assessments/${assessmentId}/attempts`, { method: 'POST' })
 

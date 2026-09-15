@@ -97,7 +97,17 @@ class AttemptLifecycleApiTest extends TestCase
         Carbon::setTestNow();
     }
 
-    public function test_attempt_limit_and_round_robin_form_assignment_are_enforced(): void
+    /**
+     * Group-specific exam versions redesign: a zero-assigned-group assessment
+     * (this test's fixture never assigns groups) no longer round-robins
+     * across multiple forms for a single student's repeat attempts — every
+     * attempt now reuses the SAME single default form (the redesign's own
+     * explicit "zero assigned groups -> preserve backward-compatible open
+     * assessment behavior: the single default assembled form" rule). This
+     * intentionally replaces the old round-robin expectation; attempt_limit
+     * enforcement itself is unchanged and still covered below.
+     */
+    public function test_attempt_limit_is_enforced_and_zero_group_assessments_reuse_the_single_default_form(): void
     {
         [$user] = $this->student();
         [$assessment] = $this->assembledAssessment(['attempt_limit' => 2]);
@@ -110,7 +120,7 @@ class AttemptLifecycleApiTest extends TestCase
 
         $second = $this->postJson("/api/student/assessments/{$assessment->id}/attempts")
             ->assertCreated();
-        $this->assertNotSame($first->json('data.form_id'), $second->json('data.form_id'));
+        $this->assertSame($first->json('data.form_id'), $second->json('data.form_id'));
         $this->postJson('/api/student/attempts/' . $second->json('data.id') . '/submit')->assertOk();
 
         $this->postJson("/api/student/assessments/{$assessment->id}/attempts")

@@ -242,6 +242,15 @@ class AssessmentAssemblyApiTest extends TestCase
     /**
      * Section 13.5: an assembled form with a real student Attempt against it
      * cannot be regenerated to satisfy a changed form_count.
+     *
+     * Group-specific exam versions redesign: form_count is now always
+     * server-derived from assigned group count
+     * (AssessmentAssemblyController::assemble()), so this test assigns a
+     * SECOND group between the two assemble() calls to make the server
+     * derive form_count=2 the second time — reproducing the exact same
+     * "existing 1 form can't satisfy the new required count, but an attempt
+     * already locks it" scenario the old form_count=2 request body used to
+     * trigger directly.
      */
     public function test_assemble_via_http_reports_forms_in_use_when_attempts_exist(): void
     {
@@ -253,6 +262,10 @@ class AssessmentAssemblyApiTest extends TestCase
         $blueprint = $assessment->blueprint()->create(['total_marks' => 2]);
         $blueprint->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
         $blueprint->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+
+        $groupA = \App\Models\Group::create(['name' => 'Group A', 'status' => 'active']);
+        $groupB = \App\Models\Group::create(['name' => 'Group B', 'status' => 'active']);
+        $assessment->groups()->sync([$groupA->id]);
 
         $service = app(DeterministicAssemblyService::class);
         $first = $service->assemble($assessment, $admin, [
@@ -275,13 +288,19 @@ class AssessmentAssemblyApiTest extends TestCase
             'state' => 'in_progress',
         ]);
 
+        // A second group is now assigned — the server will derive
+        // form_count=2 on the next assemble() call, regardless of what the
+        // request body says.
+        $assessment->groups()->sync([$groupA->id, $groupB->id]);
+
         Sanctum::actingAs($admin, ['*']);
         // Same explicit seed (always honoured — AssemblySeedResolver) so the
         // locked form (seed 555000) falls inside this request's own lookup
-        // range; requesting 2 forms instead of the existing 1 means the
-        // existing set can neither be reused as-is nor regenerated.
+        // range; the server-derived form_count=2 (2 assigned groups) instead
+        // of the existing 1 means the existing set can neither be reused as-is
+        // nor regenerated.
         $this->postJson("/api/assessments/{$assessment->id}/assemble", [
-            'audience_key' => 'local-test', 'form_count' => 2, 'seed' => 555,
+            'audience_key' => 'local-test', 'seed' => 555,
         ])
             ->assertStatus(409)
             ->assertJsonPath('code', 'bank_gap')
