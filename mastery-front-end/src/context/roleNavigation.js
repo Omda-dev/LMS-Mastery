@@ -51,7 +51,6 @@ export const ROLE_MENUS = {
     { id: 'academic-materials', label: 'Materials' },
     { id: 'academic-users', label: 'User Assign' },
     { id: 'academic-smart-groups', label: 'Smart Group' },
-    { id: 'instructor-session-release', label: 'Session release' },
     { id: 'question-bank', label: 'Question Bank' },
     { id: 'question-review', label: 'Question review' },
     { id: 'assessment-builder', label: 'Assessment Builder' },
@@ -63,7 +62,6 @@ export const ROLE_MENUS = {
     { id: 'system-users', label: 'User Management' },
     { id: 'system-health', label: 'System Health' },
     { id: 'system-security', label: 'Security & Audit' },
-    { id: 'instructor-session-release', label: 'Session release' },
     { id: 'system-settings', label: 'Platform settings' },
   ],
 }

@@ -1,5 +1,5 @@
 import { apiRequest } from './http'
-import { unwrapData, unwrapItems, unwrapRecord } from './unwrap'
+import { collectionFrom, unwrapData, unwrapItems, unwrapRecord } from './unwrap'
 
 const queryString = (filters = {}) => {
   const entries = Object.entries(filters).filter(([, value]) => value !== undefined && value !== null && value !== '')
@@ -33,8 +33,11 @@ export const rejectGradeProposal = async (proposalId, { reason, manual_marks }) 
 export const getWeaknessMap = async (threshold = 60) =>
   unwrapItems(await apiRequest(`/api/instructor/mastery/weakness-map${queryString({ threshold })}`))
 
-export const listSmartGroups = async () =>
-  unwrapItems(await apiRequest('/api/instructor/smart-groups'))
+// Returns { items, meta } rather than a bare array: this endpoint paginates at
+// 15 by default, and without meta.total the page cannot tell a complete list
+// from a truncated one.
+export const listSmartGroups = async (params = {}) =>
+  collectionFrom(await apiRequest(`/api/instructor/smart-groups${queryString(params)}`))
 
 export const createSmartGroup = async (group) =>
   unwrapRecord(await apiRequest('/api/instructor/smart-groups', {
@@ -44,6 +47,11 @@ export const createSmartGroup = async (group) =>
 
 export const listScopeStudents = async () =>
   unwrapItems(await apiRequest('/api/instructor/smart-groups/students'))
+
+// The list endpoint loads rules but not evaluations; this one loads both, so it
+// is what the run history asks for when a card is expanded.
+export const getSmartGroup = async (groupId) =>
+  unwrapRecord(await apiRequest(`/api/instructor/smart-groups/${groupId}`))
 
 export const updateSmartGroup = async (groupId, body) =>
   unwrapRecord(await apiRequest(`/api/instructor/smart-groups/${groupId}`, {

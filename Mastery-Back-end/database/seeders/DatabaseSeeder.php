@@ -27,6 +27,13 @@ class DatabaseSeeder extends Seeder
             // broken. Both are safe to re-run.
             $this->call(GroupLearningPathSeeder::class);
             $this->call(DiplomaSessionContentSeeder::class);
+
+            // Smart Group rules read mastery scores and attempts. Without a
+            // spread of both, every rule an instructor builds previews as zero
+            // matches, which reads as a broken screen rather than an empty one.
+            // Runs last because it reads the topic, course and CRM group the
+            // seeders above create. Safe to re-run.
+            $this->call(SmartGroupDemoSeeder::class);
         }
 
     }
