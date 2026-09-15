@@ -1,0 +1,287 @@
+<?php
+
+namespace App\Services\Planning;
+
+use App\Enums\DailyPlanItemStatus;
+use App\Models\CourseSession;
+use App\Models\DailyPlan;
+use App\Models\DailyPlanItem;
+use App\Models\Student;
+use Carbon\CarbonInterface;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+class DailyPlanGenerationService
+{
+    public function __construct(
+        private readonly DailyPlanContextBuilder $contextBuilder,
+        private readonly DailyPlanPriorityEngine $priorityEngine,
+        private readonly DailyPlanAiClient $aiClient,
+        private readonly DailyPlanValidator $validator,
+    ) {
+    }
+
+    /**
+     * Generate or retrieve today's daily plan for a student.
+     */
+    public function getOrCreateForDate(Student $student, CarbonInterface|string|null $targetDate = null): DailyPlan
+    {
+        $date = $targetDate ? Carbon::parse($targetDate)->toDateString() : now()->toDateString();
+
+        $existing = DailyPlan::query()
+            ->where('student_id', $student->id)
+            ->where('plan_date', $date)
+            ->with(['items.session'])
+            ->first();
+
+        if ($existing) {
+            return $existing;
+        }
+
+        return $this->generateForDate($student, $date, forceRegenerate: false);
+    }
+
+    /**
+     * Generate a Daily Plan for ONE target date only.
+     */
+    public function generateForDate(
+        Student $student,
+        CarbonInterface|string|null $targetDate = null,
+        bool $forceRegenerate = false
+    ): DailyPlan {
+        $date = $targetDate ? Carbon::parse($targetDate)->toDateString() : now()->toDateString();
+        $capacity = $student->available_minutes_per_day !== null
+            ? (int) $student->available_minutes_per_day
+            : (int) config('daily_plan.default_daily_minutes', 120);
+
+        // 1. Build today's normalized planning context
+        $context = $this->contextBuilder->build($student, $date);
+
+        // 2. Attempt AI generation if enabled
+        $selectedItems = null;
+        $aiPayload = $this->aiClient->generate($context);
+
+        if ($aiPayload !== null) {
+            $validation = $this->validator->validate($aiPayload, $student, $date, $context);
+            if ($validation['valid'] && ! empty($validation['items'])) {
+                $selectedItems = $validation['items'];
+            } else {
+                Log::info('DailyPlanGenerationService: AI response invalid or exceeded capacity, using deterministic fallback', [
+                    'errors' => $validation['errors'],
+                ]);
+            }
+        }
+
+        // 3. Fallback: Deterministic selection if AI is disabled, failed, or invalid
+        if ($selectedItems === null) {
+            $selectedItems = $this->generateDeterministicPlanItems($context, $capacity);
+        }
+
+        // 4. Authoritatively persist the plan and items
+        return DB::transaction(function () use ($student, $date, $capacity, $selectedItems) {
+            $plan = DailyPlan::query()->firstOrNew([
+                'student_id' => $student->id,
+                'plan_date' => $date,
+            ]);
+
+            $plan->capacity_minutes = $capacity;
+            $plan->status = 'active';
+
+            // Calculate total planned minutes
+            $totalMinutes = array_sum(array_column($selectedItems, 'estimated_minutes'));
+            $plan->total_minutes = $totalMinutes;
+            $plan->save();
+
+            // Handle regeneration: clear existing pending items that are not pinned,
+            // while preserving completed, skipped, or pinned items
+            $existingPinnedItemKeys = DailyPlanItem::query()
+                ->where('plan_id', $plan->id)
+                ->where('is_pinned', true)
+                ->pluck('id')
+                ->all();
+
+            DailyPlanItem::query()
+                ->where('plan_id', $plan->id)
+                ->where('status', DailyPlanItemStatus::PENDING->value)
+                ->where('is_pinned', false)
+                ->delete();
+
+            // Persist the items
+            foreach ($selectedItems as $item) {
+                // If this session is already pinned on this plan, keep existing record
+                if (! empty($item['session_id'])) {
+                    $existingItem = DailyPlanItem::query()
+                        ->where('plan_id', $plan->id)
+                        ->where('session_id', $item['session_id'])
+                        ->first();
+
+                    if ($existingItem) {
+                        // Don't duplicate item
+                        continue;
+                    }
+                }
+
+                DailyPlanItem::query()->create([
+                    'plan_id' => $plan->id,
+                    'session_id' => $item['session_id'] ?? null,
+                    'module_id' => $item['module_id'] ?? null,
+                    'scheduled_date' => $date,
+                    'activity_type' => $item['activity_type'] ?? 'practice',
+                    'priority' => $item['priority'] ?? null,
+                    'estimated_minutes' => $item['estimated_minutes'] ?? 30,
+                    'status' => DailyPlanItemStatus::PENDING->value,
+                    'is_pinned' => (bool) ($item['is_pinned'] ?? false),
+                    'pinned_by' => $item['pinned_by'] ?? null,
+                    'pinned_at' => $item['pinned_at'] ?? null,
+                ]);
+            }
+
+            // Recalculate total minutes based on saved items
+            $actualTotal = (int) $plan->items()->sum('estimated_minutes');
+            $plan->update(['total_minutes' => $actualTotal]);
+
+            return $plan->fresh()->loadMissing(['items.session']);
+        });
+    }
+
+    /**
+     * Deterministic plan item generation based on authoritative priority and capacity.
+     *
+     * @param array<string, mixed> $context
+     * @return array<int, array<string, mixed>>
+     */
+    public function generateDeterministicPlanItems(array $context, int $capacity): array
+    {
+        if ($capacity <= 0) {
+            return [];
+        }
+
+        $candidates = [];
+
+        // 1. Pinned items MUST be scheduled
+        foreach ($context['pinned_items'] ?? [] as $pinned) {
+            $candidates[] = [
+                'session_id' => $pinned['session_id'] ?? null,
+                'module_id' => $pinned['module_id'] ?? null,
+                'activity_type' => $pinned['activity_type'] ?? 'practice',
+                'estimated_minutes' => (int) ($pinned['estimated_minutes'] ?? 30),
+                'priority' => 0,
+                'is_pinned' => true,
+                'is_unfinished' => false,
+                'sort_weight' => -100, // Top priority
+            ];
+        }
+
+        // 2. Unfinished items from previous days
+        foreach ($context['unfinished_items'] ?? [] as $unfinished) {
+            // Avoid duplicate with pinned items
+            $sessionId = $unfinished['session_id'] ?? null;
+            if ($sessionId && $this->containsSession($candidates, $sessionId)) {
+                continue;
+            }
+
+            $candidates[] = [
+                'session_id' => $sessionId,
+                'module_id' => $unfinished['module_id'] ?? null,
+                'activity_type' => $unfinished['activity_type'] ?? 'practice',
+                'estimated_minutes' => (int) ($unfinished['estimated_minutes'] ?? 30),
+                'priority' => 0,
+                'is_pinned' => (bool) ($unfinished['is_pinned'] ?? false),
+                'is_unfinished' => true,
+                'sort_weight' => -50,
+            ];
+        }
+
+        // 3. Shifted items for today
+        foreach ($context['shifted_items'] ?? [] as $shifted) {
+            $sessionId = $shifted['session_id'] ?? null;
+            if ($sessionId && $this->containsSession($candidates, $sessionId)) {
+                continue;
+            }
+
+            $candidates[] = [
+                'session_id' => $sessionId,
+                'module_id' => $shifted['module_id'] ?? null,
+                'activity_type' => $shifted['activity_type'] ?? 'practice',
+                'estimated_minutes' => (int) ($shifted['estimated_minutes'] ?? 30),
+                'priority' => $shifted['priority'] ?? 0,
+                'is_pinned' => (bool) ($shifted['is_pinned'] ?? false),
+                'is_unfinished' => false,
+                'sort_weight' => -25,
+            ];
+        }
+
+        // 4. Eligible sessions from learning path
+        foreach ($context['sessions'] ?? [] as $session) {
+            $sessionId = $session['session_id'] ?? null;
+            if ($sessionId && $this->containsSession($candidates, $sessionId)) {
+                continue;
+            }
+
+            $priority = $session['priority'] ?? null;
+            $priorityWeight = $priority !== null ? (int) $priority * 10 : 99;
+
+            $candidates[] = [
+                'session_id' => $sessionId,
+                'module_id' => $session['module_id'] ?? null,
+                'activity_type' => $session['activity_type'] ?? 'practice',
+                'estimated_minutes' => (int) ($session['estimated_minutes'] ?? 30),
+                'priority' => $priority,
+                'is_pinned' => false,
+                'is_unfinished' => false,
+                'sort_weight' => $priorityWeight,
+            ];
+        }
+
+        // Deterministic sort: sort_weight ascending, then priority ascending, then session_id ascending
+        usort($candidates, function ($a, $b) {
+            if ($a['sort_weight'] !== $b['sort_weight']) {
+                return $a['sort_weight'] <=> $b['sort_weight'];
+            }
+
+            $pA = $a['priority'] ?? 99;
+            $pB = $b['priority'] ?? 99;
+            if ($pA !== $pB) {
+                return $pA <=> $pB;
+            }
+
+            return strcmp((string) ($a['session_id'] ?? ''), (string) ($b['session_id'] ?? ''));
+        });
+
+        // Pack into capacity
+        $packed = [];
+        $accumulatedMinutes = 0;
+
+        foreach ($candidates as $candidate) {
+            $itemDuration = $candidate['estimated_minutes'];
+
+            // Pinned items must always be included (or take whatever room exists)
+            if ($candidate['is_pinned'] || ($accumulatedMinutes + $itemDuration <= $capacity)) {
+                $packed[] = [
+                    'session_id' => $candidate['session_id'],
+                    'module_id' => $candidate['module_id'],
+                    'activity_type' => $candidate['activity_type'],
+                    'priority' => $candidate['priority'],
+                    'estimated_minutes' => $itemDuration,
+                    'is_pinned' => $candidate['is_pinned'],
+                    'status' => 'pending',
+                ];
+                $accumulatedMinutes += $itemDuration;
+            }
+        }
+
+        return $packed;
+    }
+
+    private function containsSession(array $candidates, mixed $sessionId): bool
+    {
+        foreach ($candidates as $c) {
+            if (! empty($c['session_id']) && (string) $c['session_id'] === (string) $sessionId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

@@ -56,6 +56,46 @@ class StoreLearningMaterialRequest extends FormRequest
         ];
     }
 
+    public function withValidator($validator): void
+    {
+        $validator->after(function ($validator) {
+            $files = $this->file('files') ?: ($this->file('file') ? [$this->file('file')] : []);
+            $dangerousMimes = [
+                'application/x-dosexec',
+                'application/x-msdownload',
+                'application/x-executable',
+                'application/x-elf',
+                'application/x-sharedlib',
+                'application/x-mach-binary',
+                'application/octet-stream-executable',
+            ];
+
+            foreach ($files as $file) {
+                if (! $file instanceof \Illuminate\Http\UploadedFile) {
+                    continue;
+                }
+
+                if ($file->getSize() <= 0) {
+                    $validator->errors()->add('file', 'Empty files cannot be uploaded as learning materials.');
+                    return;
+                }
+
+                $mime = strtolower((string) $file->getMimeType());
+                if (in_array($mime, $dangerousMimes, true)) {
+                    $validator->errors()->add('file', 'Executable and binary program files are not allowed.');
+                    return;
+                }
+
+                $ext = strtolower($file->getClientOriginalExtension());
+                // Specific consistency check for PDF
+                if ($ext === 'pdf' && ! str_contains($mime, 'pdf') && ! str_contains($mime, 'octet-stream')) {
+                    $validator->errors()->add('file', 'The uploaded file content does not match a valid PDF document.');
+                    return;
+                }
+            }
+        });
+    }
+
     public function messages(): array
     {
         return [

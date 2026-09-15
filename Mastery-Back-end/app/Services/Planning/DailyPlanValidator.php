@@ -1,0 +1,152 @@
+<?php
+
+namespace App\Services\Planning;
+
+use App\Models\CourseSession;
+use App\Models\Module;
+use App\Models\Student;
+
+class DailyPlanValidator
+{
+    /**
+     * Validate an AI or candidate plan payload against authoritative backend rules.
+     *
+     * @param array<string, mixed> $payload
+     * @param array<string, mixed> $context
+     * @return array{valid: bool, items: array<int, array<string, mixed>>, total_minutes: int, errors: array<int, string>}
+     */
+    public function validate(array $payload, Student $student, string $targetDate, array $context): array
+    {
+        $errors = [];
+        $validatedItems = [];
+        $totalMinutes = 0;
+        $capacity = $student->available_minutes_per_day !== null
+            ? (int) $student->available_minutes_per_day
+            : (int) config('daily_plan.default_daily_minutes', 120);
+
+        // 1. Date check
+        $planDate = $payload['date'] ?? null;
+        if ($planDate !== $targetDate) {
+            $errors[] = "Plan date '{$planDate}' does not match target date '{$targetDate}'.";
+        }
+
+        $items = $payload['items'] ?? [];
+        if (! is_array($items)) {
+            return [
+                'valid' => false,
+                'items' => [],
+                'total_minutes' => 0,
+                'errors' => ['Items must be an array.'],
+            ];
+        }
+
+        // Build lookup sets from context
+        $eligibleSessionIds = [];
+        foreach ($context['sessions'] ?? [] as $s) {
+            if (! empty($s['session_id'])) {
+                $eligibleSessionIds[(string) $s['session_id']] = $s;
+            }
+        }
+        foreach ($context['unfinished_items'] ?? [] as $u) {
+            if (! empty($u['session_id'])) {
+                $eligibleSessionIds[(string) $u['session_id']] = $u;
+            }
+        }
+        foreach ($context['pinned_items'] ?? [] as $p) {
+            if (! empty($p['session_id'])) {
+                $eligibleSessionIds[(string) $p['session_id']] = $p;
+            }
+        }
+
+        $pinnedLookup = [];
+        foreach ($context['pinned_items'] ?? [] as $p) {
+            $key = (string) ($p['session_id'] ?? $p['plan_item_id'] ?? '');
+            if ($key !== '') {
+                $pinnedLookup[$key] = $p;
+            }
+        }
+
+        $seenSessions = [];
+
+        foreach ($items as $idx => $item) {
+            if (! is_array($item)) {
+                $errors[] = "Item at index {$idx} must be an object.";
+                continue;
+            }
+
+            $sessionId = $item['session_id'] ?? null;
+            $moduleId = $item['module_id'] ?? null;
+            $estimatedMinutes = (int) ($item['estimated_minutes'] ?? $item['duration_minutes'] ?? 30);
+            $activityType = (string) ($item['activity_type'] ?? 'practice');
+
+            // Validate estimated duration
+            if ($estimatedMinutes <= 0 || $estimatedMinutes > 480) {
+                $errors[] = "Invalid duration {$estimatedMinutes} at index {$idx}.";
+                continue;
+            }
+
+            // Validate session_id
+            if ($sessionId !== null) {
+                $sessionKey = (string) $sessionId;
+
+                // Check for duplicates
+                if (isset($seenSessions[$sessionKey])) {
+                    $errors[] = "Duplicate session_id {$sessionId} at index {$idx}.";
+                    continue;
+                }
+                $seenSessions[$sessionKey] = true;
+
+                // AI cannot invent session IDs: must exist in eligible context
+                if (! isset($eligibleSessionIds[$sessionKey])) {
+                    $errors[] = "Session ID '{$sessionId}' is not eligible or accessible for student {$student->id}.";
+                    continue;
+                }
+            }
+
+            // Validate module_id if present
+            if ($moduleId !== null && (! is_numeric($moduleId) || (int) $moduleId <= 0)) {
+                $errors[] = "Invalid module_id '{$moduleId}' at index {$idx}.";
+                continue;
+            }
+
+            // Authoritative priority from context or DB rules (AI cannot override)
+            $authoritativePriority = null;
+            if ($sessionId !== null && isset($eligibleSessionIds[(string) $sessionId])) {
+                $authoritativePriority = $eligibleSessionIds[(string) $sessionId]['priority'] ?? null;
+            }
+            if ($authoritativePriority === null && isset($item['priority']) && in_array((int) $item['priority'], [0, 1, 2], true)) {
+                $authoritativePriority = (int) $item['priority'];
+            }
+
+            // Authoritative pinned state: AI cannot set or remove pinned state
+            $isPinned = false;
+            if ($sessionId !== null && isset($pinnedLookup[(string) $sessionId])) {
+                $isPinned = true;
+            }
+
+            $totalMinutes += $estimatedMinutes;
+
+            $validatedItems[] = [
+                'session_id' => $sessionId,
+                'module_id' => $moduleId ? (int) $moduleId : null,
+                'activity_type' => $activityType,
+                'priority' => $authoritativePriority,
+                'estimated_minutes' => $estimatedMinutes,
+                'is_pinned' => $isPinned,
+                'status' => 'pending',
+            ];
+        }
+
+        // Capacity constraint validation
+        if ($totalMinutes > $capacity) {
+            $errors[] = "Total planned minutes ({$totalMinutes}) exceeds student capacity ({$capacity}).";
+        }
+
+        return [
+            'valid' => empty($errors),
+            'items' => $validatedItems,
+            'total_minutes' => $totalMinutes,
+            'errors' => $errors,
+        ];
+    }
+}

@@ -35,6 +35,8 @@ class GradingController extends Controller
             ])
             ->latest();
 
+        $perPage = max(1, min((int) $request->integer('per_page', 15), 100));
+
         if (! $this->scopeGuard->isPrivilegedAdmin($request->user())) {
             $studentIds = $this->scopeGuard->studentIdsInScope($request->user());
             if ($studentIds === []) {
@@ -43,7 +45,7 @@ class GradingController extends Controller
                     'meta' => [
                         'current_page' => 1,
                         'last_page' => 1,
-                        'per_page' => (int) $request->input('per_page', 15),
+                        'per_page' => $perPage,
                         'total' => 0,
                     ],
                 ], 'Grading queue retrieved successfully');
@@ -55,7 +57,7 @@ class GradingController extends Controller
             );
         }
 
-        $answers = $query->paginate((int) $request->input('per_page', 15));
+        $answers = $query->paginate($perPage);
 
         return $this->success([
             'items' => AttemptAnswerResource::collection($answers)->resolve(),

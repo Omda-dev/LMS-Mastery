@@ -12,15 +12,18 @@ class DailyPlanItem extends Model
 
     protected $fillable = [
         'plan_id',
-        'scheduled_date',
+        'session_id',
         'module_id',
+        'scheduled_date',
         'activity_type',
-        'duration_minutes',
         'priority',
-        'reason',
-        'source_exam_id',
-        'generated_practice_exam_id',
+        'estimated_minutes',
         'status',
+        'skip_reason',
+        'shifted_to_date',
+        'is_pinned',
+        'pinned_by',
+        'pinned_at',
         'completed_at',
     ];
 
@@ -28,15 +31,39 @@ class DailyPlanItem extends Model
     {
         return [
             'scheduled_date' => 'date',
+            'shifted_to_date' => 'date',
             'completed_at' => 'datetime',
+            'pinned_at' => 'datetime',
             'module_id' => 'integer',
-            'duration_minutes' => 'integer',
+            'estimated_minutes' => 'integer',
             'priority' => 'integer',
+            'is_pinned' => 'boolean',
+            'status' => \App\Enums\DailyPlanItemStatus::class,
         ];
     }
 
     public function plan(): BelongsTo
     {
         return $this->belongsTo(DailyPlan::class, 'plan_id');
+    }
+
+    public function session(): BelongsTo
+    {
+        return $this->belongsTo(CourseSession::class, 'session_id');
+    }
+
+    public function pinnedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'pinned_by');
+    }
+
+    public function getDurationMinutesAttribute(): ?int
+    {
+        return $this->estimated_minutes;
+    }
+
+    public function setDurationMinutesAttribute(?int $value): void
+    {
+        $this->attributes['estimated_minutes'] = $value;
     }
 }

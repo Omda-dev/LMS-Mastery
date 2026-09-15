@@ -49,7 +49,7 @@ class LearningPathService
         return Course::query()->first();
     }
 
-    public function getCourseSessions(Group $group): Collection
+    public function getCourseSessions(Group $group, bool $withTopics = false): Collection
     {
         $course = $this->getGroupCourse($group);
         if (! $course) {
@@ -61,15 +61,42 @@ class LearningPathService
             return CourseSession::query()->whereRaw('1 = 0')->get();
         }
 
-        return CourseSession::query()
+        $query = CourseSession::query()
             ->where('course_id', $course->id)
             ->where('is_active', true)
-            ->orderBy('sequence')
-            ->get();
+            ->orderBy('sequence');
+
+        if ($withTopics) {
+            $query->with('topics');
+        }
+
+        return $query->get();
     }
 
-    public function canAccessSession(Student $student, Group $group, CourseSession $session): bool
+    public function canAccessSession(Student $student, Group $group, CourseSession $session, ?array $context = null): bool
     {
+        if ($context !== null) {
+            if (! ($context['is_enrolled'] ?? true)) {
+                return false;
+            }
+
+            $groupSession = $context['group_sessions']->get($session->id);
+            if (! $groupSession || $groupSession->instructor_status !== InstructorSessionStatus::ENDED) {
+                return false;
+            }
+
+            $checkpoints = $context['unlock_checkpoints_map']->get($session->id, collect());
+            foreach ($checkpoints as $checkpoint) {
+                if ($checkpoint->is_required) {
+                    if (! $this->hasPassedCheckpoint($student, $checkpoint, $context['attempts_by_assessment'] ?? null)) {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
         if (! $this->isStudentInGroup($student, $group)) {
             return false;
         }
@@ -98,8 +125,27 @@ class LearningPathService
         return true;
     }
 
-    public function hasPassedCheckpoint(Student $student, LearningCheckpoint $checkpoint): bool
+    public function hasPassedCheckpoint(Student $student, LearningCheckpoint $checkpoint, mixed $attemptsByAssessment = null): bool
     {
+        if ($attemptsByAssessment !== null) {
+            $attempts = $attemptsByAssessment instanceof Collection
+                ? ($attemptsByAssessment->get($checkpoint->assessment_id) ?? collect())
+                : (is_array($attemptsByAssessment) ? ($attemptsByAssessment[$checkpoint->assessment_id] ?? collect()) : collect());
+
+            if ($attempts->isEmpty()) {
+                return false;
+            }
+
+            foreach ($attempts as $attempt) {
+                $score = (float) ($attempt->score ?? 0);
+                if ($score >= (float) $checkpoint->pass_percentage) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         $attempts = Attempt::query()
             ->where('student_id', $student->id)
             ->where('assessment_id', $checkpoint->assessment_id)
@@ -123,6 +169,10 @@ class LearningPathService
     public function getStudentLearningPath(Student $student, Group $group): array
     {
         $sessions = $this->getCourseSessions($group);
+        $sessionIds = $sessions->pluck('id');
+
+        $isEnrolled = $this->isStudentInGroup($student, $group);
+
         $groupSessions = GroupSession::query()
             ->where('group_id', $group->id)
             ->get()
@@ -135,14 +185,43 @@ class LearningPathService
             ->keyBy('course_session_id');
 
         $playlistItems = PlaylistItem::query()
-            ->whereIn('course_session_id', $sessions->pluck('id'))
+            ->whereIn('course_session_id', $sessionIds)
             ->get()
             ->keyBy('course_session_id');
 
         $checkpointsMap = LearningCheckpoint::query()
-            ->whereIn('trigger_session_id', $sessions->pluck('id'))
+            ->whereIn('trigger_session_id', $sessionIds)
             ->get()
             ->groupBy('trigger_session_id');
+
+        $unlockCheckpointsMap = LearningCheckpoint::query()
+            ->whereIn('unlocks_session_id', $sessionIds)
+            ->get()
+            ->groupBy('unlocks_session_id');
+
+        $allAssessmentIds = $checkpointsMap->flatten()
+            ->concat($unlockCheckpointsMap->flatten())
+            ->pluck('assessment_id')
+            ->unique()
+            ->filter()
+            ->values()
+            ->all();
+
+        $attemptsByAssessment = empty($allAssessmentIds)
+            ? collect()
+            : Attempt::query()
+                ->where('student_id', $student->id)
+                ->whereIn('assessment_id', $allAssessmentIds)
+                ->whereIn('state', ['submitted', 'graded'])
+                ->get()
+                ->groupBy('assessment_id');
+
+        $preloadedContext = [
+            'is_enrolled' => $isEnrolled,
+            'group_sessions' => $groupSessions,
+            'unlock_checkpoints_map' => $unlockCheckpointsMap,
+            'attempts_by_assessment' => $attemptsByAssessment,
+        ];
 
         $items = [];
         $completedCount = 0;
@@ -155,7 +234,7 @@ class LearningPathService
                 $releasedCount++;
             }
 
-            $accessible = $this->canAccessSession($student, $group, $session);
+            $accessible = $this->canAccessSession($student, $group, $session, $preloadedContext);
             $sProgress = $progresses->get($session->id);
 
             $progressStatus = $sProgress ? $sProgress->status->value : ($accessible ? 'available' : 'locked');
@@ -182,7 +261,7 @@ class LearningPathService
             $cps = $checkpointsMap->get($session->id);
             if ($cps && $cps->isNotEmpty()) {
                 $cp = $cps->first();
-                $passed = $this->hasPassedCheckpoint($student, $cp);
+                $passed = $this->hasPassedCheckpoint($student, $cp, $attemptsByAssessment);
                 $checkpointData = [
                     'id' => $cp->id,
                     'assessment_id' => $cp->assessment_id,

@@ -47,7 +47,7 @@ class UserController extends Controller
             ->when($request->filled('status'), function ($query) use ($request) {
                 $query->where('status', $request->string('status')->value());
             })
-            ->paginate((int) $request->integer('per_page', 100));
+            ->paginate(max(1, min((int) $request->integer('per_page', 100), 100)));
 
         return $this->success([
             'items' => UserResource::collection($users)->resolve(),

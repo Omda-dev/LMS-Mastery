@@ -159,7 +159,8 @@ class AcademicStructureApiTest extends TestCase
         $response->assertJsonCount(2, 'data.course_nodes');
         $response->assertJsonCount(2, 'data.course_nodes.0.session_nodes');
 
-        $diploma = AcademicNode::where('level', 'diploma')->where('title', 'Full Stack')->firstOrFail();
+        $diplomaId = $response->json('data.id');
+        $diploma = AcademicNode::where('level', 'diploma')->where('id', $diplomaId)->firstOrFail();
         $this->assertDatabaseHas('academic_nodes', ['parent_id' => $diploma->id, 'level' => 'course', 'title' => 'Course 1']);
 
         $course = AcademicNode::where('level', 'course')->where('title', 'Course 1')->firstOrFail();

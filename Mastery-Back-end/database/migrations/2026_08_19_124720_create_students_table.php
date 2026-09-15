@@ -26,6 +26,9 @@ return new class extends Migration
                 'graduated',
             ])->default('active');
 
+            $table->json('available_study_days')->nullable();
+            $table->unsignedInteger('available_minutes_per_day')->default(120);
+
             $table->timestamps();
 
             $table->index('status');

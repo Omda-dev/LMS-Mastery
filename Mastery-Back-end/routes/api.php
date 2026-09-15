@@ -8,6 +8,8 @@ use App\Http\Controllers\Api\Student\GroupController;
 use App\Http\Controllers\Api\Student\MasteryController as StudentMasteryController;
 use App\Http\Controllers\Api\Student\ProfileController;
 use App\Http\Controllers\Api\Student\RevisionPlanController;
+use App\Http\Controllers\Api\Student\DailyPlanController as StudentDailyPlanController;
+use App\Http\Controllers\Api\Instructor\InstructorDailyPlanController;
 use App\Http\Controllers\Api\Student\SubmissionController;
 use App\Http\Controllers\Api\Instructor\SessionController;
 use App\Http\Controllers\Api\Instructor\MasteryController as InstructorMasteryController;
@@ -83,6 +85,7 @@ Route::get('/sanctum/csrf-cookie', [\Laravel\Sanctum\Http\Controllers\CsrfCookie
 Route::prefix('auth')->name('auth.')->group(function () {
     Route::post('/register', [AuthController::class, 'register'])->name('register');
     Route::post('/login', [AuthController::class, 'login'])->name('login');
+    Route::post('/refresh', [AuthController::class, 'refresh'])->name('refresh');
     Route::post('/mfa/verify', [AuthController::class, 'verifyMfa'])->name('mfa.verify');
     Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->name('forgot-password');
     Route::post('/reset-password', [AuthController::class, 'resetPassword'])->name('reset-password');
@@ -121,6 +124,15 @@ Route::middleware([
     Route::get('/revision-plan', [RevisionPlanController::class, 'index'])->name('revision-plan.index');
     Route::post('/revision-plan/items', [RevisionPlanController::class, 'storeItem'])->name('revision-plan.items.store');
     Route::get('/revision-plan/{plan}', [RevisionPlanController::class, 'show'])->name('revision-plan.show');
+
+    Route::get('/daily-plan', [StudentDailyPlanController::class, 'index'])->name('daily-plan.index');
+    Route::post('/daily-plan/generate', [StudentDailyPlanController::class, 'generate'])->name('daily-plan.generate');
+    Route::get('/daily-plan/availability', [StudentDailyPlanController::class, 'getAvailability'])->name('daily-plan.availability.get');
+    Route::put('/daily-plan/availability', [StudentDailyPlanController::class, 'updateAvailability'])->name('daily-plan.availability.update');
+    Route::patch('/daily-plan/items/{item}/done', [StudentDailyPlanController::class, 'done'])->name('daily-plan.items.done');
+    Route::patch('/daily-plan/items/{item}/skip', [StudentDailyPlanController::class, 'skip'])->name('daily-plan.items.skip');
+    Route::patch('/daily-plan/items/{item}/shift', [StudentDailyPlanController::class, 'shift'])->name('daily-plan.items.shift');
+    Route::delete('/daily-plan/items/{item}', [StudentDailyPlanController::class, 'destroy'])->name('daily-plan.items.destroy');
     Route::get('/practice/questions', [PracticeQuestionController::class, 'index'])->name('practice.questions');
     // Integration-audit Step 5: the correct answer is only ever returned from
     // this per-question reveal route (called after the student has already
@@ -205,6 +217,9 @@ Route::middleware('auth:sanctum')
         Route::delete('smart-groups/{group}', [SmartGroupController::class, 'destroy']);
         Route::post('smart-groups/{group}/members', [SmartGroupController::class, 'members']);
         Route::post('smart-groups/{group}/evaluate', [SmartGroupController::class, 'evaluate']);
+
+        Route::post('daily-plan/items/{item}/pin', [InstructorDailyPlanController::class, 'pin']);
+        Route::post('daily-plan/items/{item}/unpin', [InstructorDailyPlanController::class, 'unpin']);
     });
 
 Route::middleware(['auth:sanctum', 'role:'.$academicStaffRoles])->group(function () {
@@ -262,6 +277,7 @@ Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::A
     ->name('ai.smart-groups.store');
 
 Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
+    Route::get('/telemetry', [\App\Http\Controllers\Api\Chatbot\ChatbotTelemetryController::class, 'index']);
     Route::post('/threads', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'store']);
     Route::get('/threads', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'index']);
     Route::get('/threads/{thread}', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'show']);

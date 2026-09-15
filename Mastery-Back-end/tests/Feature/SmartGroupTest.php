@@ -379,10 +379,9 @@ class SmartGroupTest extends TestCase
         // 1. DailyPlan & DailyPlanItem
         $plan = \App\Models\DailyPlan::query()->create([
             'student_id' => $student->id,
-            'week_start' => now()->startOfWeek()->toDateString(),
-            'week_end' => now()->endOfWeek()->toDateString(),
-            'available_hours_per_week' => 12.50,
-            'total_minutes' => 750,
+            'plan_date' => now()->toDateString(),
+            'capacity_minutes' => 120,
+            'total_minutes' => 45,
             'status' => 'active',
         ]);
 
@@ -391,10 +390,8 @@ class SmartGroupTest extends TestCase
             'scheduled_date' => now()->toDateString(),
             'module_id' => 101, // Canonical INT
             'activity_type' => 'practice_exam',
-            'duration_minutes' => 45,
+            'estimated_minutes' => 45,
             'priority' => 1,
-            'reason' => 'Strengthen weak areas',
-            'source_exam_id' => 'EXAM-001',
             'status' => 'pending',
             'completed_at' => now(),
         ]);
