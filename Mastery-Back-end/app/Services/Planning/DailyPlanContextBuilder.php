@@ -1,0 +1,295 @@
+<?php
+
+namespace App\Services\Planning;
+
+use App\Enums\AssessmentType;
+use App\Enums\DailyPlanItemStatus;
+use App\Enums\StudentSessionStatus;
+use App\Models\Assessment;
+use App\Models\CourseSession;
+use App\Models\DailyPlan;
+use App\Models\DailyPlanItem;
+use App\Models\MasteryScore;
+use App\Models\Student;
+use App\Models\StudentSessionProgress;
+use App\Services\LearningPathService;
+use Carbon\CarbonInterface;
+use Illuminate\Support\Carbon;
+
+class DailyPlanContextBuilder
+{
+    public function __construct(
+        private readonly DailyPlanPriorityEngine $priorityEngine,
+        private readonly LearningPathService $learningPathService,
+    ) {
+    }
+
+    /**
+     * Build the normalized planning context for a target date.
+     *
+     * @return array<string, mixed>
+     */
+    public function build(Student $student, CarbonInterface|string|null $targetDate = null): array
+    {
+        $date = $targetDate ? Carbon::parse($targetDate)->toDateString() : now()->toDateString();
+        $targetCarbon = Carbon::parse($date);
+
+        $availableMinutes = $student->available_minutes_per_day !== null
+            ? (int) $student->available_minutes_per_day
+            : (int) config('daily_plan.default_daily_minutes', 120);
+        $availableDays = $student->available_study_days ?: [
+            'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'
+        ];
+
+        // 1. Gather previous plans, unfinished items, shifted items, and pinned items
+        $unfinishedItems = $this->getUnfinishedItems($student, $date);
+        $shiftedItems = $this->getShiftedItemsForDate($student, $date);
+        $pinnedItems = $this->getActivePinnedItems($student);
+
+        // 2. Gather eligible upcoming exams
+        $exams = $this->getUpcomingExams($student, $targetCarbon);
+
+        // Context skeleton for priority calculations
+        $tempContext = [
+            'date' => $date,
+            'exams' => $exams,
+        ];
+
+        // 3. Gather eligible course sessions
+        $sessions = $this->getEligibleSessions($student, $targetCarbon, $tempContext);
+
+        // 4. Gather weak topics / low evaluations
+        $weakMastery = $this->getWeakTopics($student);
+
+        // 5. Gather last active information
+        $lastActive = $this->getLastActiveSession($student);
+
+        return [
+            'date' => $date,
+            'student' => [
+                'student_id' => $student->id,
+                'available_minutes' => $availableMinutes,
+                'available_days' => $availableDays,
+            ],
+            'sessions' => $sessions,
+            'exams' => $exams,
+            'unfinished_items' => $unfinishedItems,
+            'shifted_items' => $shiftedItems,
+            'pinned_items' => $pinnedItems,
+            'weak_mastery' => $weakMastery,
+            'last_active' => $lastActive,
+        ];
+    }
+
+    /**
+     * Unfinished items from previous plans.
+     */
+    private function getUnfinishedItems(Student $student, string $currentDate): array
+    {
+        $items = DailyPlanItem::query()
+            ->whereHas('plan', fn ($q) => $q->where('student_id', $student->id)->where('plan_date', '<', $currentDate))
+            ->where('status', DailyPlanItemStatus::PENDING->value)
+            ->with(['plan', 'session'])
+            ->get();
+
+        return $items->map(function (DailyPlanItem $item) {
+            return [
+                'plan_item_id' => $item->id,
+                'session_id' => $item->session_id,
+                'module_id' => $item->module_id,
+                'activity_type' => $item->activity_type,
+                'estimated_minutes' => $item->estimated_minutes,
+                'priority' => 0, // Unfinished carries forward with high priority
+                'status' => 'pending',
+                'original_plan_date' => $item->plan?->plan_date?->toDateString(),
+                'is_pinned' => (bool) $item->is_pinned,
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * Items that were explicitly shifted to the target date.
+     */
+    private function getShiftedItemsForDate(Student $student, string $currentDate): array
+    {
+        $items = DailyPlanItem::query()
+            ->whereHas('plan', fn ($q) => $q->where('student_id', $student->id))
+            ->where('shifted_to_date', $currentDate)
+            ->whereIn('status', [DailyPlanItemStatus::SHIFTED->value, DailyPlanItemStatus::PENDING->value])
+            ->get();
+
+        return $items->map(function (DailyPlanItem $item) {
+            return [
+                'plan_item_id' => $item->id,
+                'session_id' => $item->session_id,
+                'module_id' => $item->module_id,
+                'activity_type' => $item->activity_type,
+                'estimated_minutes' => $item->estimated_minutes,
+                'priority' => $item->priority ?? 0,
+                'status' => 'pending',
+                'is_pinned' => (bool) $item->is_pinned,
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * Pinned items that have not yet been completed.
+     */
+    private function getActivePinnedItems(Student $student): array
+    {
+        $items = DailyPlanItem::query()
+            ->whereHas('plan', fn ($q) => $q->where('student_id', $student->id))
+            ->where('is_pinned', true)
+            ->where('status', '!=', DailyPlanItemStatus::COMPLETED->value)
+            ->get();
+
+        return $items->map(function (DailyPlanItem $item) {
+            return [
+                'plan_item_id' => $item->id,
+                'session_id' => $item->session_id,
+                'module_id' => $item->module_id,
+                'activity_type' => $item->activity_type,
+                'estimated_minutes' => $item->estimated_minutes,
+                'priority' => 0,
+                'status' => 'pending',
+                'is_pinned' => true,
+                'pinned_at' => $item->pinned_at?->toIso8601String(),
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * Upcoming scheduled exams for student.
+     */
+    private function getUpcomingExams(Student $student, Carbon $targetDate): array
+    {
+        // Find upcoming assessments that are graded, course exams, or final exams
+        $exams = Assessment::query()
+            ->where(function ($q) use ($targetDate) {
+                $q->whereNotNull('due_at')
+                  ->where('due_at', '>=', $targetDate->copy()->subDays(1))
+                  ->where('due_at', '<=', $targetDate->copy()->addDays(35));
+            })
+            ->whereIn('type', [
+                AssessmentType::COURSE_EXAM->value,
+                AssessmentType::DIPLOMA_FINAL_EXAM->value,
+                AssessmentType::GRADED->value,
+                AssessmentType::SESSION_QUIZ->value,
+            ])
+            ->orderBy('due_at')
+            ->limit(10)
+            ->get();
+
+        return $exams->map(function (Assessment $exam) use ($targetDate) {
+            $priority = $this->priorityEngine->calculateExamPriority($targetDate, $exam->due_at);
+
+            return [
+                'exam_id' => $exam->id,
+                'title' => $exam->title,
+                'type' => $exam->type?->value ?? (string) $exam->type,
+                'exam_date' => $exam->due_at?->toDateString(),
+                'estimated_minutes' => (int) ($exam->duration_minutes ?: 60),
+                'priority' => $priority,
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * Eligible sessions for student that are not completed.
+     */
+    private function getEligibleSessions(Student $student, Carbon $targetDate, array $context): array
+    {
+        $enrolledGroups = $student->groups()->where(function ($q) {
+            $q->where('enrollments.status', 'active')->orWhereNull('enrollments.status');
+        })->get();
+
+        $completedSessionIds = StudentSessionProgress::query()
+            ->where('student_id', $student->id)
+            ->where('status', StudentSessionStatus::COMPLETED->value)
+            ->pluck('course_session_id')
+            ->all();
+
+        $candidateSessions = [];
+
+        foreach ($enrolledGroups as $group) {
+            $sessions = $this->learningPathService->getCourseSessions($group);
+
+            foreach ($sessions as $session) {
+                // Skip if already completed
+                if (in_array($session->id, $completedSessionIds, true)) {
+                    continue;
+                }
+
+                // Check access
+                if (! $this->learningPathService->canAccessSession($student, $group, $session)) {
+                    continue;
+                }
+
+                $primaryTopic = $session->topics()->first();
+
+                // Calculate priority
+                $priority = $this->priorityEngine->calculatePriority([
+                    'session_id' => $session->id,
+                    'topic_id' => $primaryTopic?->id,
+                    'activity_type' => 'practice',
+                    'signal' => 'upcoming_session',
+                ], $context);
+
+                $candidateSessions[] = [
+                    'session_id' => $session->id,
+                    'module_id' => null,
+                    'topic_id' => $primaryTopic?->id,
+                    'topic_name' => $primaryTopic?->name,
+                    'activity_type' => 'practice',
+                    'estimated_minutes' => 30,
+                    'priority' => $priority,
+                ];
+            }
+        }
+
+        return $candidateSessions;
+    }
+
+    /**
+     * Weak mastery topics for low evaluation prioritization.
+     */
+    private function getWeakTopics(Student $student): array
+    {
+        return $student->masteryScores()
+            ->where('score', '<', 70)
+            ->with('topic')
+            ->orderBy('score')
+            ->limit(5)
+            ->get()
+            ->map(function (MasteryScore $score) {
+                return [
+                    'topic_id' => $score->topic_id,
+                    'topic_name' => $score->topic?->name,
+                    'score' => (float) $score->score,
+                    'priority' => 1, // Low evaluation priority
+                ];
+            })->values()->all();
+    }
+
+    /**
+     * Last active information for the student.
+     */
+    private function getLastActiveSession(Student $student): ?array
+    {
+        $progress = StudentSessionProgress::query()
+            ->where('student_id', $student->id)
+            ->whereNotNull('last_watched_at')
+            ->latest('last_watched_at')
+            ->first();
+
+        if (! $progress) {
+            return null;
+        }
+
+        return [
+            'session_id' => $progress->course_session_id,
+            'last_watched_at' => $progress->last_watched_at?->toIso8601String(),
+            'priority' => 2, // Last active priority
+        ];
+    }
+}

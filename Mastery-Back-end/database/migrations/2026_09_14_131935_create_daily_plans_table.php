@@ -14,15 +14,15 @@ return new class extends Migration
         Schema::create('daily_plans', function (Blueprint $table) {
             $table->uuid('id')->primary()->default(\Illuminate\Support\Facades\DB::raw('gen_random_uuid()'));
             $table->foreignUuid('student_id')->constrained('students')->cascadeOnDelete();
-            $table->date('week_start');
-            $table->date('week_end');
-            $table->decimal('available_hours_per_week', 4, 2)->default(10.00);
-            $table->integer('total_minutes')->default(0);
+            $table->date('plan_date');
+            $table->unsignedInteger('capacity_minutes')->default(120);
+            $table->unsignedInteger('total_minutes')->default(0);
             $table->string('status', 30)->default('active');
             $table->timestampTz('created_at')->useCurrent();
             $table->timestampTz('updated_at')->useCurrent();
 
-            $table->index(['student_id', 'week_start']);
+            $table->unique(['student_id', 'plan_date']);
+            $table->index('plan_date');
         });
     }
 

@@ -17,6 +17,8 @@ class Student extends Model
         'external_id',
         'full_name',
         'status',
+        'available_study_days',
+        'available_minutes_per_day',
         'withdrawn_at',
         'last_synced_at',
     ];
@@ -24,6 +26,8 @@ class Student extends Model
     protected function casts(): array
     {
         return [
+            'available_study_days' => 'array',
+            'available_minutes_per_day' => 'integer',
             'withdrawn_at' => 'datetime',
             'last_synced_at' => 'datetime',
         ];

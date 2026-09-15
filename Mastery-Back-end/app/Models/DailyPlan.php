@@ -13,9 +13,8 @@ class DailyPlan extends Model
 
     protected $fillable = [
         'student_id',
-        'week_start',
-        'week_end',
-        'available_hours_per_week',
+        'plan_date',
+        'capacity_minutes',
         'total_minutes',
         'status',
     ];
@@ -23,9 +22,8 @@ class DailyPlan extends Model
     protected function casts(): array
     {
         return [
-            'week_start' => 'date',
-            'week_end' => 'date',
-            'available_hours_per_week' => 'decimal:2',
+            'plan_date' => 'date',
+            'capacity_minutes' => 'integer',
             'total_minutes' => 'integer',
         ];
     }
