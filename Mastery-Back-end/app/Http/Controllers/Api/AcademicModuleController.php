@@ -12,6 +12,21 @@ use Illuminate\Http\Request;
 
 class AcademicModuleController extends Controller
 {
+    /**
+     * Mirrors the exact slug the AI ingestion pipeline computes from a
+     * diploma's title (LearningMaterialController::store()'s
+     * `strtolower(str_replace(' ', '_', $diploma->title))`), so an
+     * AiModule.diploma_id slug (e.g. "full_stack") can be matched back to
+     * its AcademicNode. Comparing against `strtolower($title)` alone (the
+     * previous behavior) never matched any multi-word title, since spaces
+     * were never converted to underscores — only single-word diplomas like
+     * "AI" happened to work by coincidence.
+     */
+    private static function diplomaSlug(string $title): string
+    {
+        return strtolower(str_replace(' ', '_', $title));
+    }
+
     public function index(Request $request): JsonResponse
     {
         $diplomaFilter = $request->query('diploma_id') ?? $request->query('diploma_node_id');
@@ -30,7 +45,7 @@ class AcademicModuleController extends Controller
         $modulesQuery = AiModule::query();
         if ($targetDiplomaNode) {
             $modulesQuery->where(function ($q) use ($targetDiplomaNode) {
-                $q->where('diploma_id', $targetDiplomaNode->title)
+                $q->where('diploma_id', self::diplomaSlug($targetDiplomaNode->title))
                     ->orWhere('diploma_id', (string) $targetDiplomaNode->id);
             });
         } elseif ($diplomaFilter) {
@@ -42,10 +57,10 @@ class AcademicModuleController extends Controller
         $diplomaNodes = AcademicNode::query()
             ->where('level', 'diploma')
             ->get()
-            ->keyBy(fn ($node) => strtolower($node->title));
+            ->keyBy(fn ($node) => self::diplomaSlug($node->title));
 
         $result = $modules->map(function ($module) use ($diplomaNodes) {
-            $diplomaKey = strtolower($module->diploma_id);
+            $diplomaKey = strtolower((string) $module->diploma_id);
             $diplomaNode = $diplomaNodes->get($diplomaKey) ?? $diplomaNodes->first(fn ($n) => (string) $n->id === (string) $module->diploma_id);
 
             // Ensure a matching Topic record exists so topic_id is a valid UUID for blueprints

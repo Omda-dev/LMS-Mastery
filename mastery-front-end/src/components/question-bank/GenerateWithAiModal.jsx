@@ -1,5 +1,6 @@
 import { AlertTriangle, Loader2, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { listAcademicModules } from '../../api/assessmentCore'
 import { generateQuestionsWithAi, streamQuestionsWithAi } from '../../api/questionBank'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, nestedFieldError } from '../../domain/formErrors'
 import { FieldError, Modal } from '../ui'
@@ -14,6 +15,7 @@ import {
   validateGenerationForm,
 } from './aiGeneration'
 import { GeneratedQuestionsResults } from './GeneratedQuestionsResults'
+import { isTopicSelectDisabled, topicSelectionState, TOPIC_SELECT_STATE } from './topicSelection'
 
 const inputClass = 'h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400'
 
@@ -152,12 +154,39 @@ function CountGrid({ title, entries, counts, total, onChange, disabled, error })
 // (QuestionBank.jsx) and passed down, never re-derived here, so the "Go to
 // question review" action never appears for a role (Instructor) that cannot
 // open that page — no dead link after a successful generation.
-export function GenerateWithAiModal({ modules = [], topics = [], onClose, onNavigate, onGenerated, canReachReview = false }) {
+export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNavigate, onGenerated, canReachReview = false }) {
   const [form, setForm] = useState(createEmptyGenerationForm)
   const [status, setStatus] = useState('configuring')
   const [error, setError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [result, setResult] = useState(null)
+
+  // Diploma → Topic cascading scope. One Diploma is selected globally for
+  // the whole modal (product decision — never per topic-row); AI generation
+  // only ever targets modules backed by indexed AI content, so this reads
+  // /api/academic/modules (never /api/topics) once a diploma is chosen.
+  const [diplomaId, setDiplomaId] = useState('')
+  const [modules, setModules] = useState([])
+  const [loadingModules, setLoadingModules] = useState(false)
+  const [modulesError, setModulesError] = useState('')
+
+  useEffect(() => {
+    if (!diplomaId) {
+      setModules([])
+      setModulesError('')
+      return undefined
+    }
+    let cancelled = false
+    setLoadingModules(true)
+    setModulesError('')
+    listAcademicModules({ diploma_id: diplomaId })
+      .then((items) => { if (!cancelled) setModules(Array.isArray(items) ? items : items?.items || []) })
+      .catch((failure) => { if (!cancelled) setModulesError(failure.message || 'Unable to load AI-ready topics for this diploma.') })
+      .finally(() => { if (!cancelled) setLoadingModules(false) })
+    return () => { cancelled = true }
+  }, [diplomaId])
+
+  const topicState = topicSelectionState({ diplomaId, loading: loadingModules, optionCount: modules.length })
   // Integration-audit Step 7: live progress from Laravel's SSE proxy
   // (questions/generate-stream) — null until the first event arrives, and
   // only ever set while `status === 'submitting'`.
@@ -186,6 +215,15 @@ export function GenerateWithAiModal({ modules = [], topics = [], onClose, onNavi
     keys.forEach((key) => delete next[key])
     return next
   })
+
+  const changeDiploma = (event) => {
+    const value = event.target.value
+    setDiplomaId(value)
+    // One diploma applies to the whole modal — switching it must never
+    // silently carry topics from the previous diploma forward.
+    setForm((current) => ({ ...current, topics: [] }))
+    clearFieldError('academic_context.topics')
+  }
 
   const addTopic = (event) => {
     const topicId = event.target.value
@@ -315,6 +353,7 @@ export function GenerateWithAiModal({ modules = [], topics = [], onClose, onNavi
         result={result}
         onResultChange={setResult}
         topics={topics}
+        diplomas={diplomas}
         onGenerateMore={generateMore}
         onGoToReview={canReachReview && onNavigate ? () => { onClose(); onNavigate('question-review') } : undefined}
         onClose={onClose}
@@ -346,20 +385,34 @@ export function GenerateWithAiModal({ modules = [], topics = [], onClose, onNavi
         <section className="space-y-3">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Academic Scope</p>
           <label className="block text-xs font-bold text-slate-700">
-            Add a topic
-            <select disabled={busy} value="" onChange={addTopic} className={`mt-1.5 ${inputClass}${errorRingClass(Boolean(topicsError))}`}>
+            Diploma
+            <select disabled={busy} value={diplomaId} onChange={changeDiploma} className={`mt-1.5 ${inputClass}`}>
+              <option value="">Select diploma</option>
+              {diplomas.map((diploma) => <option key={diploma.id} value={diploma.id}>{diploma.name || diploma.title}</option>)}
+            </select>
+          </label>
+          <label className="block text-xs font-bold text-slate-700">
+            Topics
+            <select
+              disabled={busy || isTopicSelectDisabled(topicState)} value="" onChange={addTopic}
+              className={`mt-1.5 ${inputClass}${errorRingClass(Boolean(topicsError))}`}
+            >
               <option value="" disabled>
-                {availableModulesToAdd.length === 0 && form.topics.length > 0 ? '-- All available topics added --' : 'Select a topic to add'}
+                {topicState === TOPIC_SELECT_STATE.NO_DIPLOMA
+                  ? 'Select diploma first'
+                  : topicState === TOPIC_SELECT_STATE.LOADING
+                    ? 'Loading topics...'
+                    : topicState === TOPIC_SELECT_STATE.EMPTY
+                      ? 'No AI-ready topics available for this diploma — upload and index course material first.'
+                      : availableModulesToAdd.length === 0 && form.topics.length > 0
+                        ? '-- All available topics added --'
+                        : 'Select a topic to add'}
               </option>
               {availableModulesToAdd.map((module) => (
                 <option key={moduleTopicId(module)} value={moduleTopicId(module)}>{module.name || module.title}</option>
               ))}
             </select>
-            {modules.length === 0 && (
-              <span className="mt-1 block text-[11px] font-semibold text-slate-400">
-                No AI-ready modules were found for your academic scope. Upload and index course material first.
-              </span>
-            )}
+            <FieldError id="field-academic-modules-error" message={modulesError} />
           </label>
           <FieldError id="field-academic_context.topics-error" message={topicsError} />
 

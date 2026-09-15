@@ -84,6 +84,21 @@ class TopicTaxonomyApiTest extends TestCase
             ->assertJsonPath('data.0.status', Topic::STATUS_ACTIVE);
     }
 
+    public function test_topic_filter_excludes_topics_from_other_diplomas(): void
+    {
+        Sanctum::actingAs($this->userWithRole(RoleEnum::INSTRUCTOR), ['*']);
+        [$diplomaA, $groupA] = $this->diplomaAndGroup();
+        [$diplomaB, $groupB] = $this->diplomaAndGroup();
+        $topicA = $this->topic($diplomaA, $groupA, 'Topic in Diploma A');
+        $this->topic($diplomaB, $groupB, 'Topic in Diploma B');
+
+        $this->getJson("/api/topics?diploma_node_id={$diplomaA->id}")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $topicA->id)
+            ->assertJsonPath('data.0.diploma_node_id', $diplomaA->id);
+    }
+
     public function test_referenced_topic_cannot_be_deleted_and_can_be_retired(): void
     {
         $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);

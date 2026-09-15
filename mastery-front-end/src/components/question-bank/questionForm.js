@@ -117,6 +117,19 @@ export function createQuestionForm(question) {
   }
 }
 
+// Diploma → Topic cascading scope: editing an existing question only ever
+// stores its topic_id (question.topic_id — diploma is never persisted, see
+// the audit), so the Diploma <select> has to be reverse-derived by looking
+// the topic up in the already-loaded flat topics list. Returns '' (never
+// throws) when the topic can't be found there yet — QuestionEditor then
+// simply leaves Diploma unselected rather than corrupting form state, and
+// the user can pick one explicitly.
+export function deriveDiplomaIdFromTopic(topicId, topics) {
+  if (!topicId) return ''
+  const topic = (Array.isArray(topics) ? topics : []).find((entry) => entry.id === topicId)
+  return topic?.diploma_node_id || ''
+}
+
 // Same "drop blank entries" semantics as the backend's ValidatesQuestionAnswer
 // trait (cleanOptions()) — kept in lock-step so client-side pre-validation
 // never disagrees with what the server will actually accept.

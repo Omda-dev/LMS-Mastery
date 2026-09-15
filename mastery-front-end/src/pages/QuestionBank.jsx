@@ -1,6 +1,7 @@
 import { Plus, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { bulkRetireQuestions, listAcademicModules, listQuestions, listTopics, retireQuestion, submitQuestionForReview } from '../api/assessmentCore'
+import { bulkRetireQuestions, listQuestions, listTopics, retireQuestion, submitQuestionForReview } from '../api/assessmentCore'
+import { portalPaths } from '../api/portal'
 import { GenerateWithAiModal, QuestionAnswerKey, QuestionEditor, QuestionStats, QuestionTable } from '../components/question-bank'
 import { TYPE_LABELS } from '../components/question-bank/questionForm'
 import { Can } from '../components/auth'
@@ -9,6 +10,7 @@ import { CAPABILITY } from '../context/permissions'
 import { isPageAllowed } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
 import { QUESTION_DIFFICULTY, QUESTION_TYPE } from '../domain/assessment'
+import { useCollection } from '../hooks/useCollection'
 
 const PER_PAGE = 20
 const STATUS_FILTER_OPTIONS = ['draft', 'in_review', 'approved', 'rejected', 'retired', 'archived']
@@ -82,10 +84,12 @@ export default function QuestionBank({ onNavigate }) {
 
   const [data, setData] = useState({ items: [], meta: { current_page: 1, last_page: 1, per_page: PER_PAGE, total: 0 }, counts: {} })
   const [topics, setTopics] = useState([])
-  // AI generation must target topics that are guaranteed to map to an ingested
-  // AI module (with real sessions_chatbot session ids), so it reads
-  // /api/academic/modules rather than /api/topics + the academic-node tree.
-  const [aiModules, setAiModules] = useState([])
+  // Real diplomas for the Diploma → Topic cascading scope in both the
+  // Generate-with-AI and Create/Edit-question modals — same reusable
+  // collection/state pattern (SWR-backed, deduped by path) Learning
+  // Materials already uses for the identical diploma dropdown.
+  const diplomasRemote = useCollection(portalPaths.academicStructure)
+  const diplomas = diplomasRemote.items
   const [loadingQuestions, setLoadingQuestions] = useState(true)
   const [loadingTopics, setLoadingTopics] = useState(true)
   const [error, setError] = useState('')
@@ -143,11 +147,6 @@ export default function QuestionBank({ onNavigate }) {
       .then((topicItems) => setTopics(Array.isArray(topicItems) ? topicItems : topicItems.items || []))
       .catch((failure) => setError(failure.message))
       .finally(() => setLoadingTopics(false))
-    // Modules (topic + AI-compatible sessions) for the "Generate with AI" modal.
-    // A failure here only costs that modal, so it stays quiet.
-    listAcademicModules()
-      .then((modules) => setAiModules(Array.isArray(modules) ? modules : modules?.items || []))
-      .catch(() => setAiModules([]))
   }, [])
 
   const topicNames = useMemo(() => Object.fromEntries(topics.map((topic) => [topic.id, topic.name])), [topics])
@@ -311,11 +310,11 @@ export default function QuestionBank({ onNavigate }) {
           )}
         </>}
       </Panel>
-      {editor !== undefined && <QuestionEditor question={editor} topics={topics} busy={busy} onClose={() => setEditor(undefined)} onSaved={closeEditorAndReload} />}
+      {editor !== undefined && <QuestionEditor question={editor} topics={topics} diplomas={diplomas} busy={busy} onClose={() => setEditor(undefined)} onSaved={closeEditorAndReload} />}
       {viewing && <ViewDetailsModal question={viewing} topicName={topicNames[viewing.topic_id]} onClose={() => setViewing(null)} />}
       {generating && (
         <GenerateWithAiModal
-          modules={aiModules}
+          diplomas={diplomas}
           topics={topics}
           onNavigate={onNavigate}
           canReachReview={canReachReview}

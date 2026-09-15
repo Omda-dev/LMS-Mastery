@@ -1,6 +1,6 @@
 import { Plus, X } from 'lucide-react'
-import { useState } from 'react'
-import { createQuestion, updateQuestion } from '../../api/assessmentCore'
+import { useEffect, useState } from 'react'
+import { listTopics, createQuestion, updateQuestion } from '../../api/assessmentCore'
 import { QUESTION_DIFFICULTY, QUESTION_TYPE } from '../../domain/assessment'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure } from '../../domain/formErrors'
 import { FieldError, Modal } from '../ui'
@@ -10,9 +10,11 @@ import {
   createAnswerPayload,
   createEmptyQuestionForm,
   createQuestionForm,
+  deriveDiplomaIdFromTopic,
   TYPE_LABELS,
   validateQuestionClientSide,
 } from './questionForm'
+import { isTopicSelectDisabled, topicSelectionState, TOPIC_SELECT_STATE } from './topicSelection'
 
 const inputClass = 'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5'
 const labelClass = 'text-xs font-bold text-slate-700'
@@ -26,7 +28,7 @@ const sectionLabelClass = 'text-[11px] font-bold uppercase tracking-wider text-s
 // separate, Assessment/Form-specific concern entirely untouched here.
 const MARKS_PLACEHOLDER = 1
 
-export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
+export function QuestionEditor({ question, topics, diplomas = [], busy, onClose, onSaved }) {
   const editing = Boolean(question)
   const [form, setForm] = useState(() => createQuestionForm(question))
   const [error, setError] = useState('')
@@ -36,12 +38,57 @@ export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
   // established for the Assessment editor).
   const [fieldErrors, setFieldErrors] = useState({})
 
+  // Diploma → Topic cascading scope. When editing, the Diploma is derived
+  // once from the existing question's topic (never persisted itself — see
+  // the audit) so the user isn't forced to reselect it just to open a
+  // question. `topics` (the full flat list, unchanged prop) is only used for
+  // that one derivation; the actual Topic <select> options come from the
+  // diploma-scoped fetch below.
+  const [diplomaId, setDiplomaId] = useState(() => deriveDiplomaIdFromTopic(question?.topic_id, topics))
+  const [topicOptions, setTopicOptions] = useState([])
+  const [loadingTopics, setLoadingTopics] = useState(false)
+  const [topicsError, setTopicsError] = useState('')
+
+  useEffect(() => {
+    if (!diplomaId) {
+      setTopicOptions([])
+      setTopicsError('')
+      return undefined
+    }
+    let cancelled = false
+    setLoadingTopics(true)
+    setTopicsError('')
+    listTopics({ diploma_node_id: diplomaId })
+      .then((items) => { if (!cancelled) setTopicOptions(Array.isArray(items) ? items : items?.items || []) })
+      .catch((failure) => { if (!cancelled) setTopicsError(failure.message || 'Unable to load topics for this diploma.') })
+      .finally(() => { if (!cancelled) setLoadingTopics(false) })
+    return () => { cancelled = true }
+  }, [diplomaId])
+
+  const topicState = topicSelectionState({ diplomaId, loading: loadingTopics, optionCount: topicOptions.length })
+  const topicPlaceholder = topicState === TOPIC_SELECT_STATE.NO_DIPLOMA
+    ? 'Select diploma first'
+    : topicState === TOPIC_SELECT_STATE.LOADING
+      ? 'Loading topics...'
+      : topicState === TOPIC_SELECT_STATE.EMPTY
+        ? 'No topics available for this diploma.'
+        : 'Select topic'
+
   const clearFieldError = (...keys) => setFieldErrors((current) => {
     if (!keys.some((key) => current[key])) return current
     const next = { ...current }
     keys.forEach((key) => delete next[key])
     return next
   })
+
+  const changeDiploma = (event) => {
+    const value = event.target.value
+    setDiplomaId(value)
+    // Changing diploma always clears the previous topic — a topic from the
+    // old diploma must never remain selected against the new scope.
+    setForm((current) => ({ ...current, topic_id: '' }))
+    clearFieldError('topic_id')
+  }
 
   const set = (key) => (event) => {
     const value = event.target.value
@@ -190,15 +237,23 @@ export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
             <FieldError id="field-text-error" message={fieldErrors.text} />
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
+            <label className={labelClass} htmlFor="field-diploma_id">Diploma
+              <select id="field-diploma_id" value={diplomaId} onChange={changeDiploma} className={inputClass}>
+                <option value="">Select diploma</option>
+                {diplomas.map((diploma) => <option key={diploma.id} value={diploma.id}>{diploma.name || diploma.title}</option>)}
+              </select>
+            </label>
             <label className={labelClass} htmlFor="field-topic_id">Topic
               <select
-                id="field-topic_id" required value={form.topic_id} onChange={set('topic_id')} className={cls('topic_id')}
+                id="field-topic_id" required disabled={isTopicSelectDisabled(topicState)} value={form.topic_id} onChange={set('topic_id')}
+                className={cls('topic_id')}
                 aria-invalid={Boolean(fieldErrors.topic_id) || undefined} aria-describedby={describedBy('topic_id')}
               >
-                <option value="">Select topic</option>
-                {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
+                <option value="">{topicPlaceholder}</option>
+                {topicOptions.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
               </select>
               <FieldError id="field-topic_id-error" message={fieldErrors.topic_id} />
+              <FieldError id="field-topic_id-load-error" message={topicsError} />
             </label>
             <label className={labelClass} htmlFor="field-type">Type
               <select id="field-type" value={form.type} onChange={changeType} className={cls('type')}>
@@ -417,7 +472,7 @@ export function QuestionEditor({ question, topics, busy, onClose, onSaved }) {
 
         <div className="sticky bottom-0 -mx-5 -mb-5 flex justify-end gap-2 border-t border-slate-100 bg-white px-5 py-4">
           <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600">Cancel</button>
-          <button disabled={busy || !topics.length} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">
+          <button disabled={busy} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">
             {busy ? 'Saving…' : editing ? 'Save changes' : 'Save draft'}
           </button>
         </div>

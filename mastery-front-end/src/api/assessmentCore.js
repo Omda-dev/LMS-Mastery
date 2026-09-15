@@ -21,8 +21,8 @@ export const createQuestion = async (question) =>
 export const updateQuestion = async (questionId, question) =>
   asRecord(`/api/questions/${questionId}`, { method: 'PUT', body: question })
 
-export const listTopics = async () =>
-  unwrapItems(await apiRequest('/api/topics'))
+export const listTopics = async (filters = {}) =>
+  unwrapItems(await apiRequest(`/api/topics${queryString(filters)}`))
 
 export const listAcademicModules = async (filters = {}) =>
   unwrapItems(await apiRequest(`/api/academic/modules${queryString(filters)}`))

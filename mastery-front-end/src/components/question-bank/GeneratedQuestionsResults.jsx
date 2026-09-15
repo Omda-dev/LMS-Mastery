@@ -79,12 +79,14 @@ function GeneratedQuestionCard({ question, acceptance, onEdit, onApprove }) {
  *                    anything else the caller shows (e.g. a generated-count
  *                    banner elsewhere on the page).
  *   topics          passed straight through to the embedded QuestionEditor
+ *   diplomas        passed straight through to the embedded QuestionEditor
+ *                    (Diploma → Topic cascading scope)
  *   onGenerateMore  optional — omit to hide the "Generate more" button
  *   onGoToReview    optional, pre-gated by the caller (role/page-access) —
  *                    omit to hide the "Go to question review" button
  *   onClose         closes the whole modal
  */
-export function GeneratedQuestionsResults({ result, onResultChange, topics = [], onGenerateMore, onGoToReview, onClose }) {
+export function GeneratedQuestionsResults({ result, onResultChange, topics = [], diplomas = [], onGenerateMore, onGoToReview, onClose }) {
   // Per-question request state for this screen's Approve button
   // ({[questionId]: {status: 'accepting'|'idle'|'error', error?}}) — a plain
   // object keyed by id, not a Set/Map, so it's trivial to spread and update
@@ -193,7 +195,7 @@ export function GeneratedQuestionsResults({ result, onResultChange, topics = [],
           simultaneously) — so approving/reviewing the rest of the batch is
           never lost while one question is being edited. */}
       {editingQuestion && (
-        <QuestionEditor question={editingQuestion} topics={topics} busy={false} onClose={() => setEditingQuestion(null)} onSaved={editSaved} />
+        <QuestionEditor question={editingQuestion} topics={topics} diplomas={diplomas} busy={false} onClose={() => setEditingQuestion(null)} onSaved={editSaved} />
       )}
     </>
   )
