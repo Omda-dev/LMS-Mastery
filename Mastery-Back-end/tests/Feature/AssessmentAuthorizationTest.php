@@ -204,6 +204,79 @@ class AssessmentAuthorizationTest extends TestCase
         $response->assertJsonPath('data.groups.0.name', 'group_001');
     }
 
+    /**
+     * Regression for the "Assigned Groups moved to Assessment Builder"
+     * change: AssessmentEditor's settings-save payload no longer includes
+     * group_ids at all, so an ordinary settings edit must never wipe
+     * existing group assignments — only a request that positively includes
+     * group_ids may change them (AssessmentManagementController::update()'s
+     * `array_key_exists('group_ids', $validated)` check).
+     */
+    public function test_update_without_group_ids_leaves_existing_group_assignment_untouched(): void
+    {
+        $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
+        $groupA = Group::query()->create(['name' => 'group_a', 'academic_node_id' => $diploma->id, 'status' => 'active']);
+        $groupB = Group::query()->create(['name' => 'group_b', 'academic_node_id' => $diploma->id, 'status' => 'active']);
+
+        $academic = User::factory()->create();
+        $academic->assignRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+        Sanctum::actingAs($academic, ['*']);
+
+        $assessment = Assessment::query()->create([
+            ...$this->assessmentPayload(),
+            'created_by' => $academic->id,
+            'is_graded' => false,
+            'status' => 'draft',
+        ]);
+        $assessment->groups()->sync([$groupA->id, $groupB->id]);
+
+        // A settings-only edit (e.g. changing duration) must never include
+        // group_ids — exactly what AssessmentEditor now sends.
+        $this->putJson("/api/assessments/{$assessment->id}", [
+            ...$this->assessmentPayload(),
+            'duration_minutes' => 45,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.duration_minutes', 45);
+
+        $this->assertEqualsCanonicalizing(
+            [$groupA->id, $groupB->id],
+            $assessment->fresh()->groups()->pluck('groups.id')->all(),
+        );
+    }
+
+    /**
+     * Regression for the same change: Assessment Builder's new Assigned
+     * Groups control persists via a request that DOES include group_ids —
+     * that request must still correctly resync the group list, exactly as
+     * AssessmentEditor's old combined payload always did.
+     */
+    public function test_update_with_group_ids_resyncs_group_assignment(): void
+    {
+        $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
+        $groupA = Group::query()->create(['name' => 'group_a', 'academic_node_id' => $diploma->id, 'status' => 'active']);
+        $groupB = Group::query()->create(['name' => 'group_b', 'academic_node_id' => $diploma->id, 'status' => 'active']);
+
+        $academic = User::factory()->create();
+        $academic->assignRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+        Sanctum::actingAs($academic, ['*']);
+
+        $assessment = Assessment::query()->create([
+            ...$this->assessmentPayload(),
+            'created_by' => $academic->id,
+            'is_graded' => false,
+            'status' => 'draft',
+        ]);
+        $assessment->groups()->sync([$groupA->id]);
+
+        $this->putJson("/api/assessments/{$assessment->id}", [
+            ...$this->assessmentPayload(),
+            'group_ids' => [$groupB->id],
+        ])->assertOk();
+
+        $this->assertEqualsCanonicalizing([$groupB->id], $assessment->fresh()->groups()->pluck('groups.id')->all());
+    }
+
     private function assessmentPayload(): array
     {
         return [

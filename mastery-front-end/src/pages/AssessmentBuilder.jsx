@@ -5,15 +5,26 @@ import {
   publishManagedAssessment, saveBlueprint, updateManagedAssessment, submitAssessmentForReview, decideAssessmentReview,
 } from '../api/assessmentCore'
 import { releaseAssessmentResults } from '../api/instructor'
-import { fetchCollection, listAcademicGroups, portalPaths } from '../api/portal'
+import { fetchCollection, portalPaths } from '../api/portal'
 import { AssessmentGenerateModal } from '../components/assessment/AssessmentGenerateModal'
 import { DetailSkeleton, EmptyState, FieldError, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
 import { isPageAllowed } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
 import { ASSESSMENT_TYPE, QUESTION_TYPE } from '../domain/assessment'
+import {
+  buildBlueprintPayload,
+  deriveInferredDiplomaId,
+  deriveInitialExplicitDiplomaId,
+  filterModulesByDiploma,
+  groupsForDiploma,
+  groupsIncompatibleWithDiploma,
+  resolveAssessmentDiplomaScope,
+  rowsIncompatibleWithDiploma,
+} from '../domain/assessmentBlueprintScope'
 import { computePoolCoverage, describeAwaitingReview } from '../domain/assessmentCoverage'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, rowFieldError, typeCountFieldError } from '../domain/formErrors'
+import { isTopicSelectDisabled, topicSelectionState, TOPIC_SELECT_STATE } from '../components/question-bank/topicSelection'
 
 const inputClass = 'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5'
 const labelClass = 'text-xs font-bold text-slate-700'
@@ -125,7 +136,6 @@ const validateAssessmentClientSide = (form) => {
 }
 
 function AssessmentEditor({ assessment, onClose, onSaved }) {
-  const { user, activeRole } = useUser()
   // Verified from actual application state (the assessment prop this modal
   // was opened with), never inferred from any button label.
   const isEditing = Boolean(assessment)
@@ -146,83 +156,6 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
   // which stays reserved for network/500/unexpected-failure banners.
   const [fieldErrors, setFieldErrors] = useState({})
   const [busy, setBusy] = useState(false)
-  const [remoteGroups, setRemoteGroups] = useState([])
-  const [selectedGroups, setSelectedGroups] = useState(() => {
-    if (Array.isArray(assessment?.groups) && assessment.groups.length > 0) {
-      return assessment.groups.map((g) => ({
-        id: g.id,
-        name: g.name || g.title || `group_${String(g.id).slice(0, 8)}`,
-      }))
-    }
-    return []
-  })
-
-  useEffect(() => {
-    if (activeRole === 'academic_administrator') {
-      listAcademicGroups()
-        .then((items) => setRemoteGroups(Array.isArray(items) ? items : []))
-        .catch(() => setRemoteGroups([]))
-    }
-  }, [activeRole])
-
-  const availableCandidateGroups = useMemo(() => {
-    if (activeRole === 'instructor') {
-      const diplomaId = user?.academic_scope?.diploma_node_id || user?.academic_scopes?.[0]?.diploma_node_id
-      const scopes = Array.isArray(user?.academic_scopes) && user.academic_scopes.length
-        ? user.academic_scopes
-        : (user?.academic_scope ? [user.academic_scope] : [])
-
-      const seen = new Set()
-      return scopes
-        .filter((scope) => {
-          if (!scope.group_id) return false
-          if (diplomaId && scope.diploma_node_id && String(scope.diploma_node_id) !== String(diplomaId)) return false
-          if (seen.has(String(scope.group_id))) return false
-          seen.add(String(scope.group_id))
-          return true
-        })
-        .map((scope) => ({
-          id: scope.group_id,
-          name: scope.group || scope.group_name || `group_${String(scope.group_id).slice(0, 8)}`,
-        }))
-    }
-
-    return remoteGroups.map((group) => ({
-      id: group.id,
-      name: group.name || group.title || `group_${String(group.id).slice(0, 8)}`,
-    }))
-  }, [user, activeRole, remoteGroups])
-
-  useEffect(() => {
-    if (assessment?.groups?.length) {
-      setSelectedGroups(assessment.groups.map((g) => ({
-        id: g.id,
-        name: g.name || g.title || `group_${String(g.id).slice(0, 8)}`,
-      })))
-    } else if (assessment?.group_ids?.length && availableCandidateGroups.length) {
-      const matched = availableCandidateGroups.filter((g) => assessment.group_ids.includes(g.id))
-      if (matched.length) setSelectedGroups(matched)
-    }
-  }, [assessment, availableCandidateGroups])
-
-  const selectableGroups = useMemo(() => {
-    const selectedIds = new Set(selectedGroups.map((g) => String(g.id)))
-    return availableCandidateGroups.filter((g) => !selectedIds.has(String(g.id)))
-  }, [availableCandidateGroups, selectedGroups])
-
-  const handleAssignGroup = (event) => {
-    const groupId = event.target.value
-    if (!groupId) return
-    const groupToAdd = availableCandidateGroups.find((g) => String(g.id) === String(groupId))
-    if (groupToAdd && !selectedGroups.some((g) => String(g.id) === String(groupToAdd.id))) {
-      setSelectedGroups((current) => [...current, groupToAdd])
-    }
-    event.target.value = ''
-  }
-
-  const handleUnassignGroup = (groupId) => {
-    setSelectedGroups((current) => current.filter((g) => String(g.id) !== String(groupId)))
-  }
 
   const set = (key) => (event) => {
     const value = event.target.type === 'checkbox' ? event.target.checked : event.target.value
@@ -255,12 +188,21 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
       form_count: Number(form.form_count),
       duration_minutes: form.duration_minutes ? Number(form.duration_minutes) : null,
       attempt_limit: Number(form.attempt_limit),
-      group_ids: selectedGroups.map((g) => g.id),
       // TZ-1: convert the local datetime-local values back to UTC instants.
       scheduled_release_at: localInputToIso(form.scheduled_release_at),
       available_from: localInputToIso(form.available_from),
       last_allowed_start: localInputToIso(form.last_allowed_start),
     }
+    // Assigned Groups now lives in Assessment Builder's Academic Scope
+    // section, persisted independently there. `form` (built from the
+    // `assessment` prop when editing) still carries the group fields the
+    // assessment happened to have when this modal opened — explicitly drop
+    // them rather than resend possibly-stale data. AssessmentManagement
+    // Controller::update() only syncs groups when `group_ids` is present in
+    // the request at all, so omitting the key here leaves whatever is
+    // currently assigned untouched.
+    delete payload.group_ids
+    delete payload.groups
     try {
       await (assessment ? updateManagedAssessment(assessment.id, payload) : createManagedAssessment(payload))
       onSaved()
@@ -361,54 +303,6 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
       </section>
 
       <section className="space-y-2 border-t border-slate-100 pt-5">
-        <p className={sectionLabelClass}>Assigned Groups</p>
-        <p className="text-[10px] text-slate-400">Choose one or more groups. Leave empty to keep this assessment open to every eligible student.</p>
-        <select
-          id="field-group_ids" value="" onChange={handleAssignGroup} className={cls('group_ids')}
-          aria-invalid={Boolean(fieldErrors.group_ids) || undefined} aria-describedby={describedBy('group_ids')}
-        >
-          <option value="" disabled>
-            {selectableGroups.length === 0 && selectedGroups.length > 0
-              ? '-- All available groups assigned --'
-              : '-- Add a group --'}
-          </option>
-          {selectableGroups.map((group) => {
-            const displayName = group.name?.startsWith('Group') ? group.name : `Group ${group.name}`
-            return (
-              <option key={group.id} value={group.id}>
-                {displayName}
-              </option>
-            )
-          })}
-        </select>
-        <FieldError id="field-group_ids-error" message={fieldErrors.group_ids} />
-        {selectedGroups.length > 0 && (
-          <div className="flex flex-wrap gap-2 pt-1">
-            {selectedGroups.map((group) => {
-              const displayName = group.name?.startsWith('Group') ? group.name : `Group ${group.name}`
-              return (
-                <span
-                  key={group.id}
-                  className="inline-flex items-center gap-2 rounded-full border border-mint-400 bg-teal-50 px-3.5 py-1.5 text-xs font-semibold text-ink-900 shadow-sm"
-                >
-                  <Users size={14} className="text-mint-500 shrink-0" />
-                  <span>{displayName}</span>
-                  <button
-                    type="button"
-                    onClick={() => handleUnassignGroup(group.id)}
-                    className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-ink-900/10 text-[10px] font-bold text-ink-900 transition hover:bg-red-500 hover:text-white"
-                    title="Unassign group"
-                  >
-                    ✕
-                  </button>
-                </span>
-              )
-            })}
-          </div>
-        )}
-      </section>
-
-      <section className="space-y-2 border-t border-slate-100 pt-5">
         <p className={sectionLabelClass}>Randomization</p>
         <div className="grid gap-2 rounded-xl bg-slate-50 p-3 text-xs font-semibold text-slate-700 sm:grid-cols-2">
           <label className="flex gap-2">
@@ -430,6 +324,35 @@ function AssessmentEditor({ assessment, onClose, onSaved }) {
       </div>
     </form>
   </Modal>
+}
+
+// Diploma → Topic cascading scope: the same Modal-shell + summary-card +
+// Cancel/Confirm pattern already used throughout this codebase
+// (ConfirmRetireModal in QuestionBank.jsx, the delete-confirmation in
+// MaterialLibrary.jsx) — never a native window.confirm(). Only rendered
+// when switching the explicit fallback Diploma would remove existing rows;
+// Cancel leaves the current diploma and every row untouched.
+function DiplomaChangeConfirmModal({ diplomaName, incompatibleGroupCount = 0, incompatibleTopicCount = 0, onCancel, onConfirm }) {
+  return (
+    <Modal title="Change diploma?" onClose={onCancel} size="lg">
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600">
+          Changing diploma to <span className="font-bold text-ink-950">{diplomaName || 'this diploma'}</span> will remove items outside the new academic scope.
+        </p>
+        <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+          {incompatibleGroupCount > 0 && <p>{incompatibleGroupCount} assigned group{incompatibleGroupCount === 1 ? '' : 's'} will be removed.</p>}
+          {incompatibleTopicCount > 0 && <p>{incompatibleTopicCount} blueprint topic row{incompatibleTopicCount === 1 ? '' : 's'} will be removed.</p>}
+        </div>
+        <p className="text-[10px] leading-4 text-slate-400">
+          Group changes are saved immediately. Blueprint changes are saved when you save the blueprint.
+        </p>
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" onClick={onCancel} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700">Cancel</button>
+          <button type="button" onClick={onConfirm} className="rounded-xl bg-rose-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-rose-800">Change diploma</button>
+        </div>
+      </div>
+    </Modal>
+  )
 }
 
 const blankBlueprint = () => ({
@@ -552,49 +475,226 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
 
   const selected = useMemo(() => assessments.find((item) => String(item.id) === String(selectedId)), [assessments, selectedId])
 
-  const diplomaId = useMemo(() => {
-    if (user?.academic_scope?.diploma_node_id) return user.academic_scope.diploma_node_id
-    if (user?.academic_scopes?.[0]?.diploma_node_id) return user.academic_scopes[0].diploma_node_id
-    if (selected?.groups?.length && structures.length) {
-      const firstGroupId = selected.groups[0].id
-      const matchedDiploma = structures.find((d) =>
-        (d.groups || []).some((g) => String(g.id) === String(firstGroupId))
-      )
-      if (matchedDiploma) return matchedDiploma.id
+  // Assigned Groups — moved here from AssessmentEditor (see the audit): one
+  // Academic Scope, shared by Groups and Topics alike. `assignedGroups` is
+  // local editing state seeded from the authoritative `selected.groups`
+  // whenever a different assessment is opened (not on every `assessments`
+  // refresh — see below — so a background save from persistGroups() below
+  // never fights with an in-flight local edit). Keyed on `loading` too so
+  // an assessment pre-selected via pageParams (Form Assembly hand-off)
+  // still gets seeded once the initial load actually resolves.
+  //
+  // Declared here (ahead of inferredDiplomaId/the seeding effect below,
+  // which both read `assignedGroups`) to fix a temporal-dead-zone crash:
+  // this state must exist before anything referencing it runs — plain
+  // reordering only, no logic changed.
+  const [assignedGroups, setAssignedGroups] = useState([])
+  const [groupsSaving, setGroupsSaving] = useState(false)
+  const [groupsSaveStatus, setGroupsSaveStatus] = useState('') // '' | 'saved' | 'error'
+  const [groupsSaveError, setGroupsSaveError] = useState('')
+  const groupSaveSeq = useRef(0)
+
+  useEffect(() => {
+    const current = assessments.find((item) => String(item.id) === String(selectedId))
+    const groups = Array.isArray(current?.groups) ? current.groups.map((g) => ({ id: g.id, name: g.name })) : []
+    setAssignedGroups(groups)
+    setGroupsSaveStatus('')
+    setGroupsSaveError('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally NOT
+    // depending on `assessments` itself: a later save-driven assessments
+    // update (see persistGroups) must never re-seed and clobber a newer,
+    // still-in-flight local edit. Only re-seed when the user switches
+    // assessments, or once the initial load resolves.
+  }, [selectedId, loading])
+
+  // Diploma → Topic cascading scope (see the audit + debug report).
+  // `inferredDiplomaId`: academic_scope only auto-locks for Instructor —
+  // Academic Administrator is never auto-locked by a user academic_scope
+  // value, only by the selected assessment's own assigned groups — and it
+  // is never overridable from here (product decision: no competing manual
+  // override of an already-assigned scope). `explicitDiplomaId` only
+  // matters as a fallback when nothing can be inferred;
+  // resolveAssessmentDiplomaScope is the single place that reconciles the
+  // two plus the blueprint's own rows.
+  const inferredDiplomaId = useMemo(
+    () => deriveInferredDiplomaId({ activeRole, user, selectedGroups: assignedGroups, structures }),
+    [activeRole, user, assignedGroups, structures],
+  )
+
+  // Academic Administrator's explicit Diploma. THE FIX (see the debug
+  // report): once this is set — whether by the one-time seed below or by
+  // the user's own pick — it is the sole authority for this role and is
+  // NEVER recomputed from groups/rows again. `explicitDiplomaSeededFor`
+  // guards the one-time seed per assessment so a later group change can
+  // never re-trigger it (that re-triggering was the actual bug: picking a
+  // Group used to make the screen fall back into read-only "auto-detected"
+  // mode because the old inference ran unconditionally on every render).
+  const [explicitDiplomaId, setExplicitDiplomaId] = useState('')
+  // Holds the newly-picked diploma while an in-app confirmation is open for
+  // a change that would remove incompatible existing rows; null otherwise.
+  const [pendingDiplomaChange, setPendingDiplomaChange] = useState(null)
+  const explicitDiplomaSeededFor = useRef(null)
+
+  // A different assessment was opened — clear the previous one's explicit
+  // pick and allow one fresh seed attempt.
+  useEffect(() => {
+    setExplicitDiplomaId('')
+    setPendingDiplomaChange(null)
+    explicitDiplomaSeededFor.current = null
+  }, [selectedId])
+
+  // One-time initialization only (§15 of the fix): for Academic
+  // Administrator, seed explicitDiplomaId from existing single-diploma
+  // groups, then existing single-diploma blueprint rows — a normal,
+  // editable preselection, never a lock. Retries on each render until it
+  // either succeeds or the user picks manually (whichever comes first),
+  // since `assignedGroups` is synchronously available on assessment select
+  // but `blueprint.rows` loads asynchronously a moment later. Instructor
+  // never uses explicitDiplomaId at all, so this never runs for them.
+  useEffect(() => {
+    if (activeRole === 'instructor') return
+    if (!selectedId) return
+    if (explicitDiplomaSeededFor.current === selectedId) return
+    if (explicitDiplomaId) { explicitDiplomaSeededFor.current = selectedId; return }
+
+    const seed = deriveInitialExplicitDiplomaId({ groups: assignedGroups, structures, rows: blueprint.rows, topics })
+    if (seed) {
+      setExplicitDiplomaId(seed)
+      explicitDiplomaSeededFor.current = selectedId
     }
-    return null
-  }, [user, selected, structures])
+  }, [activeRole, selectedId, assignedGroups, structures, blueprint.rows, topics, explicitDiplomaId])
 
-  const availableDiploma = useMemo(() => {
-    if (!structures.length) return null
-    if (diplomaId) {
-      const found = structures.find((d) => String(d.id) === String(diplomaId))
-      if (found) return found
+  // Groups belong to Assessment settings, not the Blueprint — persisted
+  // immediately here via the existing updateManagedAssessment() endpoint,
+  // never through saveBlueprint(). `selected` (AssessmentManagementResource)
+  // already carries every field StoreAssessmentRequest validates, so it's a
+  // complete, valid payload on its own; only group_ids actually changes.
+  const persistGroups = useCallback(async (nextGroups) => {
+    if (!selected) return
+    const seq = ++groupSaveSeq.current
+    setGroupsSaving(true)
+    setGroupsSaveStatus('')
+    setGroupsSaveError('')
+    try {
+      const payload = { ...selected, group_ids: nextGroups.map((g) => g.id) }
+      delete payload.groups
+      const updated = await updateManagedAssessment(selected.id, payload)
+      if (seq !== groupSaveSeq.current) return // superseded by a later change — last state wins
+      const savedAssessment = updated?.data?.data ?? updated?.data ?? updated
+      if (savedAssessment?.id) {
+        setAssessments((current) => current.map((a) => (String(a.id) === String(savedAssessment.id) ? savedAssessment : a)))
+      }
+      setGroupsSaving(false)
+      setGroupsSaveStatus('saved')
+    } catch (failure) {
+      if (seq !== groupSaveSeq.current) return
+      setGroupsSaving(false)
+      setGroupsSaveStatus('error')
+      setGroupsSaveError(failure.message || 'Unable to save assigned groups.')
+      // Roll back to the last known-persisted value — never leave the UI
+      // showing a selection that didn't actually make it to the server.
+      setAssignedGroups(Array.isArray(selected.groups) ? selected.groups.map((g) => ({ id: g.id, name: g.name })) : [])
     }
-    return structures[0] || null
-  }, [structures, diplomaId])
+  }, [selected])
 
-  const availableModules = useMemo(() => {
-    if (!modules.length) {
-      if (!availableDiploma) return topics
-      const dipId = availableDiploma.id
-      const filtered = topics.filter((t) => !t.diploma_node_id || String(t.diploma_node_id) === String(dipId))
-      return filtered.length > 0 ? filtered : topics
+  const toggleGroup = (group) => {
+    const isAssigned = assignedGroups.some((g) => String(g.id) === String(group.id))
+    const next = isAssigned
+      ? assignedGroups.filter((g) => String(g.id) !== String(group.id))
+      : [...assignedGroups, { id: group.id, name: group.name }]
+    setAssignedGroups(next)
+    persistGroups(next)
+  }
+
+  const diplomaScope = useMemo(
+    () => resolveAssessmentDiplomaScope({ activeRole, inferredDiplomaId, explicitDiplomaId, rows: blueprint.rows, topics, groups: assignedGroups, structures }),
+    [activeRole, inferredDiplomaId, explicitDiplomaId, blueprint.rows, topics, assignedGroups, structures],
+  )
+  const effectiveDiplomaId = diplomaScope.diplomaId || ''
+  const effectiveDiploma = useMemo(
+    () => structures.find((d) => String(d.id) === String(effectiveDiplomaId)) || null,
+    [structures, effectiveDiplomaId],
+  )
+  // Diplomas selectable in the explicit fallback dropdown — every real
+  // diploma is offered; nothing here needs its own filtering.
+  const selectableDiplomas = structures
+
+  const availableModules = useMemo(
+    () => filterModulesByDiploma(modules, topics, effectiveDiplomaId),
+    [modules, topics, effectiveDiplomaId],
+  )
+  const availableGroups = useMemo(
+    () => groupsForDiploma(structures, effectiveDiplomaId),
+    [structures, effectiveDiplomaId],
+  )
+  // Assigned groups that fall outside the currently-offered candidate list
+  // (a different diploma, or an unresolvable legacy assignment) — kept
+  // visible and individually removable rather than silently hidden.
+  const outOfScopeGroups = useMemo(
+    () => assignedGroups.filter((g) => !availableGroups.some((candidate) => String(candidate.id) === String(g.id))),
+    [assignedGroups, availableGroups],
+  )
+  // Assigned groups that DO belong to the current diploma — the pills shown
+  // under the dropdown. Old-diploma groups never appear here (only in
+  // outOfScopeGroups above), so switching diploma never leaves stale
+  // options behind.
+  const assignedInScopeGroups = useMemo(
+    () => assignedGroups.filter((g) => availableGroups.some((candidate) => String(candidate.id) === String(g.id))),
+    [assignedGroups, availableGroups],
+  )
+  // The dropdown's own option list: current-diploma groups not already assigned.
+  const selectableGroupsForDropdown = useMemo(() => {
+    const assignedIds = new Set(assignedGroups.map((g) => String(g.id)))
+    return availableGroups.filter((g) => !assignedIds.has(String(g.id)))
+  }, [availableGroups, assignedGroups])
+
+  const topicState = topicSelectionState({ diplomaId: effectiveDiplomaId, loading, optionCount: availableModules.length })
+  const groupState = topicSelectionState({ diplomaId: effectiveDiplomaId, loading, optionCount: availableGroups.length })
+
+  const handleAddGroup = (event) => {
+    const groupId = event.target.value
+    if (!groupId) return
+    const candidate = availableGroups.find((g) => String(g.id) === String(groupId))
+    if (candidate) toggleGroup(candidate)
+    event.target.value = ''
+  }
+
+  const handleDiplomaSelect = (event) => {
+    const newDiplomaId = event.target.value
+    if (!newDiplomaId) return
+    const incompatibleRows = rowsIncompatibleWithDiploma(blueprint.rows, topics, newDiplomaId)
+    const incompatibleGroups = groupsIncompatibleWithDiploma(assignedGroups, structures, newDiplomaId)
+    if (incompatibleRows.length === 0 && incompatibleGroups.length === 0) {
+      setExplicitDiplomaId(newDiplomaId)
+      return
     }
-
-    if (!availableDiploma) return modules
-
-    const dipId = String(availableDiploma.id).toLowerCase()
-    const dipTitle = String(availableDiploma.title || availableDiploma.name || '').toLowerCase()
-
-    const filtered = modules.filter((m) => {
-      const mDiplomaNodeId = m.diploma_node_id ? String(m.diploma_node_id).toLowerCase() : ''
-      const mDiplomaId = m.diploma_id ? String(m.diploma_id).toLowerCase() : ''
-      return mDiplomaNodeId === dipId || mDiplomaId === dipTitle || mDiplomaId === dipId
+    setPendingDiplomaChange({
+      diplomaId: newDiplomaId,
+      incompatibleTopicIds: new Set(incompatibleRows.map((row) => String(row.topic_id))),
+      incompatibleGroupIds: new Set(incompatibleGroups.map((group) => String(group.id))),
     })
+  }
 
-    return filtered.length > 0 ? filtered : modules
-  }, [modules, topics, availableDiploma])
+  const confirmDiplomaChange = () => {
+    if (!pendingDiplomaChange) return
+    const { diplomaId: newDiplomaId, incompatibleTopicIds, incompatibleGroupIds } = pendingDiplomaChange
+
+    setBlueprint((current) => ({
+      ...current,
+      rows: current.rows.filter((row) => !incompatibleTopicIds.has(String(row.topic_id))),
+    }))
+
+    if (incompatibleGroupIds.size > 0) {
+      const nextGroups = assignedGroups.filter((group) => !incompatibleGroupIds.has(String(group.id)))
+      setAssignedGroups(nextGroups)
+      persistGroups(nextGroups)
+    }
+
+    setExplicitDiplomaId(newDiplomaId)
+    setPendingDiplomaChange(null)
+  }
+
+  const cancelDiplomaChange = () => setPendingDiplomaChange(null)
 
   const selectableModules = useMemo(() => {
     const selectedTopicIds = new Set(blueprint.rows.map((r) => String(r.topic_id)))
@@ -748,22 +848,10 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     refreshReadiness(true)
   }
 
-  const blueprintPayload = () => ({
-    total_marks: Number(blueprint.total_marks),
-    rows: blueprint.rows.map((row) => ({
-      ...row,
-      easy_count: Number(row.easy_count),
-      medium_count: Number(row.medium_count),
-      hard_count: Number(row.hard_count),
-      session_ids: Array.isArray(row.session_ids) ? row.session_ids : [],
-    })),
-    type_counts: blueprint.type_counts.map((row) => ({ ...row, item_count: Number(row.item_count) })),
-  })
-
   const save = async () => {
     if (!selected) return; setBusy(true); setError(''); setMessage(''); setBlueprintErrors({})
     try {
-      await saveBlueprint(selected.id, blueprintPayload())
+      await saveBlueprint(selected.id, buildBlueprintPayload(blueprint))
       setMessage('Blueprint saved and validated.')
       const freshData = await getBlueprint(selected.id)
       const next = blueprintFromServer(freshData)
@@ -788,7 +876,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     setBusy(true); setError(''); setMessage(''); setBlueprintErrors({})
     try {
       // Persist the blueprint the instructor sees before it reaches the academic.
-      await saveBlueprint(selected.id, blueprintPayload())
+      await saveBlueprint(selected.id, buildBlueprintPayload(blueprint))
       await submitAssessmentForReview(selected.id)
       setMessage('Assessment sent for Academic review.')
       await load()
@@ -823,20 +911,138 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
           <FieldError id="field-blueprint-type_counts-error" message={blueprintErrors.type_counts} />
         )}
         
+        <div className="space-y-2">
+          <label className={labelClass}>Academic Scope</label>
+          {diplomaScope.source === 'inferred-scope' ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <p className="flex items-center gap-2 text-xs font-bold text-ink-950">
+                {effectiveDiploma?.title || effectiveDiploma?.name || 'Diploma'}
+                <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">Auto-detected</span>
+              </p>
+              <p className="mt-1 text-[10px] text-slate-400">Groups and topic options are scoped to the assessment's academic context.</p>
+            </div>
+          ) : (
+            <>
+              {diplomaScope.source === 'mixed' && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] leading-4 text-amber-800">
+                  <p className="font-bold">Mixed academic scope</p>
+                  <p className="mt-0.5">
+                    This assessment's existing {diplomaScope.mixedFrom.includes('groups') && diplomaScope.mixedFrom.includes('rows')
+                      ? 'assigned groups and blueprint topics already span'
+                      : diplomaScope.mixedFrom.includes('groups')
+                        ? 'assigned groups already span'
+                        : 'blueprint topics already span'} more than one diploma. Nothing existing is removed — choose a diploma below to add new groups or topics.
+                  </p>
+                </div>
+              )}
+              <select
+                disabled={blueprintLocked}
+                value={explicitDiplomaId}
+                onChange={handleDiplomaSelect}
+                className={`${inputClass} disabled:bg-slate-100`}
+              >
+                <option value="">Select diploma</option>
+                {selectableDiplomas.map((diploma) => (
+                  <option key={diploma.id} value={diploma.id}>{diploma.title || diploma.name}</option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className={labelClass}>Assigned Groups</label>
+            {groupsSaving && <span className="text-[10px] font-semibold text-slate-400">Saving groups…</span>}
+            {!groupsSaving && groupsSaveStatus === 'saved' && <span className="text-[10px] font-semibold text-emerald-600">Groups saved</span>}
+            {!groupsSaving && groupsSaveStatus === 'error' && <span className="text-[10px] font-semibold text-rose-600">{groupsSaveError}</span>}
+          </div>
+          <p className="text-[10px] text-slate-400">Leave empty to keep this assessment open to every eligible student. Group changes are saved immediately.</p>
+          {groupState === TOPIC_SELECT_STATE.NO_DIPLOMA && <p className="text-[11px] font-semibold text-slate-400">Select diploma first</p>}
+          {groupState === TOPIC_SELECT_STATE.LOADING && <p className="text-[11px] font-semibold text-slate-400">Loading groups...</p>}
+          {groupState === TOPIC_SELECT_STATE.EMPTY && <p className="text-[11px] font-semibold text-slate-400">No groups available for this diploma.</p>}
+          {groupState === TOPIC_SELECT_STATE.READY && (
+            <>
+              <select
+                disabled={blueprintLocked || groupsSaving}
+                value=""
+                onChange={handleAddGroup}
+                className={`${inputClass} disabled:bg-slate-100`}
+              >
+                <option value="" disabled>
+                  {selectableGroupsForDropdown.length === 0 && assignedInScopeGroups.length > 0
+                    ? '-- All groups assigned --'
+                    : 'Select groups'}
+                </option>
+                {selectableGroupsForDropdown.map((group) => (
+                  <option key={group.id} value={group.id}>{group.name}</option>
+                ))}
+              </select>
+              {assignedInScopeGroups.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {assignedInScopeGroups.map((group) => (
+                    <span key={group.id} className="inline-flex items-center gap-2 rounded-full border border-mint-400 bg-teal-50 px-3.5 py-1.5 text-xs font-semibold text-ink-900 shadow-sm">
+                      <Users size={14} className="shrink-0 text-mint-500" />
+                      <span>{group.name}</span>
+                      <button
+                        type="button"
+                        disabled={blueprintLocked || groupsSaving}
+                        onClick={() => toggleGroup(group)}
+                        className="flex h-4 w-4 items-center justify-center rounded-full bg-ink-900/10 text-[10px] font-bold text-ink-900 transition hover:bg-red-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                        title="Unassign group"
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+          {outOfScopeGroups.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              <p className="text-[10px] font-semibold text-amber-700">Other assigned groups (outside the current diploma):</p>
+              <div className="flex flex-wrap gap-2">
+                {outOfScopeGroups.map((group) => (
+                  <span key={group.id} className="inline-flex items-center gap-2 rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">
+                    <Users size={13} className="shrink-0 text-amber-500" />
+                    <span>{group.name}</span>
+                    <button
+                      type="button"
+                      disabled={blueprintLocked || groupsSaving}
+                      onClick={() => toggleGroup(group)}
+                      className="flex h-4 w-4 items-center justify-center rounded-full bg-amber-900/10 text-[10px] font-bold text-amber-900 transition hover:bg-red-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      title="Unassign group"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="grid gap-4 sm:grid-cols-2 items-start">
           {/* Left: Add modules */}
           <div className="space-y-2">
             <label className={labelClass}>Add modules</label>
             <select
-              disabled={blueprintLocked}
+              disabled={blueprintLocked || isTopicSelectDisabled(topicState)}
               value=""
               onChange={handleAddModule}
               className={`${inputClass} disabled:bg-slate-100`}
             >
               <option value="" disabled>
-                {selectableModules.length === 0 && blueprint.rows.length > 0
-                  ? '-- All modules added --'
-                  : '-- Choose a module to add --'}
+                {topicState === TOPIC_SELECT_STATE.NO_DIPLOMA
+                  ? 'Select diploma first'
+                  : topicState === TOPIC_SELECT_STATE.LOADING
+                    ? 'Loading topics...'
+                    : topicState === TOPIC_SELECT_STATE.EMPTY
+                      ? 'No topics available for this diploma.'
+                      : selectableModules.length === 0 && blueprint.rows.length > 0
+                        ? '-- All modules added --'
+                        : 'Add module/topic'}
               </option>
               {selectableModules.map((module) => (
                 <option key={module.id} value={module.id}>
@@ -1247,6 +1453,16 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
         onNavigate={onNavigate}
         onGenerated={handleGenerated}
         onClose={() => setGenerating(false)}
+      />
+    )}
+    {pendingDiplomaChange && (
+      <DiplomaChangeConfirmModal
+        diplomaName={selectableDiplomas.find((d) => String(d.id) === String(pendingDiplomaChange.diplomaId))?.title
+          || selectableDiplomas.find((d) => String(d.id) === String(pendingDiplomaChange.diplomaId))?.name}
+        incompatibleGroupCount={pendingDiplomaChange.incompatibleGroupIds.size}
+        incompatibleTopicCount={pendingDiplomaChange.incompatibleTopicIds.size}
+        onCancel={cancelDiplomaChange}
+        onConfirm={confirmDiplomaChange}
       />
     )}
   </div>
