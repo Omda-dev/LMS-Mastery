@@ -98,9 +98,11 @@ class MasteryCalculationService
         );
     }
 
-    private function resolveBand(
+    public function resolveBand(
         float $score,
-        int $observationCount
+        int $observationCount,
+        float $weakThreshold = 60.0,
+        float $developingThreshold = 80.0
     ): MasteryBandEnum {
         $minimumObservations = 3;
 
@@ -109,8 +111,8 @@ class MasteryCalculationService
         }
 
         return match (true) {
-            $score < 60 => MasteryBandEnum::WEAK,
-            $score < 80 => MasteryBandEnum::DEVELOPING,
+            $score < $weakThreshold => MasteryBandEnum::WEAK,
+            $score < $developingThreshold => MasteryBandEnum::DEVELOPING,
             default => MasteryBandEnum::STRONG,
         };
     }
