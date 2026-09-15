@@ -26,7 +26,7 @@ class ChatbotService
         $url = $baseUrl.'/chat';
 
         try {
-            $response = Http::timeout(30)
+            $response = Http::timeout(180)
                 ->acceptJson()
                 ->asJson()
                 ->post($url, $payload);

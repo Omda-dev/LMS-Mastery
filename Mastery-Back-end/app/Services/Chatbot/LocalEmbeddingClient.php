@@ -18,7 +18,7 @@ class LocalEmbeddingClient implements EmbeddingClientInterface
             return [];
         }
 
-        $response = Http::timeout((int) config('chatbot.timeout', 30))->acceptJson()->post(
+        $response = Http::timeout((int) config('chatbot.timeout', 180))->acceptJson()->post(
             rtrim((string) config('chatbot.base_url'), '/').'/embed',
             ['input' => $text, 'model' => config('chatbot.embedding_model')]
         );

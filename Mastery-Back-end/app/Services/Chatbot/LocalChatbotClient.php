@@ -22,7 +22,7 @@ class LocalChatbotClient implements ChatbotClientInterface
         $baseUrl = rtrim((string) config('chatbot.base_url'), '/');
         $url = $baseUrl !== '' ? $baseUrl.'/chat' : '/chat';
 
-        $response = Http::timeout((int) config('chatbot.timeout', 30))
+        $response = Http::timeout((int) config('chatbot.timeout', 180))
             ->acceptJson()
             ->post($url, $payload + [
                 'model' => config('chatbot.model'),
