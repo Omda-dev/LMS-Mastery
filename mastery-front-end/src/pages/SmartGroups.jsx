@@ -1,7 +1,19 @@
 import { CheckCircle2, ChevronDown, Layers3, Pencil, RefreshCw, Search, Sparkles, Trash2, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { listTopics } from '../api/assessmentCore'
-import { createSmartGroup, deleteSmartGroup, evaluateSmartGroup, getSmartGroup, listScopeStudents, listSmartGroups, mutateSmartGroupMember, previewSmartGroup, updateSmartGroup } from '../api/instructor'
+import {
+  createSmartGroup,
+  deleteSmartGroup,
+  evaluateSmartGroup,
+  getGroupStudents,
+  getInstructorGroups,
+  getSmartGroup,
+  listScopeStudents,
+  listSmartGroups,
+  mutateSmartGroupMember,
+  previewSmartGroup,
+  updateSmartGroup,
+} from '../api/instructor'
 import MatchPreview from '../components/smart-groups/MatchPreview'
 import RuleBuilder from '../components/smart-groups/RuleBuilder'
 import { MIN_GROUP_STUDENTS, buildRulePayload, conditionProblems, createCondition, describeRule, validateRule } from '../components/smart-groups/smartGroupRules'
@@ -13,7 +25,7 @@ function StudentSearch({ students, exclude, onPick, placeholder = 'Search a stud
   const matches = q.trim()
     ? students
       .filter((s) => !exclude.includes(s.id))
-      .filter((s) => `${s.full_name} ${s.external_id || ''}`.toLowerCase().includes(q.trim().toLowerCase()))
+      .filter((s) => `${s.full_name || s.name || ''} ${s.external_id || s.email || ''}`.toLowerCase().includes(q.trim().toLowerCase()))
       .slice(0, 8)
     : []
 
@@ -23,15 +35,26 @@ function StudentSearch({ students, exclude, onPick, placeholder = 'Search a stud
       <input value={q} onChange={(event) => setQ(event.target.value)} placeholder={placeholder} className={`${inputClass} mt-0 pl-9`} />
       {!!matches.length && (
         <div className="absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
-          {matches.map((student) => (
-            <button key={student.id} onClick={() => { onPick(student); setQ('') }} className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-slate-50">
-              <span className="font-semibold text-ink-950">{student.full_name}</span>
-              {student.external_id && <span className="text-[10px] text-slate-400">{student.external_id}</span>}
-            </button>
-          ))}
+          {matches.map((student) => {
+            const displayName = student.full_name || student.name || 'Student'
+            const detail = student.external_id || student.email || ''
+            return (
+              <button
+                key={student.id}
+                onClick={() => {
+                  onPick({ ...student, full_name: displayName })
+                  setQ('')
+                }}
+                className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-slate-50"
+              >
+                <span className="font-semibold text-ink-950">{displayName}</span>
+                {detail && <span className="text-[10px] text-slate-400">{detail}</span>}
+              </button>
+            )
+          })}
         </div>
       )}
-      {q.trim() && !matches.length && <p className="mt-1 px-1 text-[11px] text-slate-400">No matching student in your scope.</p>}
+      {q.trim() && !matches.length && <p className="mt-1 px-1 text-[11px] text-slate-400">No matching student found.</p>}
     </div>
   )
 }
@@ -69,6 +92,10 @@ export function SmartGroups() {
   const load = useCallback(() => listSmartGroups({ per_page: limit }), [limit])
   const { items, meta, setItems, loading, error, setError, reload } = useRemoteList(`smart-groups?per_page=${limit}`, load)
   const [students, setStudents] = useState([])
+  const [allStudents, setAllStudents] = useState([])
+  const [academicGroups, setAcademicGroups] = useState([])
+  const [selectedGroupId, setSelectedGroupId] = useState('')
+  const [loadingGroupStudents, setLoadingGroupStudents] = useState(false)
   const [topics, setTopics] = useState([])
   const [form, setForm] = useState({ name: '', topic_id: '', purpose: '' })
   const [picked, setPicked] = useState([])
@@ -87,13 +114,74 @@ export function SmartGroups() {
   const [confirmEvaluate, setConfirmEvaluate] = useState(null)
   const [expandedId, setExpandedId] = useState('')
   const [history, setHistory] = useState({})
+  const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
+
+  const filteredItems = useMemo(() => {
+    return items.filter((group) => {
+      if (statusFilter !== 'all' && group.status !== statusFilter) {
+        return false
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase()
+        const name = (group.name || '').toLowerCase()
+        const topic = (group.focus_topic?.name || '').toLowerCase()
+        const purpose = (group.purpose || '').toLowerCase()
+        if (!name.includes(q) && !topic.includes(q) && !purpose.includes(q)) {
+          return false
+        }
+      }
+      return true
+    })
+  }, [items, statusFilter, searchQuery])
 
   useEffect(() => {
-    listScopeStudents().then((data) => setStudents(Array.isArray(data) ? data : [])).catch(() => {})
+    listScopeStudents().then((data) => {
+      const list = Array.isArray(data) ? data : []
+      setAllStudents(list)
+      setStudents(list)
+    }).catch(() => {})
+
+    getInstructorGroups().then((data) => {
+      setAcademicGroups(Array.isArray(data) ? data : [])
+    }).catch(() => {})
+
     listTopics().then((data) => setTopics(Array.isArray(data) ? data : [])).catch(() => {})
   }, [])
 
-  const studentLabel = (id, fallback) => fallback || students.find((s) => s.id === id)?.full_name || 'Student'
+  const handleGroupChange = async (groupId) => {
+    setSelectedGroupId(groupId)
+    setPicked([])
+    if (!groupId) {
+      setStudents(allStudents)
+      return
+    }
+    const groupObj = academicGroups.find((g) => String(g.id) === String(groupId))
+    if (groupObj && !form.name.trim()) {
+      setForm((current) => ({
+        ...current,
+        name: `[${groupObj.name}] `,
+      }))
+    }
+    setLoadingGroupStudents(true)
+    try {
+      const res = await getGroupStudents(groupId)
+      const list = Array.isArray(res?.items) ? res.items : []
+      setStudents(list.map((s) => ({ ...s, full_name: s.full_name || s.name || 'Student' })))
+    } catch {
+      setStudents(allStudents)
+    } finally {
+      setLoadingGroupStudents(false)
+    }
+  }
+
+  const studentLabel = (id, fallback) =>
+    fallback ||
+    students.find((s) => s.id === id)?.full_name ||
+    students.find((s) => s.id === id)?.name ||
+    allStudents.find((s) => s.id === id)?.full_name ||
+    allStudents.find((s) => s.id === id)?.name ||
+    'Student'
   const topicName = useCallback(
     (id) => {
       const topic = topics.find((entry) => entry.id === id)
@@ -105,13 +193,10 @@ export function SmartGroups() {
 
   const automatic = mode === 'automatic'
   const rulePayload = useMemo(
-    () => buildRulePayload(rule.operator, rule.conditions, form.topic_id),
-    [rule, form.topic_id],
+    () => (automatic ? buildRulePayload(rule.operator, rule.conditions, form.topic_id) : null),
+    [automatic, rule.operator, rule.conditions, form.topic_id],
   )
-  // A preview describes one exact rule. Once the rule moves, the count on screen
-  // is about something the instructor is no longer building, so it is marked
-  // stale instead of quietly standing in for the new one.
-  const previewStale = Boolean(preview) && previewSignature !== JSON.stringify(rulePayload)
+  const previewStale = automatic && previewSignature && JSON.stringify(rulePayload) !== previewSignature
   const ruleProblem = automatic ? validateRule(rule.operator, rule.conditions, form.topic_id) : ''
   const problems = useMemo(
     () => (automatic ? conditionProblems(rule.conditions, form.topic_id) : {}),
@@ -129,6 +214,8 @@ export function SmartGroups() {
     setRule({ operator: 'AND', conditions: [createCondition()] })
     setPreview(null)
     setPreviewSignature('')
+    setSelectedGroupId('')
+    setStudents(allStudents)
   }
 
   const runPreview = async () => {
@@ -311,6 +398,28 @@ export function SmartGroups() {
               <ModeTab active={automatic} onClick={() => setMode('automatic')} icon={Sparkles} label="Build a rule" hint="Select by mastery data" />
             </div>
 
+            {!!academicGroups.length && (
+              <label className="block text-xs font-bold text-slate-700">
+                Academic cohort
+                <span className="ml-1 text-[11px] font-normal text-slate-400">
+                  {automatic ? '(reference only)' : '(filters students below)'}
+                </span>
+                <select
+                  value={selectedGroupId}
+                  onChange={(e) => handleGroupChange(e.target.value)}
+                  className={inputClass}
+                  disabled={creating}
+                >
+                  <option value="">All groups in your teaching scope</option>
+                  {academicGroups.map((group) => (
+                    <option key={group.id} value={group.id}>
+                      {group.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
             <label className="block text-xs font-bold text-slate-700">Group name<input value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} className={inputClass} /></label>
             <label className="block text-xs font-bold text-slate-700">
               Topic {automatic && <span className="font-semibold text-slate-400">(optional — used by conditions that have none)</span>}
@@ -345,7 +454,16 @@ export function SmartGroups() {
               </div>
             ) : (
               <div className="text-xs font-bold text-slate-700">
-                Students <span className="font-semibold text-slate-400">({picked.length} added{picked.length < MIN_GROUP_STUDENTS ? ` — need at least ${MIN_GROUP_STUDENTS}` : ''})</span>
+                <div className="flex items-center justify-between">
+                  <span>
+                    Students <span className="font-semibold text-slate-400">({picked.length} added{picked.length < MIN_GROUP_STUDENTS ? ` — need at least ${MIN_GROUP_STUDENTS}` : ''})</span>
+                  </span>
+                  {selectedGroupId && (
+                    <span className="text-[10px] font-semibold text-mint-600">
+                      {loadingGroupStudents ? 'Loading roster…' : `${students.length} in cohort`}
+                    </span>
+                  )}
+                </div>
                 <div className="mt-1.5">
                   <StudentSearch students={students} exclude={picked.map((p) => p.id)} onPick={(student) => setPicked((current) => [...current, student])} />
                 </div>
@@ -374,7 +492,56 @@ export function SmartGroups() {
           {!loading && !items.length && <EmptyState icon={Layers3} title="No groups yet" description="Create one from the form on the left." />}
           {!!items.length && (
             <div className="space-y-4 p-5 sm:p-6">
-              {items.map((group) => {
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="relative flex-1 max-w-sm">
+                  <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search by name, topic, or purpose…"
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-8 text-xs outline-none transition focus:border-mint-400 focus:ring-1 focus:ring-mint-400"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      aria-label="Clear search"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: 'all', label: 'All' },
+                    { id: 'pending_approval', label: 'Pending' },
+                    { id: 'active', label: 'Approved' },
+                    { id: 'rejected', label: 'Rejected' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setStatusFilter(tab.id)}
+                      className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                        statusFilter === tab.id
+                          ? 'bg-ink-950 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {!filteredItems.length && (
+                <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
+                  No groups match your search or filter.
+                </div>
+              )}
+
+              {filteredItems.map((group) => {
                 const memberships = Array.isArray(group.memberships) ? group.memberships : []
                 const rules = Array.isArray(group.rules) ? group.rules : []
                 const activeRule = rules.find((entry) => entry.is_active) || rules[0] || null
