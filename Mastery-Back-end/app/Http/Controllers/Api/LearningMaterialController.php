@@ -96,6 +96,8 @@ class LearningMaterialController extends Controller
     {
         Gate::authorize('viewAny', LearningMaterial::class);
 
+        $perPage = max(1, min((int) $request->integer('per_page', 50), 100));
+
         $materials = LearningMaterial::query()
             ->with([
                 'uploader',
@@ -113,7 +115,7 @@ class LearningMaterialController extends Controller
                 ),
             )
             ->latest()
-            ->get();
+            ->paginate($perPage);
 
         return $this->success(
             LearningMaterialResource::collection($materials),

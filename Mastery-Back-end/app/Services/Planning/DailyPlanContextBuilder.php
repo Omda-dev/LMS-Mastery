@@ -212,7 +212,35 @@ class DailyPlanContextBuilder
         $candidateSessions = [];
 
         foreach ($enrolledGroups as $group) {
-            $sessions = $this->learningPathService->getCourseSessions($group);
+            $sessions = $this->learningPathService->getCourseSessions($group, true);
+            $sessionIds = $sessions->pluck('id');
+
+            $groupSessions = \App\Models\GroupSession::query()
+                ->where('group_id', $group->id)
+                ->get()
+                ->keyBy('course_session_id');
+
+            $unlockCheckpointsMap = \App\Models\LearningCheckpoint::query()
+                ->whereIn('unlocks_session_id', $sessionIds)
+                ->get()
+                ->groupBy('unlocks_session_id');
+
+            $checkpointAssessmentIds = $unlockCheckpointsMap->flatten()->pluck('assessment_id')->unique()->filter()->all();
+            $attemptsByAssessment = empty($checkpointAssessmentIds)
+                ? collect()
+                : \App\Models\Attempt::query()
+                    ->where('student_id', $student->id)
+                    ->whereIn('assessment_id', $checkpointAssessmentIds)
+                    ->whereIn('state', ['submitted', 'graded'])
+                    ->get()
+                    ->groupBy('assessment_id');
+
+            $preloadedContext = [
+                'is_enrolled' => true,
+                'group_sessions' => $groupSessions,
+                'unlock_checkpoints_map' => $unlockCheckpointsMap,
+                'attempts_by_assessment' => $attemptsByAssessment,
+            ];
 
             foreach ($sessions as $session) {
                 // Skip if already completed
@@ -220,12 +248,12 @@ class DailyPlanContextBuilder
                     continue;
                 }
 
-                // Check access
-                if (! $this->learningPathService->canAccessSession($student, $group, $session)) {
+                // Check access using preloaded context to eliminate N+1
+                if (! $this->learningPathService->canAccessSession($student, $group, $session, $preloadedContext)) {
                     continue;
                 }
 
-                $primaryTopic = $session->topics()->first();
+                $primaryTopic = $session->topics->first();
 
                 // Calculate priority
                 $priority = $this->priorityEngine->calculatePriority([

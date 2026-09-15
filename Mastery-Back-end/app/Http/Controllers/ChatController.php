@@ -254,7 +254,7 @@ class ChatController extends Controller
         $messages = ChatMessage::query()
             ->where('student_id', $studentId)
             ->latest()
-            ->paginate((int) $request->integer('per_page', 20));
+            ->paginate(max(1, min((int) $request->integer('per_page', 20), 100)));
 
         return $this->success([
             'items' => collect($messages->items())->map(fn (ChatMessage $message) => [

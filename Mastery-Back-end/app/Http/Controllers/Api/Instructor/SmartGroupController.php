@@ -40,7 +40,7 @@ class SmartGroupController extends Controller
             ->with(['smartGroupRules', 'smartGroupMemberships.student', 'focusTopic', 'creator'])
             ->withCount('smartGroupMemberships')
             ->latest()
-            ->paginate((int) $request->input('per_page', 15));
+            ->paginate(max(1, min((int) $request->integer('per_page', 15), 100)));
 
         return $this->success([
             'items' => SmartGroupResource::collection($groups)->resolve(),
