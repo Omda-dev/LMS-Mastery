@@ -2,8 +2,10 @@
 
 namespace App\Http\Resources;
 
+use App\Enums\AttemptState;
 use App\Enums\GradingSource;
 use App\Enums\RoleEnum;
+use App\Models\AuditEvent;
 use App\Models\MasteryScore;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -56,6 +58,15 @@ class AttemptResource extends JsonResource
             'attempt_number' => $this->attempt_number,
             'attempt_limit' => $this->assessment?->attempt_limit ?? $this->assessment?->max_attempts,
             'selected_for_result' => $this->selected_for_result,
+            // Anti-cheat lock mode V1: server-derived from audit_events, not
+            // a stored column — never reset on refresh (no client cache to
+            // go stale), never trusted from the client. Only computed for an
+            // in-progress attempt: it is the only state where a resuming
+            // ExamPlayer needs it to restore its warning UI; every other
+            // state (submitted/graded/expired/...) has nothing left to lock.
+            'exam_violation_count' => $state === AttemptState::IN_PROGRESS->value
+                ? $this->examViolationCount()
+                : null,
             'assessment' => $this->whenLoaded('assessment', fn () => [
                 'id' => $this->assessment->id,
                 'title' => $this->assessment->title,
@@ -70,6 +81,14 @@ class AttemptResource extends JsonResource
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];
+    }
+
+    private function examViolationCount(): int
+    {
+        return AuditEvent::query()
+            ->where('event_type', 'exam_violation')
+            ->where('metadata->attempt_id', $this->id)
+            ->count();
     }
 
     private function totalMarks(): float

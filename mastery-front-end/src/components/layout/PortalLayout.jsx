@@ -1,10 +1,12 @@
 import { LogOut } from 'lucide-react'
 import { Suspense, useEffect, useState } from 'react'
 import { getPageComponent } from '../../app/pageRegistry'
+import { useExamLock } from '../../context/ExamLockContext'
 import { NotificationsProvider } from '../../context/NotificationsContext'
 import { UserProvider } from '../../context/UserContext'
 import { homePageForRole, isPageAllowed } from '../../context/roleNavigation'
 import { resolveRole } from '../../context/roles'
+import { resolveLogoutIntent } from '../../domain/examLock'
 import { Modal } from '../ui'
 import { RolePageSync } from './RolePageSync'
 import { Sidebar } from './Sidebar'
@@ -21,7 +23,23 @@ export function PortalLayout({ user, activePage, pageParams, onNavigate, onLogou
   const safePage = isAllowed ? activePage : homePageForRole(userRole)
   const ActivePage = getPageComponent(safePage)
 
-  const requestLogout = () => setLogoutOpen(true)
+  // Modal-stacking bug fix: PortalLayout is a direct ExamLockContext
+  // consumer here (not going through App.jsx's own handleLogout) so it can
+  // intercept BEFORE ever opening the generic logout confirmation modal —
+  // the actual root cause of the bug was that the modal opened first and
+  // was only disabled afterward. isExamLocked()/reportExamNavigationAttempt()
+  // read/act on the exact same ref-backed state App.jsx's own navigation
+  // guards already use; nothing is duplicated here.
+  const { isExamLocked, reportExamNavigationAttempt } = useExamLock()
+
+  const requestLogout = () => {
+    const intent = resolveLogoutIntent(isExamLocked())
+    if (intent.reportNavigationAttempt) {
+      reportExamNavigationAttempt()
+      return
+    }
+    setLogoutOpen(true)
+  }
 
   const confirmLogout = () => {
     setLoggingOut(true)

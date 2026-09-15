@@ -1,11 +1,66 @@
 import { AlertTriangle, CheckCircle2, Circle, Flag, Loader2, Send, ShieldCheck, Timer } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { attemptState, getAttempt, saveAttemptAnswer, submitAttempt } from '../api/assessmentCore'
+import { attemptState, getAttempt, recordAttemptViolation, saveAttemptAnswer, submitAttempt } from '../api/assessmentCore'
 import { PageIntro, Panel, Pill, ProgressBar } from '../components/ui'
+import { useExamLock } from '../context/ExamLockContext'
 import { applyOptionOrder } from '../domain/assessment'
+import {
+  MAX_VIOLATIONS,
+  decideViolationSignal,
+  describeViolationState,
+  shouldTreatFullscreenExitAsViolation,
+  shouldUseLockMode,
+} from '../domain/examLock'
 import { computeSubmitSummary, formatDuration, isSubmittedState, isTimeCritical, mergeServerAnswers, shouldShowResultsButton } from '../domain/examPlayer'
 
 const OPEN_STATES = new Set(['in_progress', 'in-progress', 'active', 'started', ''])
+
+// Anti-cheat lock mode V1 (audit sections 6, 9, 16, 25). Feature-detected
+// once at module load — browser capability doesn't change mid-session.
+// Safari (desktop and iPadOS) needs the webkit-prefixed names; iPhone
+// Safari exposes neither for arbitrary elements, which this correctly
+// reports as unsupported rather than throwing when Start Exam is clicked.
+const FULLSCREEN_SUPPORTED = typeof document !== 'undefined' && Boolean(
+  document.documentElement?.requestFullscreen || document.documentElement?.webkitRequestFullscreen,
+)
+
+function isCurrentlyFullscreen() {
+  return Boolean(document.fullscreenElement || document.webkitFullscreenElement)
+}
+
+// Must be called SYNCHRONOUSLY from inside a user-gesture handler (the
+// Start Exam button's onClick, before any `await`) — browsers refuse a
+// fullscreen request made outside that call stack. Never throws and never
+// blocks the exam: an unsupported browser or a denied/rejected request both
+// resolve `false` instead of rejecting, so the caller can always continue
+// in degraded (non-fullscreen) lock mode.
+function requestFullscreenSafely() {
+  const element = document.documentElement
+  const request = element?.requestFullscreen || element?.webkitRequestFullscreen
+  if (!request) return Promise.resolve(false)
+  try {
+    const result = request.call(element)
+    if (result && typeof result.then === 'function') {
+      return result.then(() => true).catch(() => false)
+    }
+    // Older Safari's webkitRequestFullscreen returns nothing — the
+    // fullscreenchange listener is what actually confirms entry.
+    return Promise.resolve(true)
+  } catch {
+    return Promise.resolve(false)
+  }
+}
+
+function exitFullscreenSafely() {
+  if (!isCurrentlyFullscreen()) return
+  const exit = document.exitFullscreen || document.webkitExitFullscreen
+  try {
+    exit?.call(document)
+  } catch {
+    // Nothing useful to do with a rejected/unsupported exit — the student
+    // is leaving the locked flow regardless (submit already succeeded).
+  }
+}
 
 // Root cause (Phase 1 trace): the backend's `remaining_seconds`
 // (AttemptResource) is computed via Carbon 3's diffInSeconds(), which
@@ -34,7 +89,10 @@ function remainingSecondsFrom(attempt) {
 // the "avoid unnecessary re-renders" goal. `initialSeconds` is still fully
 // server-authoritative: every ~15s poll passes down a fresh value from
 // AttemptResource, and the effect below resyncs the internal countdown to
-// it, so server truth always wins over client drift.
+// it, so server truth always wins over client drift. Anti-cheat lock mode
+// never touches this component or its effects — the countdown keeps
+// ticking regardless of tab visibility, fullscreen state, or an open
+// warning modal (audit section 23).
 const ExamTimer = memo(function ExamTimer({ initialSeconds, locked, onExpire }) {
   const [seconds, setSeconds] = useState(initialSeconds)
 
@@ -201,9 +259,51 @@ export default function ExamPlayer({ onNavigate }) {
   // the same question and incorrectly overwriting its status.
   const saveTicketsRef = useRef({})
 
+  // --- Anti-cheat lock mode V1 (audit sections 7-22) ---------------------
+  const { setExamLock } = useExamLock()
+  // Whether the student has clicked "Start/Resume Exam" THIS page load —
+  // always starts false, including after a refresh, so the gate (and a
+  // fresh fullscreen request) always reappears on resume (audit section 21).
+  const [gatePassed, setGatePassed] = useState(false)
+  // Server-derived, never a locally-incremented number (audit section 12) —
+  // initialized from AttemptResource's exam_violation_count on every load(),
+  // so a refresh shows the true count, never a reset-to-zero.
+  const [violationCount, setViolationCount] = useState(0)
+  // The transient warning/final-warning/auto-submitting modal — null when
+  // nothing is being shown. Only ever set from a SERVER-CONFIRMED response.
+  const [violationModal, setViolationModal] = useState(null)
+  // A failed violation POST shows here (non-destructive) — never affects
+  // violationCount and never triggers auto-submit on its own.
+  const [violationError, setViolationError] = useState('')
+  const [fullscreenNote, setFullscreenNote] = useState('')
+  const [autoSubmitting, setAutoSubmitting] = useState(false)
+
+  const everEnteredFullscreenRef = useRef(false)
+  const lastSignalRef = useRef(null) // dedup state machine's {type, at}
+  const recordingRef = useRef(false) // one violation POST in flight at a time
+  const autoSubmitTriggeredRef = useRef(false)
+  const submittingRef = useRef(false)
+  // The latest in-flight saveAttemptAnswer() promise, if any — the minimal
+  // addition needed so auto-submit can best-effort await it (audit section
+  // 14) without inventing a second autosave-tracking mechanism.
+  const inFlightSaveRef = useRef(null)
+  const attemptRef = useRef(attempt)
+  const lockActiveRef = useRef(false)
+
   const questions = useMemo(() => formItems(attempt), [attempt])
   const state = attemptState(attempt)
   const locked = !OPEN_STATES.has(state)
+
+  // practice_quiz is explicitly excluded; only the graded types the audit
+  // confirmed share ExamPlayer (session_quiz/course_exam/diploma_final_exam)
+  // ever activate lock mode — never derived from "this is ExamPlayer" alone.
+  const assessmentType = attempt?.assessment?.type
+  const lockEligible = shouldUseLockMode(assessmentType)
+  const lockActive = lockEligible && !locked && gatePassed
+  const showGate = lockEligible && !locked && !gatePassed
+
+  useEffect(() => { attemptRef.current = attempt }, [attempt])
+  useEffect(() => { lockActiveRef.current = lockActive }, [lockActive])
 
   const load = useCallback(async () => {
     if (!attemptId) return
@@ -212,6 +312,11 @@ export default function ExamPlayer({ onNavigate }) {
       const items = formItems(data)
       setAttempt(data)
       setSeconds(remainingSecondsFrom(data))
+      // Audit section 22: always trust the server's own count, never reset
+      // it locally — this is what makes a refreshed page show the correct
+      // remaining-violations state instead of silently starting over at 0.
+      const serverViolationCount = Number(data?.exam_violation_count)
+      if (Number.isFinite(serverViolationCount)) setViolationCount(serverViolationCount)
       const serverAnswers = answersFromAttempt(data, items)
       setAnswers((currentAnswers) => mergeServerAnswers(currentAnswers, serverAnswers, dirtyKeysRef.current))
       // A question answered in an earlier session (or by a prior load()
@@ -283,8 +388,11 @@ export default function ExamPlayer({ onNavigate }) {
     saveTicketsRef.current[key] = ticket
     const isLatest = () => saveTicketsRef.current[key] === ticket
 
+    const savePromise = saveAttemptAnswer(attempt.id, targetQuestion, payload)
+    inFlightSaveRef.current = savePromise
+
     try {
-      await saveAttemptAnswer(attempt.id, targetQuestion, payload)
+      await savePromise
       if (!isLatest()) return // a newer edit already superseded this request
       dirtyKeysRef.current.delete(key)
       setSaveStatus((all) => ({ ...all, [key]: 'saved' }))
@@ -293,6 +401,8 @@ export default function ExamPlayer({ onNavigate }) {
       if (!isLatest()) return // a newer edit is already in flight/resolved — don't mark it failed
       setSaveStatus((all) => ({ ...all, [key]: 'error' }))
       setError(failure.message)
+    } finally {
+      if (inFlightSaveRef.current === savePromise) inFlightSaveRef.current = null
     }
   }
 
@@ -300,6 +410,149 @@ export default function ExamPlayer({ onNavigate }) {
     if (!question) return
     save(selected, { targetQuestion: question })
   }
+
+  // Reuses the EXACT existing submitAttempt() the manual Submit button
+  // calls — never a second/parallel submit implementation (audit section
+  // 14). Best-effort awaits whatever answer save is currently in flight
+  // first; guarded so only one auto-submit can ever actually fire.
+  const triggerAutoSubmit = useCallback(async () => {
+    if (submittingRef.current || autoSubmitTriggeredRef.current) return
+    autoSubmitTriggeredRef.current = true
+    submittingRef.current = true
+    setAutoSubmitting(true)
+    try {
+      if (inFlightSaveRef.current) {
+        try {
+          await inFlightSaveRef.current
+        } catch {
+          // save() itself already surfaces this via saveStatus/error —
+          // auto-submit proceeds regardless, best-effort only.
+        }
+      }
+      const currentAttempt = attemptRef.current
+      const data = await submitAttempt(currentAttempt.id)
+      setAttempt(data)
+      setSeconds(0)
+    } catch (failure) {
+      if (Number(failure?.status) === 422) {
+        // SubmitAttempt's own idempotent guard ("Attempt has already been
+        // submitted.") is terminal, not an error to retry — reload the
+        // authoritative attempt exactly like any other resume would.
+        await load()
+      } else {
+        setError(failure.message)
+        // Transient failure (e.g. network) — allow a later violation/poll
+        // to try again rather than being stuck forever.
+        autoSubmitTriggeredRef.current = false
+      }
+    } finally {
+      submittingRef.current = false
+      setAutoSubmitting(false)
+    }
+  }, [load])
+
+  // The one internal handler every violation signal funnels through (audit
+  // section 12). Ignores anything while lock is inactive or the attempt is
+  // no longer in_progress, never trusts/increments a local count, and
+  // always defers to the server's own violation_count for both the warning
+  // UI and the auto-submit decision.
+  const recordViolation = useCallback(async (type) => {
+    if (!lockActiveRef.current) return
+    const currentAttempt = attemptRef.current
+    if (!currentAttempt || attemptState(currentAttempt) !== 'in_progress') return
+    if (recordingRef.current) return
+
+    recordingRef.current = true
+    setViolationError('')
+    try {
+      const response = await recordAttemptViolation(currentAttempt.id, type)
+      const count = Number(response?.violation_count)
+      const maxViolations = Number(response?.max_violations) || MAX_VIOLATIONS
+      if (Number.isFinite(count)) {
+        setViolationCount(count)
+        const nextState = describeViolationState(count, maxViolations)
+        if (nextState.severity !== 'none') setViolationModal(nextState)
+        if (nextState.shouldAutoSubmit) triggerAutoSubmit()
+      }
+    } catch (failure) {
+      // Non-destructive: the lock stays fully active, and no unconfirmed
+      // local count is ever used to decide anything.
+      setViolationError(failure.message || 'Could not record this event. Your exam lock remains active.')
+    } finally {
+      recordingRef.current = false
+    }
+  }, [triggerAutoSubmit])
+
+  // The dedup state machine (domain/examLock.js's decideViolationSignal)
+  // decides whether a raw browser signal becomes a recorded violation —
+  // this is the one place that calls it and updates its running state.
+  const handleSignal = useCallback((signal) => {
+    const decision = decideViolationSignal(signal, {
+      documentHidden: document.hidden,
+      previous: lastSignalRef.current,
+      now: Date.now(),
+    })
+    lastSignalRef.current = decision.next
+    if (decision.record) recordViolation(decision.type)
+  }, [recordViolation])
+
+  // Reports lock state up to App.jsx's single navigation chokepoint (audit
+  // sections 18/19) via the ExamLockContext ref bridge. Deactivating is
+  // automatic the instant lockActive turns false (submit success flips
+  // `state`, which recomputes lockActive on the very next render) — no
+  // imperative "deactivate" call is needed anywhere else.
+  useEffect(() => {
+    setExamLock(lockActive, lockActive ? () => handleSignal('navigation_attempt') : null)
+    return () => setExamLock(false)
+  }, [lockActive, setExamLock, handleSignal])
+
+  // The actual browser-level violation listeners — registered only while
+  // lock mode is active, and fully torn down the instant it is not
+  // (attempt submitted, expired, or component unmounted).
+  useEffect(() => {
+    if (!lockActive) return undefined
+
+    const onVisibilityChange = () => {
+      if (document.hidden) handleSignal('hidden')
+    }
+    const onBlur = () => handleSignal('blur')
+    const onFullscreenChange = () => {
+      const active = isCurrentlyFullscreen()
+      if (active) everEnteredFullscreenRef.current = true
+      if (shouldTreatFullscreenExitAsViolation(everEnteredFullscreenRef.current, active)) {
+        handleSignal('fullscreen_exit')
+      }
+    }
+    const onBeforeUnload = (event) => {
+      // Native browser warning only (audit section 16) — an async
+      // violation POST is not reliable during unload, so nothing is
+      // recorded here; the primary authoritative signals stay
+      // visibilitychange/fullscreenchange/deduped blur/navigation_attempt.
+      event.preventDefault()
+      event.returnValue = ''
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('blur', onBlur)
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange)
+    window.addEventListener('beforeunload', onBeforeUnload)
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('blur', onBlur)
+      document.removeEventListener('fullscreenchange', onFullscreenChange)
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+    }
+  }, [lockActive, handleSignal])
+
+  // Exiting fullscreen is the one lock-teardown side effect that still
+  // needs an explicit call once lockActive turns false (manual submit,
+  // auto-submit, or expiry) — a no-op if not currently in fullscreen.
+  useEffect(() => {
+    if (!lockActive) exitFullscreenSafely()
+  }, [lockActive])
 
   // For free-text fields (numeric/text/code), typing updates local state on
   // every keystroke but only saves on blur — this key must be marked dirty
@@ -347,6 +600,27 @@ export default function ExamPlayer({ onNavigate }) {
     }
   }
 
+  // Start Exam gate button (audit section 8). Order matters:
+  //   1. request fullscreen SYNCHRONOUSLY, before any await, from this same
+  //      user-gesture call stack — browsers refuse it otherwise;
+  //   2. activate lock mode (gatePassed=true, in this same tick);
+  //   3. the exam content renders immediately from that state update —
+  //      never blocked on whether the fullscreen promise has resolved yet.
+  const handleStartExam = () => {
+    const fullscreenPromise = requestFullscreenSafely()
+    setGatePassed(true)
+    fullscreenPromise.then((entered) => {
+      everEnteredFullscreenRef.current = entered && isCurrentlyFullscreen()
+      if (!entered) {
+        setFullscreenNote(
+          FULLSCREEN_SUPPORTED
+            ? 'Fullscreen could not be enabled. Your exam continues in locked mode without it.'
+            : "Fullscreen isn't available on this browser. Your exam continues in locked mode without it.",
+        )
+      }
+    })
+  }
+
   if (!attemptId) {
     return (
       <div className="animate-in">
@@ -371,7 +645,9 @@ export default function ExamPlayer({ onNavigate }) {
   // never rendered here at all, not merely disabled — nothing left to
   // accidentally look "still active" or "still actionable". No automatic
   // redirect: the student explicitly chooses when to leave via the buttons
-  // below.
+  // below. lockActive is already false by the time this renders (state is
+  // no longer in_progress), which already tore down every listener and
+  // exited fullscreen — see the effects above.
   if (isSubmittedState(state)) {
     const resultsReleased = shouldShowResultsButton(attempt)
     const backToAssessments = () => {
@@ -406,6 +682,42 @@ export default function ExamPlayer({ onNavigate }) {
     )
   }
 
+  // Anti-cheat lock mode V1 (audit section 8, 21): shown before any
+  // question for every newly loaded/resumed active lockable attempt —
+  // including after a refresh, since gatePassed always starts false. Skips
+  // entirely for non-lockable types (practice_quiz, anything not graded).
+  if (showGate) {
+    const isResuming = violationCount > 0 || Object.keys(answers).length > 0
+    return (
+      <div className="animate-in">
+        <PageIntro eyebrow="Secure exam session" title={attempt.assessment?.title || attempt.assessment_title || 'Exam'} description="This attempt is protected by exam lock mode." />
+        <Panel className="mx-auto max-w-lg p-8 text-center">
+          <div className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-amber-100 text-amber-600">
+            <ShieldCheck size={28} />
+          </div>
+          <h2 className="mt-4 text-xl font-bold text-ink-950">{isResuming ? 'Welcome back — ready to continue?' : 'Ready to begin?'}</h2>
+          <div className="mt-4 space-y-2 text-left text-xs leading-5 text-slate-600">
+            <p>This exam will enter fullscreen where your browser supports it.</p>
+            <p>Leaving the tab, the window, or fullscreen will be recorded as a violation.</p>
+            <p>Repeated violations may automatically submit your exam.</p>
+            <p>The timer keeps running the entire time, even outside the tab.</p>
+          </div>
+          {violationCount > 0 && (
+            <p className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">
+              {violationCount} violation{violationCount === 1 ? '' : 's'} already recorded on this attempt — {Math.max(0, MAX_VIOLATIONS - violationCount)} more will submit it automatically.
+            </p>
+          )}
+          {!FULLSCREEN_SUPPORTED && (
+            <p className="mt-4 text-xs font-semibold text-slate-500">Fullscreen isn't available on this browser. The exam will still be locked and monitored without it.</p>
+          )}
+          <button onClick={handleStartExam} className="mt-6 w-full rounded-2xl bg-ink-900 px-6 py-3.5 text-sm font-extrabold text-white shadow-lg transition hover:bg-ink-800">
+            {isResuming ? 'Resume Exam' : 'Start Exam'}
+          </button>
+        </Panel>
+      </div>
+    )
+  }
+
   if (!question) {
     return (
       <div className="animate-in">
@@ -423,13 +735,20 @@ export default function ExamPlayer({ onNavigate }) {
     <div className="animate-in">
       <PageIntro eyebrow="Secure exam session" title={attempt.assessment?.title || attempt.assessment_title || 'Exam'} description={`Attempt ${attempt.attempt_number ?? 1} of ${attempt.attempt_limit ?? '—'} · Form ${attempt.form_version || 'standard'}`} action={<Pill tone={locked ? 'amber' : 'rose'}><ShieldCheck size={11} className="mr-1" />{(state || 'in_progress').replaceAll('_', ' ')}</Pill>} />
       {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
+      {violationError && <p className="mb-4 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">{violationError}</p>}
+      {lockActive && fullscreenNote && <p className="mb-4 rounded-xl bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-500">{fullscreenNote}</p>}
       <div className="mb-5 flex flex-col gap-3 rounded-2xl bg-ink-900 px-5 py-4 text-white sm:flex-row sm:items-center sm:justify-between">
-        <ExamTimer initialSeconds={seconds} locked={locked} onExpire={load} />
+        <div className="flex flex-wrap items-center gap-3">
+          <ExamTimer initialSeconds={seconds} locked={locked} onExpire={load} />
+          {lockActive && violationCount > 0 && (
+            <Pill tone="rose">{violationCount}/{MAX_VIOLATIONS} violations</Pill>
+          )}
+        </div>
         <SaveStatusIndicator status={currentStatus} onRetry={retry} />
         <button
-          disabled={locked}
+          disabled={locked || autoSubmitting}
           onClick={() => setConfirm(true)}
-          title={locked ? 'This attempt is no longer open for changes.' : undefined}
+          title={locked ? 'This attempt is no longer open for changes.' : autoSubmitting ? 'Your exam is being submitted automatically.' : undefined}
           // Disabled state stays on-brand (muted burgundy, from the SAME
           // custom rose-* palette the enabled button uses — see index.css's
           // @theme, where rose-50/100 are the palette's own light tints and
@@ -568,6 +887,26 @@ export default function ExamPlayer({ onNavigate }) {
               <button onClick={() => setConfirm(false)} className="flex-1 rounded-xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50">Continue exam</button>
               <button onClick={submit} className="flex-1 rounded-xl bg-rose-600 px-4 py-3 text-xs font-bold text-white shadow-md shadow-rose-900/20 hover:bg-rose-500">Submit exam</button>
             </div>
+          </div>
+        </div>
+      )}
+      {violationModal && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/25 p-5 backdrop-blur-[2px]">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-2xl">
+            <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-rose-100 text-rose-600">
+              <AlertTriangle size={22} />
+            </div>
+            <h2 className="mt-4 text-xl font-bold text-ink-950">{violationModal.title}</h2>
+            <p className="mt-2 text-sm text-slate-600">{violationModal.message}</p>
+            {violationModal.shouldAutoSubmit ? (
+              <p className="mt-6 flex items-center justify-center gap-2 text-xs font-bold text-rose-600">
+                <Loader2 size={14} className="animate-spin" />Submitting…
+              </p>
+            ) : (
+              <button onClick={() => setViolationModal(null)} className="mt-6 w-full rounded-xl bg-ink-900 px-4 py-3 text-xs font-bold text-white">
+                I understand
+              </button>
+            )}
           </div>
         </div>
       )}

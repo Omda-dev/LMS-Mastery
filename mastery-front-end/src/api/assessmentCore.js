@@ -243,6 +243,14 @@ export const saveAttemptAnswer = async (attemptId, questionOrId, answer, extras 
 export const submitAttempt = async (attemptId) =>
   asRecord(`/api/student/attempts/${attemptId}/submit`, { method: 'POST' })
 
+// Anti-cheat lock mode V1. `type` is one of examLock.js's VIOLATION_TYPE
+// values — the server (StoreAttemptViolationRequest) is the sole validator
+// of that list. Never send a local count or a timestamp: the response's
+// `violation_count` (server-derived from audit_events) is the only
+// authoritative source ExamPlayer may act on.
+export const recordAttemptViolation = async (attemptId, type) =>
+  asRecord(`/api/student/attempts/${attemptId}/violations`, { method: 'POST', body: { type } })
+
 export const getStudentProfile = async () =>
   asRecord('/api/student/profile')
 

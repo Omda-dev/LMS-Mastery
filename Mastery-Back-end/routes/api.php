@@ -154,6 +154,7 @@ Route::middleware([
     Route::get('/attempts/{attempt}', [AttemptController::class, 'show'])->name('attempts.show');
     Route::post('/attempts/{attempt}/answers', [AttemptController::class, 'answer'])->name('attempts.answer');
     Route::post('/attempts/{attempt}/submit', [AttemptController::class, 'submit'])->name('attempts.submit');
+    Route::post('/attempts/{attempt}/violations', [AttemptController::class, 'violations'])->name('attempts.violations');
 });
 
 Route::middleware('auth:sanctum')
