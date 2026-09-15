@@ -1,6 +1,6 @@
 import { BookOpen, Boxes, ChevronDown, ChevronRight, ClipboardList, Database, Play, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { assembleForms, getBankReadiness, getBlueprint, listForms, listManagedAssessments } from '../api/assessmentCore'
+import { assembleForms, getBankReadiness, getBlueprint, listForms, listManagedAssessments, updateFormMarks } from '../api/assessmentCore'
 import { QuestionAnswerKey } from '../components/question-bank'
 import { DetailSkeleton, EmptyState, PageIntro, Panel, Pill, SectionHeader } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
@@ -15,6 +15,7 @@ import {
   describeCombinatorialExhaustionMessage,
   resolveReadinessState,
 } from '../domain/assessmentCoverage'
+import { describeFormMarksTotal, formatMarks, hasValidPrecision } from '../domain/formMarks'
 
 const ASSESSMENT_TYPE_LABELS = {
   diagnostic_placement: 'Diagnostic Placement', practice_quiz: 'Practice Quiz', session_quiz: 'Session Quiz',
@@ -64,10 +65,14 @@ function DistributionBlock({ distribution }) {
   )
 }
 
-function FormQuestion({ item }) {
+// Manual Override of AI-Allocated Question Marks: `editing` swaps the
+// read-only "N marks" span for a numeric input — the exact question text
+// above it never moves, so the reviewer keeps seeing what they're pricing.
+function FormQuestion({ item, editing, value, onChangeValue }) {
   const options = applyOptionOrder(item.options, item.option_order)
   const showDeliveredOrder = Array.isArray(item.option_order) && item.option_order.length > 0 && options.length > 0
   const nonApproved = item.snapshot_status && item.snapshot_status !== 'approved'
+  const invalid = editing && (value === '' || Number(value) < 0 || !hasValidPrecision(value))
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3">
@@ -76,7 +81,19 @@ function FormQuestion({ item }) {
           <span className="mr-2 text-xs font-bold text-slate-400">{item.position}.</span>
           {item.content || '(no content frozen)'}
         </p>
-        <span className="shrink-0 text-[11px] font-bold text-slate-500">{item.points} {item.points === 1 ? 'mark' : 'marks'}</span>
+        {editing ? (
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={value}
+            onChange={(event) => onChangeValue(item.id, event.target.value)}
+            aria-label={`Marks for question ${item.position}`}
+            className={`w-24 shrink-0 rounded-lg border px-2 py-1.5 text-right text-xs font-bold outline-none focus:border-mint-400 ${invalid ? 'border-rose-300 bg-rose-50 text-rose-700' : 'border-slate-200'}`}
+          />
+        ) : (
+          <span className="shrink-0 text-[11px] font-bold text-slate-500">{item.points} {item.points === 1 ? 'mark' : 'marks'}</span>
+        )}
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
         <Pill tone="slate">{typeLabel(item.type)}</Pill>
@@ -107,8 +124,28 @@ function FormQuestion({ item }) {
   )
 }
 
-function FormCard({ form, expanded, onToggle }) {
+// Manual Override of AI-Allocated Question Marks: the edit-mode controls
+// (Edit marks / running total / Save / Cancel) live inside the expanded
+// section, right above the question list they act on. `canEditMarks` is a
+// role-level frontend gate (mirrors canAssemble's own pattern below) — the
+// backend's Gate::authorize('update', $assessment) remains the authoritative
+// check regardless of what this button shows (same accepted pattern as
+// locked_by_attempts itself: a frontend hint, never the real guard).
+function FormCard({
+  form, expanded, onToggle, canEditMarks, isEditing, editValues, totalMarks,
+  onStartEdit, onChangeValue, onSave, onCancel, saving, marksError,
+}) {
   const nonApprovedCount = (form.items || []).filter((i) => i.snapshot_status && i.snapshot_status !== 'approved').length
+  const items = form.items || []
+  const totalState = useMemo(
+    () => describeFormMarksTotal(items.map((item) => ({ points: editValues?.[item.id] })), totalMarks),
+    [items, editValues, totalMarks],
+  )
+  const allValuesValid = items.every((item) => {
+    const value = editValues?.[item.id]
+    return value !== '' && value != null && Number(value) >= 0 && hasValidPrecision(value)
+  })
+  const canSave = isEditing && allValuesValid && totalState.valid && !saving
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -118,6 +155,7 @@ function FormCard({ form, expanded, onToggle }) {
             <h3 className="text-sm font-bold text-ink-950">{formName(form)}</h3>
             <Pill tone="mint">{form.status || 'ready'}</Pill>
             {nonApprovedCount > 0 && <Pill tone="rose">{nonApprovedCount} not approved</Pill>}
+            {form.locked_by_attempts && <Pill tone="amber">Locked · has attempts</Pill>}
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
             {/* UX-2C correction: Seed is backend-owned (Phase S-1) and must not
@@ -133,9 +171,45 @@ function FormCard({ form, expanded, onToggle }) {
       </div>
 
       {expanded && (
-        <div className="space-y-2 border-t border-slate-100 bg-slate-50/40 p-4">
-          {(form.items || []).length
-            ? (form.items || []).map((item) => <FormQuestion key={item.id || item.position} item={item} />)
+        <div className="space-y-3 border-t border-slate-100 bg-slate-50/40 p-4">
+          {canEditMarks && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
+              {form.locked_by_attempts ? (
+                <p className="text-[11px] font-semibold text-amber-700">Marks are locked because this form has already been assigned to a student attempt.</p>
+              ) : isEditing ? (
+                <>
+                  <span className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${totalState.valid ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
+                    Allocated: {formatMarks(totalState.proposed)} / {formatMarks(totalState.required)}{totalState.valid ? ' ✓' : ''}
+                  </span>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={onCancel} disabled={saving} className="rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:border-slate-300 disabled:opacity-50">Cancel</button>
+                    <button type="button" onClick={onSave} disabled={!canSave} title={!totalState.valid ? 'Marks must sum to the assessment total before saving.' : undefined} className="rounded-lg bg-ink-900 px-3 py-1.5 text-[11px] font-bold text-white disabled:cursor-not-allowed disabled:bg-slate-300">
+                      {saving ? 'Saving…' : 'Save marks'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <button type="button" onClick={onStartEdit} className="rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:border-mint-400">Edit marks</button>
+              )}
+            </div>
+          )}
+          {isEditing && (
+            <p className="text-[10px] font-semibold text-slate-400">Changes apply to this form only — review another form separately if you want to change its marks too.</p>
+          )}
+          {isEditing && marksError && (
+            <p className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700">{marksError}</p>
+          )}
+
+          {items.length
+            ? items.map((item) => (
+                <FormQuestion
+                  key={item.id || item.position}
+                  item={item}
+                  editing={isEditing}
+                  value={editValues?.[item.id] ?? ''}
+                  onChangeValue={onChangeValue}
+                />
+              ))
             : <p className="text-xs text-slate-400">No question items on this form.</p>}
         </div>
       )}
@@ -258,6 +332,16 @@ function ReadinessBadge({ state }) {
 export default function FormAssembly({ onNavigate, pageParams }) {
   const { can, activeRole } = useUser()
   const canAssemble = can(CAPABILITY.ASSESSMENT_ASSEMBLE)
+  // Manual Override of AI-Allocated Question Marks: the same ability
+  // AssessmentBlueprintController::update() already gates blueprint saves
+  // with (Academic Administrator, or the owning Instructor) — deliberately
+  // NOT canAssemble/ASSESSMENT_ASSEMBLE, which is Academic-Administrator-only
+  // and would wrongly exclude an owning Instructor from editing marks (see
+  // the completed audit). This is a role-level frontend gate only; the
+  // backend's Gate::authorize('update', $assessment) is the real,
+  // per-assessment-ownership-aware authority — a non-owning Instructor may
+  // still see this button and get a clear server-side rejection on Save.
+  const canEditMarks = can(CAPABILITY.ASSESSMENT_UPDATE)
   // Section D: contextual "Open Question Review" is only ever shown to a
   // role that can actually reach that page — same pattern QuestionBank.jsx
   // already uses for its own AI-generation modal, computed here rather than
@@ -293,6 +377,15 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
+  // Manual Override of AI-Allocated Question Marks — edit-mode state, one
+  // form editable at a time. `editValues` maps assessment_form_question_id
+  // -> the current (string) input value, seeded from the form's own current
+  // points on entering edit mode and discarded (not persisted anywhere) on
+  // Cancel.
+  const [editingFormId, setEditingFormId] = useState(null)
+  const [editValues, setEditValues] = useState({})
+  const [savingMarks, setSavingMarks] = useState(false)
+  const [marksError, setMarksError] = useState('')
 
   const loadBase = useCallback(async () => {
     setLoading(true)
@@ -384,6 +477,44 @@ export default function FormAssembly({ onNavigate, pageParams }) {
         setError(failure.message)
       }
     } finally { setBusy(false) }
+  }
+
+  // Manual Override of AI-Allocated Question Marks. Only one form is ever
+  // in edit mode at a time; starting to edit another form (or leaving the
+  // page) simply discards any unsaved local edits — nothing is persisted
+  // until Save succeeds.
+  const startEditingMarks = (form) => {
+    const initial = {}
+    for (const item of form.items || []) initial[item.id] = String(item.points)
+    setEditValues(initial)
+    setEditingFormId(form.id)
+    setMarksError('')
+  }
+
+  const cancelEditingMarks = () => {
+    setEditingFormId(null)
+    setEditValues({})
+    setMarksError('')
+  }
+
+  const changeMarkValue = (itemId, value) => {
+    setEditValues((current) => ({ ...current, [itemId]: value }))
+  }
+
+  const saveMarks = async (form) => {
+    setSavingMarks(true)
+    setMarksError('')
+    try {
+      const items = (form.items || []).map((item) => ({ id: item.id, points: Number(editValues[item.id]) }))
+      const updated = await updateFormMarks(selectedId, form.id, items)
+      setForms((current) => current.map((existing) => (existing.id === form.id ? updated : existing)))
+      setMessage('Marks updated for this form.')
+      cancelEditingMarks()
+    } catch (failure) {
+      setMarksError(failure.message)
+    } finally {
+      setSavingMarks(false)
+    }
   }
 
   const deliverableForms = forms.filter((f) => (f.item_count ?? f.items?.length ?? 0) > 0).length
@@ -583,7 +714,22 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                 ? <EmptyState icon={Boxes} title="No forms assembled yet" description="Run assembly once the approved pool can satisfy the blueprint." />
                 : <div className="space-y-3">
                     {forms.map((form) => (
-                      <FormCard key={form.id} form={form} expanded={expanded.has(form.id)} onToggle={() => toggleForm(form.id)} />
+                      <FormCard
+                        key={form.id}
+                        form={form}
+                        expanded={expanded.has(form.id)}
+                        onToggle={() => toggleForm(form.id)}
+                        canEditMarks={canEditMarks}
+                        isEditing={editingFormId === form.id}
+                        editValues={editingFormId === form.id ? editValues : undefined}
+                        totalMarks={blueprint?.total_marks}
+                        onStartEdit={() => startEditingMarks(form)}
+                        onChangeValue={changeMarkValue}
+                        onSave={() => saveMarks(form)}
+                        onCancel={cancelEditingMarks}
+                        saving={savingMarks && editingFormId === form.id}
+                        marksError={editingFormId === form.id ? marksError : ''}
+                      />
                     ))}
                   </div>}
             </div>

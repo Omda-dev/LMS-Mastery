@@ -178,6 +178,19 @@ export const assembleForms = async (assessmentId, options = {}) => {
 export const listForms = async (assessmentId) =>
   asCollection(`/api/assessments/${assessmentId}/forms`)
 
+// Manual Override of AI-Allocated Question Marks (Form Assembly is the
+// chosen editing surface — see the completed audit). `items` is
+// [{ id: <assessment_form_question_id>, points: number }, ...] covering
+// EVERY question currently on this one form; the response is the updated
+// AssessmentFormResource for that form only — sibling forms, the blueprint's
+// own AI allocation arrays, and the Question Bank's default marks are never
+// touched by this call.
+export const updateFormMarks = async (assessmentId, formId, items) =>
+  asRecord(`/api/assessments/${assessmentId}/forms/${formId}/marks`, {
+    method: 'PATCH',
+    body: { items },
+  })
+
 export const startAttempt = async (assessmentId) =>
   asRecord(`/api/student/assessments/${assessmentId}/attempts`, { method: 'POST' })
 

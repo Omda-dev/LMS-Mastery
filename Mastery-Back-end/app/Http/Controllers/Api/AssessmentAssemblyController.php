@@ -7,13 +7,17 @@ use App\Enums\QuestionStatus;
 use App\Exceptions\BankGapException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Assessment\AssembleFormsRequest;
+use App\Http\Requests\Api\Assessment\UpdateFormMarksRequest;
 use App\Http\Resources\AssessmentFormResource;
 use App\Models\Assessment;
+use App\Models\AssessmentForm;
 use App\Models\Question;
 use App\Services\Assessment\AssemblySeedResolver;
 use App\Services\Assessment\DeterministicAssemblyService;
+use App\Services\Security\AuditService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 
 class AssessmentAssemblyController extends Controller
@@ -30,6 +34,10 @@ class AssessmentAssemblyController extends Controller
                 'formQuestions.question:id,topic_id,source,type',
                 'formQuestions.question.topic:id,name',
             ])
+            // Manual marks-override feature: AssessmentFormResource's
+            // locked_by_attempts reads this — loaded here (not lazily per
+            // resource) so the whole listing stays free of N+1 queries.
+            ->withCount('attempts')
             ->orderByDesc('created_at')
             ->get();
 
@@ -74,7 +82,7 @@ class AssessmentAssemblyController extends Controller
         // may be a base Collection, so load per model rather than on the collection.
         $result['forms']->each(fn ($form) => $form->loadMissing([
             'deliveryScope', 'assessment', 'formQuestions.question.topic',
-        ]));
+        ])->loadCount('attempts'));
 
         return $this->success([
             'forms' => AssessmentFormResource::collection($result['forms']),
@@ -82,6 +90,126 @@ class AssessmentAssemblyController extends Controller
             'created' => $result['created'],
             'repeatable' => $result['repeatable'],
         ], $result['created'] ? 'Equivalent forms assembled successfully' : 'Existing deterministic forms returned');
+    }
+
+    /**
+     * Manual override of AI-allocated question marks (completed audit:
+     * Form Assembly is the chosen editing surface). Scoped to exactly one
+     * generated form — never the blueprint's own AI allocation arrays,
+     * never another form, never the Question Bank's default mark. See the
+     * class docblocks on UpdateFormMarksRequest and AssessmentFormResource
+     * for the full split of responsibilities.
+     */
+    public function updateMarks(
+        UpdateFormMarksRequest $request,
+        Assessment $assessment,
+        AssessmentForm $form,
+        AuditService $audit,
+    ): JsonResponse {
+        Gate::authorize('update', $assessment);
+
+        abort_unless((string) $form->assessment_id === (string) $assessment->id, 404);
+
+        $form->loadMissing('formQuestions');
+        $existingIds = $form->formQuestions->pluck('id')->map(fn ($id) => (string) $id)->sort()->values()->all();
+
+        $items = collect($request->validated('items'));
+        $submittedIds = $items->pluck('id')->map(fn ($id) => (string) $id)->sort()->values()->all();
+
+        // Every question currently on this form must be included — a
+        // partial submission would make the total-marks check below
+        // meaningless (a "correct" sum of only some of the questions is not
+        // actually correct), and a foreign id (already rejected per-item by
+        // UpdateFormMarksRequest's scoped exists rule) would also surface
+        // here as a set mismatch.
+        if ($existingIds !== $submittedIds) {
+            return $this->error(
+                'The submitted marks must cover every question currently on this form, with no other form\'s question included.',
+                422
+            );
+        }
+
+        // REQUIRED safety guard (audit section J/K): once any attempt
+        // — in progress or submitted — references this form, its marks are
+        // immutable. GradingService::marks() reads AssessmentFormQuestion::
+        // points LIVE at grading time, so mutating it after a student has
+        // received the form could silently change that student's grading.
+        if ($form->attempts()->exists()) {
+            return $this->error(
+                'This form already has student attempts and its marks can no longer be changed.',
+                422
+            );
+        }
+
+        $totalMarks = (float) ($assessment->blueprint?->total_marks ?? 0);
+        // Cents-safe comparison throughout — never raw float equality (the
+        // documented 14.99-vs-15.00 rounding risk).
+        $proposedTotalCents = (int) round($items->sum(fn ($item) => (float) $item['points']) * 100);
+        $requiredTotalCents = (int) round($totalMarks * 100);
+
+        if ($proposedTotalCents !== $requiredTotalCents) {
+            $proposedTotal = number_format($proposedTotalCents / 100, 2, '.', '');
+            $requiredTotal = number_format($requiredTotalCents / 100, 2, '.', '');
+
+            return $this->error(
+                "The submitted marks sum to {$proposedTotal}, but this assessment's total marks is {$requiredTotal}. Adjust the values so they sum to exactly {$requiredTotal}.",
+                422,
+                ['proposed_total' => $proposedTotal, 'required_total' => $requiredTotal]
+            );
+        }
+
+        DB::transaction(function () use ($items, $form, $request, $audit) {
+            $formQuestionsById = $form->formQuestions->keyBy(fn ($fq) => (string) $fq->id);
+
+            foreach ($items as $item) {
+                $formQuestion = $formQuestionsById->get((string) $item['id']);
+                $oldPoints = (float) $formQuestion->points;
+                $newPoints = round((float) $item['points'], 2);
+
+                // A no-op edit (value unchanged) writes nothing and leaves
+                // no audit trail noise — only genuine changes are recorded.
+                if (abs($oldPoints - $newPoints) < 0.001) {
+                    continue;
+                }
+
+                // Never touches Question::default_points/mark, never touches
+                // assessment_blueprints' allocation arrays, never touches
+                // any OTHER AssessmentFormQuestion row — only this exact
+                // form item, on this exact form.
+                $snapshot = is_array($formQuestion->question_snapshot) ? $formQuestion->question_snapshot : [];
+                $snapshot['marks'] = $newPoints;
+                $formQuestion->update([
+                    'points' => $newPoints,
+                    'question_snapshot' => $snapshot,
+                ]);
+
+                // Optional, small audit trail (no new columns/migration) —
+                // reuses the exact AuditService already used for exam
+                // violations and answer tampering elsewhere in this app.
+                $audit->record(
+                    $request,
+                    'form_marks_override',
+                    'assessment.form.marks.updated',
+                    'updated',
+                    $request->user(),
+                    [
+                        'assessment_id' => $form->assessment_id,
+                        'form_id' => $form->id,
+                        'assessment_form_question_id' => $formQuestion->id,
+                        'old_points' => $oldPoints,
+                        'new_points' => $newPoints,
+                    ]
+                );
+            }
+        });
+
+        $form->refresh()->load([
+            'deliveryScope', 'assessment',
+            'formQuestions.question:id,topic_id,source,type',
+            'formQuestions.question.topic:id,name',
+        ])->loadCount('attempts');
+
+        return $this->success(AssessmentFormResource::make($form), 'Marks updated successfully');
     }
 
     public function readiness(): JsonResponse

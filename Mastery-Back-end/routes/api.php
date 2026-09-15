@@ -251,6 +251,7 @@ Route::middleware(['auth:sanctum', 'role:'.$academicStaffRoles])->group(function
     Route::get('assessments/{assessment}/forms', [AssessmentAssemblyController::class, 'index']);
     Route::post('assessments/{assessment}/assemble', [AssessmentAssemblyController::class, 'assemble']);
     Route::post('assessments/{assessment}/forms/assemble', [AssessmentAssemblyController::class, 'assemble']);
+    Route::patch('assessments/{assessment}/forms/{form}/marks', [AssessmentAssemblyController::class, 'updateMarks']);
     Route::post('assessments/{assessment}/generate-questions', [AiQuestionGenerationController::class, 'generate']);
     Route::get('bank/readiness', [AssessmentAssemblyController::class, 'readiness']);
 

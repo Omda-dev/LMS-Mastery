@@ -68,6 +68,16 @@ class AssessmentFormResource extends JsonResource
             'total_marks' => $totalMarks,
             'distribution' => $distribution,
             'items' => $items,
+            // Manual marks-override feature: true once any Attempt
+            // references this form (in progress or submitted) — the exact
+            // same condition AssessmentAssemblyController::updateMarks()
+            // enforces server-side as its authoritative guard. This field
+            // only lets the frontend pre-emptively hide "Edit marks"; it is
+            // never itself trusted for the actual mutation. Populated via
+            // withCount('attempts')/loadCount('attempts') at every call
+            // site to avoid N+1 — defaults to false (never null) if a
+            // caller ever forgets to load it.
+            'locked_by_attempts' => (int) ($this->attempts_count ?? 0) > 0,
         ];
     }
 
