@@ -8,6 +8,7 @@ use App\Exceptions\QuestionBankTargetException;
 use App\Models\AcademicNode;
 use App\Models\Assessment;
 use App\Models\Topic;
+use App\Services\Assessment\AssessmentGenerationBatchPlan;
 use App\Services\Assessment\BlueprintInspector;
 use Illuminate\Support\Collection;
 
@@ -92,6 +93,89 @@ class QuestionBankGenerationRequestBuilder
             'hard' => (int) $row->hard_count,
             'session_ids' => $row->session_ids ?? [],
         ]));
+
+        return new QuestionBankGenerationPlan(
+            diploma: $diploma,
+            payload: [
+                'diploma_id' => $slug,
+                'modules' => $modules,
+                'question_type_counts' => $questionTypeCounts,
+            ],
+            rowTargets: $rowTargets,
+            totalRequested: array_sum($questionTypeCounts),
+        );
+    }
+
+    /**
+     * Background batched generation (Assessment Builder "Generate with AI",
+     * one-click background workflow): the SAME payload shape forAssessment()
+     * builds, but scoped to a single AssessmentGenerationBatchPlan's
+     * quota-bounded slice instead of the blueprint's full distribution.
+     * Never touches AI code / the request contract — only the requested
+     * counts become partial, and (by AssessmentGenerationBatchPlanner's own
+     * construction) module counts and type counts always sum to the exact
+     * same total, exactly like a full-blueprint request already does.
+     *
+     * Deliberately does NOT reuse forAssessment()'s BlueprintInspector
+     * completeness check — that already ran once when the caller (
+     * AssessmentAiGenerationController::start()) started the task; every
+     * subsequent batch only needs the blueprint's rows/topics to still
+     * exist, which loadMissing() + the empty-entries guard below cover.
+     *
+     * @throws QuestionBankGenerationException
+     */
+    public function forAssessmentPartial(Assessment $assessment, AssessmentGenerationBatchPlan $plan): QuestionBankGenerationPlan
+    {
+        $assessment->loadMissing('blueprint.rows.topic');
+        $blueprint = $assessment->blueprint;
+
+        if (! $blueprint) {
+            throw QuestionBankGenerationException::incompleteBlueprint(['missing_blueprint']);
+        }
+
+        $rowsByTopic = $blueprint->rows->keyBy('topic_id');
+
+        // Sum this batch's per-(topic, difficulty) 'take' into one
+        // easy/medium/hard triple per topic — a topic can appear in more
+        // than one allocation row (one per difficulty), but resolveModules()
+        // below needs exactly one entry per topic.
+        $perTopic = [];
+        foreach ($plan->topicDifficultyAllocations as $allocation) {
+            $topicId = $allocation['topic_id'];
+            $perTopic[$topicId] ??= ['easy' => 0, 'medium' => 0, 'hard' => 0];
+            $perTopic[$topicId][$allocation['difficulty']] += $allocation['take'];
+        }
+
+        $entries = [];
+        foreach ($perTopic as $topicId => $counts) {
+            $row = $rowsByTopic->get($topicId);
+            if (! $row) {
+                // Defensive only — the plan is always built from this same
+                // blueprint's own rows (AssessmentGenerationGapService), so
+                // every topic id here is guaranteed to exist on it.
+                continue;
+            }
+            $entries[] = [
+                'topic' => $row->topic,
+                'topic_id' => $topicId,
+                'easy' => $counts['easy'],
+                'medium' => $counts['medium'],
+                'hard' => $counts['hard'],
+                'session_ids' => $row->session_ids ?? [],
+            ];
+        }
+
+        $diploma = $this->resolveSingleDiploma(collect($entries)->pluck('topic'));
+        $slug = $this->slugResolver->forNode($diploma);
+
+        [$modules, $rowTargets] = $this->resolveModules($entries);
+
+        $questionTypeCounts = [];
+        foreach ($plan->typeAllocations as $allocation) {
+            if ($allocation['take'] > 0) {
+                $questionTypeCounts[$allocation['question_type']] = $allocation['take'];
+            }
+        }
 
         return new QuestionBankGenerationPlan(
             diploma: $diploma,

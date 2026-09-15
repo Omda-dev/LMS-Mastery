@@ -1,12 +1,14 @@
-import { BookOpen, Boxes, Calendar, CircleAlert, ClipboardCheck, Database, Edit3, Info, Plus, Save, Send, Sparkles, Trash2, Users } from 'lucide-react'
+import { AlertTriangle, BookOpen, Boxes, Calendar, CircleAlert, ClipboardCheck, Database, Edit3, Info, Plus, Save, Send, Sparkles, Trash2, Users, X } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  allocateMarks, createManagedAssessment, getBankReadiness, getBlueprint, listManagedAssessments, listTopics, listAcademicModules,
+  allocateMarks, cancelAssessmentAiGeneration, createManagedAssessment, fetchAssessmentAiGeneration, getBankReadiness, getBlueprint,
+  listManagedAssessments, listTopics, listAcademicModules,
   publishManagedAssessment, saveBlueprint, updateManagedAssessment, submitAssessmentForReview, decideAssessmentReview,
 } from '../api/assessmentCore'
 import { releaseAssessmentResults } from '../api/instructor'
 import { fetchCollection, portalPaths } from '../api/portal'
 import { AssessmentGenerateModal } from '../components/assessment/AssessmentGenerateModal'
+import { formatCountdown } from '../components/question-bank/aiGenerationQuota'
 import { DetailSkeleton, EmptyState, FieldError, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
 import { isPageAllowed } from '../context/roleNavigation'
@@ -22,6 +24,14 @@ import {
   resolveAssessmentDiplomaScope,
   rowsIncompatibleWithDiploma,
 } from '../domain/assessmentBlueprintScope'
+import {
+  canCancel,
+  generatedSummaryLabel,
+  isTaskActive,
+  outerGenerateButtonLabel,
+  remainingSummaryLabel,
+  taskStatusLabel,
+} from '../domain/assessmentAiGenerationProgress'
 import { computePoolCoverage, describeAwaitingReview } from '../domain/assessmentCoverage'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, rowFieldError, typeCountFieldError } from '../domain/formErrors'
 import { isTopicSelectDisabled, topicSelectionState, TOPIC_SELECT_STATE } from '../components/question-bank/topicSelection'
@@ -355,6 +365,31 @@ function DiplomaChangeConfirmModal({ diplomaName, incompatibleGroupCount = 0, in
   )
 }
 
+// Background AI generation cancel confirmation — same shared Modal +
+// summary-card + Cancel/Confirm pattern as DiplomaChangeConfirmModal above
+// (never a native window.confirm()).
+function CancelAiGenerationModal({ busy, error, onCancel, onConfirm }) {
+  return (
+    <Modal title="Cancel generation?" onClose={busy ? () => {} : onCancel} size="lg">
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600">
+          No further batches will be generated for this assessment.
+        </p>
+        <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600">
+          Already-generated questions will remain in Question Review. Only future batches will stop.
+        </p>
+        {error && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" disabled={busy} onClick={onCancel} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:opacity-60">Keep generating</button>
+          <button type="button" disabled={busy} onClick={onConfirm} className="rounded-xl bg-rose-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-60">
+            {busy ? 'Cancelling…' : 'Cancel generation'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
 const blankBlueprint = () => ({
   total_marks: '',
   rows: [],
@@ -367,7 +402,6 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   const canCreate = can(CAPABILITY.ASSESSMENT_CREATE)
   const canUpdate = can(CAPABILITY.ASSESSMENT_UPDATE)
   const canPublish = can(CAPABILITY.ASSESSMENT_PUBLISH)
-  const canReachReview = isPageAllowed(activeRole, 'question-review')
   // Only the assembly authority (Academic Administrator) has this page — Instructor
   // and System Administrator never see the hand-off, matching the backend policy.
   const canReachFormAssembly = isPageAllowed(activeRole, 'form-assembly')
@@ -390,6 +424,14 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   // `readiness` above or into the APPROVED-only coverage math.
   const [pendingAi, setPendingAi] = useState([])
   const [generating, setGenerating] = useState(false)
+  // Background, click-once batched AI generation (see the audit) — the
+  // current task for the SELECTED assessment only; reset whenever the
+  // selection changes so a task from a previously-viewed assessment never
+  // bleeds into this one's progress card/button.
+  const [aiTask, setAiTask] = useState(null)
+  const [confirmCancelAiTask, setConfirmCancelAiTask] = useState(false)
+  const [cancellingAiTask, setCancellingAiTask] = useState(false)
+  const [cancelAiTaskError, setCancelAiTaskError] = useState('')
   const [editor, setEditor] = useState(undefined)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -836,16 +878,64 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     && !blueprintDirty
     && aiUnsupportedTypeLabels.length === 0
 
-  // Generation-acceptance workflow (Phase 1): the results modal
-  // (GeneratedQuestionsResults, opened by AssessmentGenerateModal) already
-  // shows every generated candidate and its accept state in full — mirrors
-  // QuestionBank.jsx's own onGenerated (a silent refresh, no duplicate
-  // banner here). Newly generated questions are DRAFT, and an accepted one
-  // becomes IN_REVIEW — neither ever counts toward "Approved pool coverage"
-  // (APPROVED only, unchanged), so this refresh has no visible effect until
-  // a reviewer later approves one.
-  const handleGenerated = () => {
-    refreshReadiness(true)
+  // Background, click-once batched AI generation — page-independent
+  // progress (see the audit). previousAiTaskRef lets loadAiTask detect a
+  // NEW batch/status without making the comparison a side effect inside a
+  // setState updater (React updater functions must stay pure).
+  const previousAiTaskRef = useRef(null)
+
+  const loadAiTask = useCallback(async () => {
+    if (!selected?.id) return
+    try {
+      const result = await fetchAssessmentAiGeneration(selected.id)
+      const previous = previousAiTaskRef.current
+      // A new batch imported (or the task just reached a terminal state) —
+      // refresh Approved pool coverage's own pending-AI visibility so it
+      // stays in sync, without a second independent poll timer for it.
+      if (!previous || result.task?.generated !== previous.generated || result.task?.status !== previous.status) {
+        refreshReadiness(true)
+      }
+      previousAiTaskRef.current = result.task
+      setAiTask(result.task)
+    } catch {
+      // Transient — the next poll tick (or the next selection change/mount) tries again.
+    }
+  }, [selected?.id, refreshReadiness])
+
+  // Reset whenever the selected assessment changes, then fetch once immediately.
+  useEffect(() => {
+    previousAiTaskRef.current = null
+    setAiTask(null)
+    setConfirmCancelAiTask(false)
+    setCancelAiTaskError('')
+    if (selected?.id) loadAiTask()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id])
+
+  // Single interval, only while a task is active — cleared on every
+  // dependency change (selection change via the effect above already resets
+  // aiTask to null first, terminal state, or unmount).
+  const aiTaskActive = isTaskActive(aiTask)
+  useEffect(() => {
+    if (!aiTaskActive) return undefined
+    const timer = setInterval(loadAiTask, 4000)
+    return () => clearInterval(timer)
+  }, [aiTaskActive, loadAiTask])
+
+  const cancelAiTask = async () => {
+    if (!selected?.id) return
+    setCancellingAiTask(true)
+    setCancelAiTaskError('')
+    try {
+      const result = await cancelAssessmentAiGeneration(selected.id)
+      previousAiTaskRef.current = result.task
+      setAiTask(result.task)
+      setConfirmCancelAiTask(false)
+    } catch (failure) {
+      setCancelAiTaskError(failure.message || 'Unable to cancel AI generation.')
+    } finally {
+      setCancellingAiTask(false)
+    }
   }
 
   const save = async () => {
@@ -1339,20 +1429,54 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
                   <button
                     type="button"
                     onClick={() => { setError(''); setMessage(''); setGenerating(true) }}
-                    disabled={!canGenerateWithAi || generating}
+                    disabled={!canGenerateWithAi || generating || aiTaskActive}
                     title={
-                      blueprintDirty ? 'Save the blueprint before generating with AI'
-                        : !blueprintValid ? 'Complete the blueprint first'
-                          : aiUnsupportedTypeLabels.length ? `Add ${aiUnsupportedTypeLabels.join(', ')} manually — AI cannot generate this type yet`
-                            : 'Generate questions from the saved blueprint with AI'
+                      aiTaskActive ? 'AI generation is already running in the background for this assessment'
+                        : blueprintDirty ? 'Save the blueprint before generating with AI'
+                          : !blueprintValid ? 'Complete the blueprint first'
+                            : aiUnsupportedTypeLabels.length ? `Add ${aiUnsupportedTypeLabels.join(', ')} manually — AI cannot generate this type yet`
+                              : 'Generate questions from the saved blueprint with AI'
                     }
                     className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <Sparkles size={14} /> Generate with AI
+                    <Sparkles size={14} /> {outerGenerateButtonLabel(aiTask)}
                   </button>
                 )}
               </div>
             </div>
+
+            {aiTask && (
+              <div className={`space-y-2 rounded-xl border p-3 ${aiTask.status === 'failed' ? 'border-rose-200 bg-rose-50/60' : 'border-slate-200 bg-slate-50'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">AI Generation</p>
+                  <p className={`text-[11px] font-bold ${aiTask.status === 'failed' ? 'text-rose-700' : 'text-slate-600'}`}>{taskStatusLabel(aiTask)}</p>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-ink-950">
+                  <span>{generatedSummaryLabel(aiTask)}</span>
+                  <span className="text-slate-600">{remainingSummaryLabel(aiTask)}</span>
+                </div>
+                {aiTaskActive && Number.isFinite(aiTask.next_batch_in_seconds) && aiTask.next_batch_in_seconds !== null && (
+                  <p className="text-[11px] font-semibold text-slate-500">Next batch in {formatCountdown(aiTask.next_batch_in_seconds)}</p>
+                )}
+                {aiTask.last_error && (
+                  <p className="flex items-start gap-1.5 text-[11px] font-semibold text-rose-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {aiTask.last_error}</p>
+                )}
+                {aiTaskActive && (
+                  <p className="text-[11px] font-semibold text-slate-400">You can leave this page — generation will continue in the background.</p>
+                )}
+                {canCancel(aiTask) && canUpdate && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => { setCancelAiTaskError(''); setConfirmCancelAiTask(true) }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                    >
+                      <X size={12} /> Cancel generation
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {!blueprintValid ? (
               <p className="text-[11px] font-semibold text-slate-400">Save a complete blueprint to compare it against the approved Question Bank.</p>
@@ -1447,12 +1571,17 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     {generating && selected && (
       <AssessmentGenerateModal
         assessmentId={selected.id}
-        topics={topics}
         unsupportedTypeLabels={aiUnsupportedTypeLabels}
-        canReachReview={canReachReview}
-        onNavigate={onNavigate}
-        onGenerated={handleGenerated}
+        onStarted={(task) => { previousAiTaskRef.current = task; setAiTask(task) }}
         onClose={() => setGenerating(false)}
+      />
+    )}
+    {confirmCancelAiTask && (
+      <CancelAiGenerationModal
+        busy={cancellingAiTask}
+        error={cancelAiTaskError}
+        onCancel={() => setConfirmCancelAiTask(false)}
+        onConfirm={cancelAiTask}
       />
     )}
     {pendingDiplomaChange && (

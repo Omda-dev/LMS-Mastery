@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Enums\QuestionStatus;
+use App\Exceptions\AiGenerationQuotaExceededException;
 use App\Exceptions\QuestionBankGenerationException;
 use App\Exceptions\QuestionBankServiceException;
 use App\Exceptions\QuestionBankTargetException;
@@ -11,6 +12,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Question\DirectGenerateQuestionsRequest;
 use App\Http\Resources\AiGeneratedQuestionResource;
 use App\Models\Question;
+use App\Services\AI\AiGenerationQuotaService;
 use App\Services\AI\QuestionBankClient;
 use App\Services\AI\QuestionBankGenerationRequestBuilder;
 use App\Services\AI\QuestionBankImporter;
@@ -18,6 +20,7 @@ use App\Services\AI\QuestionBankImportResult;
 use App\Services\AI\QuestionBankUserSync;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
@@ -51,7 +54,22 @@ class DirectQuestionGenerationController extends Controller
         private readonly QuestionBankUserSync $userSync,
         private readonly QuestionBankClient $client,
         private readonly QuestionBankImporter $importer,
+        private readonly AiGenerationQuotaService $quota,
     ) {
+    }
+
+    /**
+     * GET /api/questions/ai-generation-quota
+     *
+     * Server-authoritative quota status for the "Generate with AI" modal/
+     * button on page load and refresh — never derived from localStorage/
+     * sessionStorage/a frontend timer (see AiGenerationQuotaService).
+     */
+    public function quota(Request $request): JsonResponse
+    {
+        Gate::authorize('create', Question::class);
+
+        return $this->success($this->quota->status((int) $request->user()->id), 'AI generation quota retrieved successfully');
     }
 
     public function generate(DirectGenerateQuestionsRequest $request): JsonResponse
@@ -85,19 +103,44 @@ class DirectQuestionGenerationController extends Controller
             return $this->error($e->getMessage(), 403, ['reason' => 'unauthorized_diploma']);
         }
 
-        // 3. Call the service (shared client, no retry).
+        $userId = (int) $request->user()->id;
+        $requested = $plan->totalRequested;
+
+        // 3. Reserve the full requested count against the 5-per-60s quota
+        //    BEFORE the slow AI call — this is what makes two concurrent
+        //    requests race-safe (see AiGenerationQuotaService). Neither a
+        //    validation failure nor an authorization failure above ever
+        //    reaches this line, so neither consumes quota.
         try {
-            $aiResponse = $this->client->generate($plan->payload, (int) $request->user()->id);
+            $reservation = $this->quota->reserve($userId, $requested);
+        } catch (AiGenerationQuotaExceededException $e) {
+            return $this->error($e->getMessage(), 429, ['reason' => 'ai_generation_quota_exceeded', 'quota' => $e->toArray()]);
+        }
+
+        // 4. Call the service (shared client, no retry).
+        try {
+            $aiResponse = $this->client->generate($plan->payload, $userId);
         } catch (QuestionBankServiceException $e) {
+            // The reservation must not survive a failed call — quota is only
+            // ever spent for a successful generation.
+            $this->quota->release($userId, $requested, $reservation['reset_at']);
+
             return $this->error($e->getMessage(), $e->status, ['reason' => $e->reason]);
         }
 
-        // 4. Import inline (shared importer, shared mapper) — DRAFT, not the
+        // 5. Import inline (shared importer, shared mapper) — DRAFT, not the
         //    importer's IN_REVIEW default, so this batch starts in the
         //    generation-acceptance workflow (see class docblock).
         $result = $this->importer->import($aiResponse, $plan, $request->user(), QuestionStatus::DRAFT);
 
-        return $this->respondWithGeneratedQuestions($result, $request);
+        // 6. Hand back whatever the AI service did not actually generate —
+        //    `used` must reflect the real generated count, not the request.
+        $shortfall = $requested - $result->generated;
+        if ($shortfall > 0) {
+            $this->quota->release($userId, $shortfall, $reservation['reset_at']);
+        }
+
+        return $this->respondWithGeneratedQuestions($result, $request, $this->quota->status($userId));
     }
 
     /**
@@ -146,8 +189,21 @@ class DirectQuestionGenerationController extends Controller
         $userId = (int) $user->id;
         $importer = $this->importer;
         $client = $this->client;
+        $quota = $this->quota;
+        $requested = $plan->totalRequested;
 
-        return response()->stream(function () use ($plan, $userId, $user, $importer, $client) {
+        // Same reserve-before-the-slow-call approach as generate() — and
+        // still a normal JSON 429 (not an SSE event) when it fails, because
+        // this runs before the stream response is opened. See this method's
+        // own docblock on why that split (JSON vs. SSE error) exists.
+        try {
+            $reservation = $quota->reserve($userId, $requested);
+        } catch (AiGenerationQuotaExceededException $e) {
+            return $this->error($e->getMessage(), 429, ['reason' => 'ai_generation_quota_exceeded', 'quota' => $e->toArray()]);
+        }
+        $resetAt = $reservation['reset_at'];
+
+        return response()->stream(function () use ($plan, $userId, $user, $importer, $client, $quota, $requested, $resetAt) {
             // Each `flush()` below pushes the current output buffer level
             // (whatever it is — php.ini's default buffer, none, or a test
             // harness's own ob_start()) straight through, so every frame
@@ -170,14 +226,23 @@ class DirectQuestionGenerationController extends Controller
             };
 
             try {
-                $client->stream($plan->payload, $userId, function (array $event) use ($emit, $plan, $importer, $user): void {
+                $client->stream($plan->payload, $userId, function (array $event) use ($emit, $plan, $importer, $user, $quota, $userId, $requested, $resetAt): void {
                     $status = $event['status'] ?? null;
 
                     if ($status === 'completed') {
                         // Same draft-first semantics as generate() above — see
                         // this class's docblock. Streaming and non-streaming
                         // direct generation must stay aligned.
-                        $emit($this->completedEventPayload($importer->import($event, $plan, $user, QuestionStatus::DRAFT)));
+                        $result = $importer->import($event, $plan, $user, QuestionStatus::DRAFT);
+
+                        // Hand back whatever the AI did not actually generate
+                        // — `used` must reflect the real generated count.
+                        $shortfall = $requested - $result->generated;
+                        if ($shortfall > 0) {
+                            $quota->release($userId, $shortfall, $resetAt);
+                        }
+
+                        $emit($this->completedEventPayload($result, $quota->status($userId)));
 
                         return;
                     }
@@ -189,6 +254,8 @@ class DirectQuestionGenerationController extends Controller
                         Log::warning('[QuestionBank] upstream generate-stream reported an error', [
                             'message' => $event['message'] ?? null,
                         ]);
+                        // The reservation must not survive a failed generation.
+                        $quota->release($userId, $requested, $resetAt);
                         $emit(['status' => 'error', 'progress' => 100, 'reason' => 'upstream_error', 'message' => 'Question Bank generation failed. Try again shortly.']);
 
                         return;
@@ -197,8 +264,10 @@ class DirectQuestionGenerationController extends Controller
                     $emit($event);
                 });
             } catch (QuestionBankServiceException $e) {
+                $quota->release($userId, $requested, $resetAt);
                 $emit(['status' => 'error', 'progress' => 100, 'reason' => $e->reason, 'message' => $e->getMessage()]);
             } catch (\Throwable $e) {
+                $quota->release($userId, $requested, $resetAt);
                 Log::error('[QuestionBank] unexpected generate-stream failure', ['error' => $e->getMessage()]);
                 $emit(['status' => 'error', 'progress' => 100, 'reason' => 'unexpected_error', 'message' => 'Question Bank generation failed unexpectedly.']);
             }
@@ -219,27 +288,30 @@ class DirectQuestionGenerationController extends Controller
      * this is the terminal event the frontend's shared normalizeGenerationResult()
      * parses identically to the synchronous endpoint's response body.
      */
-    private function completedEventPayload(QuestionBankImportResult $result): array
+    /** @param  array<string, mixed>  $quota  AiGenerationQuotaService::status() snapshot, post-release */
+    private function completedEventPayload(QuestionBankImportResult $result, array $quota = []): array
     {
+        $quotaField = $quota !== [] ? ['quota' => $quota] : [];
+
         if ($result->isBenignNoop()) {
             return array_merge(['status' => 'completed', 'progress' => 100], $result->counts(), [
                 'message' => 'No new questions imported — every generated question was already imported.',
                 'skipped' => $result->skipped,
                 'questions' => [],
-            ]);
+            ], $quotaField);
         }
 
         if ($result->isEmpty()) {
             return array_merge(['status' => 'error', 'progress' => 100, 'reason' => 'nothing_imported'], $result->counts(), [
                 'message' => 'The AI Question Bank returned no questions that could be imported.',
                 'skipped' => $result->skipped,
-            ]);
+            ], $quotaField);
         }
 
         return array_merge(['status' => 'completed', 'progress' => 100], $result->counts(), [
             'message' => 'Questions generated — edit or accept each one to send it to review',
             'skipped' => $result->skipped,
             'questions' => AiGeneratedQuestionResource::collection($result->imported)->resolve(request()),
-        ]);
+        ], $quotaField);
     }
 }

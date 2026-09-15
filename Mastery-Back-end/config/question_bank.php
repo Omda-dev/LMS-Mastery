@@ -24,4 +24,12 @@ return [
 
     // Generation is a synchronous LLM call and can take a while for large batches.
     'timeout' => (int) env('QUESTION_BANK_TIMEOUT', 300),
+
+    // Per-authenticated-user quota on Question Bank -> "Generate with AI"
+    // DIRECT generation only (AiGenerationQuotaService / DirectQuestionGeneration
+    // Controller — the assessment-blueprint-driven generation path is unaffected).
+    'ai_generation_quota' => [
+        'limit' => (int) env('AI_GENERATION_QUOTA_LIMIT', 5),
+        'window_seconds' => (int) env('AI_GENERATION_QUOTA_WINDOW_SECONDS', 60),
+    ],
 ];

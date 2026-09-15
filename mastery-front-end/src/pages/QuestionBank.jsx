@@ -1,8 +1,10 @@
 import { Plus, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { bulkRetireQuestions, listQuestions, listTopics, retireQuestion, submitQuestionForReview } from '../api/assessmentCore'
+import { fetchAiGenerationQuota } from '../api/questionBank'
 import { portalPaths } from '../api/portal'
 import { GenerateWithAiModal, QuestionAnswerKey, QuestionEditor, QuestionStats, QuestionTable } from '../components/question-bank'
+import { isOuterButtonDisabled, normalizeQuota, outerButtonLabel } from '../components/question-bank/aiGenerationQuota'
 import { TYPE_LABELS } from '../components/question-bank/questionForm'
 import { Can } from '../components/auth'
 import { Modal, PageIntro, Panel, SectionHeader, TableSkeleton } from '../components/ui'
@@ -98,6 +100,36 @@ export default function QuestionBank({ onNavigate }) {
   const [viewing, setViewing] = useState(null)
   const [generating, setGenerating] = useState(false)
   const [busy, setBusy] = useState(false)
+
+  // AI generation quota (5 questions / 60s, per authenticated user) — Laravel
+  // is the sole source of truth (AiGenerationQuotaService); this state is
+  // only ever set from a server response, never guessed locally. Feeds both
+  // the outer "Generate with AI" button below and the modal's own quota box.
+  const [quota, setQuota] = useState(null)
+  const applyQuota = useCallback((raw) => setQuota(normalizeQuota(raw)), [])
+  const loadQuota = useCallback(() => {
+    fetchAiGenerationQuota().then(applyQuota).catch(() => {})
+  }, [applyQuota])
+  useEffect(() => { loadQuota() }, [loadQuota])
+
+  // A single, display-only countdown — ticks reset_in_seconds down every
+  // second whenever a window is active (partial OR exhausted use both show a
+  // "Resets in 00:xx" countdown), and re-syncs from the server the moment it
+  // would reach zero rather than ever assuming the window has reset itself.
+  // One interval only, torn down on every dependency change — never stacks.
+  const windowActive = Boolean(quota && quota.reset_in_seconds > 0)
+  useEffect(() => {
+    if (!windowActive) return undefined
+    const timer = setInterval(() => {
+      setQuota((current) => {
+        if (!current) return current
+        const next = Math.max(0, (current.reset_in_seconds || 0) - 1)
+        if (next === 0) loadQuota()
+        return { ...current, reset_in_seconds: next }
+      })
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [windowActive, loadQuota])
 
   // Server-side listing state (Part A/B) — type/difficulty/status/source/
   // topic_id are all backend filters, not client-side slicing. Phase
@@ -233,7 +265,7 @@ export default function QuestionBank({ onNavigate }) {
 
   return (
     <div className="animate-in">
-      <PageIntro title="Question Bank" description="Create traceable questions with the metadata and answer configuration required by assessment delivery." action={<Can permission={CAPABILITY.QUESTION_CREATE}><div className="flex flex-wrap gap-2"><button onClick={() => setGenerating(true)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:border-slate-300"><Sparkles size={15} /> Generate with AI</button><button onClick={() => setEditor(null)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"><Plus size={15} /> New question</button></div></Can>} />
+      <PageIntro title="Question Bank" description="Create traceable questions with the metadata and answer configuration required by assessment delivery." action={<Can permission={CAPABILITY.QUESTION_CREATE}><div className="flex flex-wrap gap-2"><button onClick={() => setGenerating(true)} disabled={isOuterButtonDisabled(quota)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-50"><Sparkles size={15} /> {outerButtonLabel(quota)}</button><button onClick={() => setEditor(null)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"><Plus size={15} /> New question</button></div></Can>} />
       <QuestionStats counts={data.counts} />
       {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
       {message && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{message}</p>}
@@ -320,6 +352,8 @@ export default function QuestionBank({ onNavigate }) {
           canReachReview={canReachReview}
           onGenerated={loadQuestionBank}
           onClose={() => setGenerating(false)}
+          quota={quota}
+          onQuotaChange={applyQuota}
         />
       )}
       {confirmRetireQuestion && (

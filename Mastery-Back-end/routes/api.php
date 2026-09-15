@@ -25,6 +25,7 @@ use App\Http\Controllers\Api\AcademicGroupController;
 use App\Http\Controllers\Api\AcademicModuleController;
 use App\Http\Controllers\Api\AiQuestionGenerationController;
 use App\Http\Controllers\Api\AllocateMarksController;
+use App\Http\Controllers\Api\AssessmentAiGenerationController;
 use App\Http\Controllers\Api\DirectQuestionGenerationController;
 use App\Http\Controllers\Api\AssessmentAssemblyController;
 use App\Http\Controllers\Api\AssessmentBlueprintController;
@@ -253,6 +254,9 @@ Route::middleware(['auth:sanctum', 'role:'.$academicStaffRoles])->group(function
     Route::post('assessments/{assessment}/forms/assemble', [AssessmentAssemblyController::class, 'assemble']);
     Route::patch('assessments/{assessment}/forms/{form}/marks', [AssessmentAssemblyController::class, 'updateMarks']);
     Route::post('assessments/{assessment}/generate-questions', [AiQuestionGenerationController::class, 'generate']);
+    Route::post('assessments/{assessment}/ai-generation', [AssessmentAiGenerationController::class, 'start']);
+    Route::get('assessments/{assessment}/ai-generation', [AssessmentAiGenerationController::class, 'show']);
+    Route::post('assessments/{assessment}/ai-generation/cancel', [AssessmentAiGenerationController::class, 'cancel']);
     Route::get('bank/readiness', [AssessmentAssemblyController::class, 'readiness']);
 
     Route::get('work-placements', [WorkPlacementController::class, 'index']);
@@ -289,6 +293,7 @@ Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
 
 Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::get('questions', [QuestionController::class, 'index']);
+    Route::get('questions/ai-generation-quota', [DirectQuestionGenerationController::class, 'quota']);
     Route::post('questions/generate', [DirectQuestionGenerationController::class, 'generate']);
     Route::post('questions/generate-stream', [DirectQuestionGenerationController::class, 'stream']);
     Route::post('questions/allocate-marks', [AllocateMarksController::class, 'allocate']);

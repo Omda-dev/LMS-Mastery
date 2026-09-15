@@ -14,8 +14,40 @@ import {
   topicSubtotal,
   validateGenerationForm,
 } from './aiGeneration'
+import { canRequestCount, isQuotaExhausted, normalizeQuota, overQuotaValidationMessage, quotaFilledSegments, quotaStatusMessage, quotaUsedLabel } from './aiGenerationQuota'
 import { GeneratedQuestionsResults } from './GeneratedQuestionsResults'
 import { isTopicSelectDisabled, topicSelectionState, TOPIC_SELECT_STATE } from './topicSelection'
+
+// Compact, INSIDE-the-modal "AI Generation Limit" box (product spec: never
+// shown as the primary quota display anywhere else). Five small segments
+// rather than a continuous bar — matches the fixed limit=5 the product spec
+// illustrates, and reads unambiguously at a glance.
+function AiQuotaBox({ quota }) {
+  const q = normalizeQuota(quota)
+  const filled = quotaFilledSegments(q, q.limit)
+  const exhausted = isQuotaExhausted(q)
+
+  return (
+    <div className={`space-y-2 rounded-xl border p-3 ${exhausted ? 'border-rose-200 bg-rose-50/60' : 'border-slate-200 bg-slate-50'}`}>
+      <div className="flex items-center justify-between">
+        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">AI Generation Limit</p>
+        <p className="text-xs font-bold text-ink-950">{quotaUsedLabel(q)}</p>
+      </div>
+      <div className="flex gap-1">
+        {Array.from({ length: q.limit }, (_, index) => (
+          <span
+            key={index}
+            className={`h-1.5 flex-1 rounded-full ${index < filled ? (exhausted ? 'bg-rose-500' : 'bg-mint-500') : 'bg-slate-200'}`}
+          />
+        ))}
+      </div>
+      <p className={`text-[11px] font-semibold ${exhausted ? 'text-rose-700' : 'text-slate-500'}`}>{quotaStatusMessage(q)}</p>
+      <p className="text-[11px] font-semibold text-slate-400">
+        Need more questions? <span className="text-slate-500">Upgrade your AI generation service.</span>
+      </p>
+    </div>
+  )
+}
 
 const inputClass = 'h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400'
 
@@ -154,7 +186,8 @@ function CountGrid({ title, entries, counts, total, onChange, disabled, error })
 // (QuestionBank.jsx) and passed down, never re-derived here, so the "Go to
 // question review" action never appears for a role (Instructor) that cannot
 // open that page — no dead link after a successful generation.
-export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNavigate, onGenerated, canReachReview = false }) {
+export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNavigate, onGenerated, canReachReview = false, quota = null, onQuotaChange }) {
+  const normalizedQuota = normalizeQuota(quota)
   const [form, setForm] = useState(createEmptyGenerationForm)
   const [status, setStatus] = useState('configuring')
   const [error, setError] = useState('')
@@ -290,6 +323,14 @@ export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNav
       return
     }
 
+    // Client-side mirror of the server's own quota gate (defense in depth —
+    // the Generate button is already disabled for this case, but a stale
+    // quota prop between renders must never let a request through anyway).
+    if (!canRequestCount(normalizedQuota, total)) {
+      setFieldErrors({ 'academic_context.topics': overQuotaValidationMessage(normalizedQuota) })
+      return
+    }
+
     inFlight.current = true
     abortRef.current = new AbortController()
     setStatus('submitting')
@@ -310,6 +351,10 @@ export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNav
         : await generateQuestionsWithAi(form, { signal: abortRef.current.signal })
       setResult(generated)
       setStatus('success')
+      // Sync from the server's own post-generation snapshot rather than
+      // guessing locally — it reflects exactly what was actually generated
+      // (which can be fewer than requested; see AiGenerationQuotaService).
+      if (generated.quota) onQuotaChange?.(generated.quota)
       onGenerated?.(generated)
     } catch (failure) {
       // A user-triggered abort (unmount) must not write state on a dead component.
@@ -320,6 +365,12 @@ export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNav
         focusFirstError(mapped)
         setStatus('configuring')
       } else {
+        // A quota-exceeded rejection (429) carries the authoritative quota
+        // snapshot right on the error — sync the box/outer-button from it
+        // immediately instead of waiting on a separate refetch.
+        if (failure.status === 429 && failure.errors?.quota) {
+          onQuotaChange?.(failure.errors.quota)
+        }
         // http.js / streamQuestionsWithAi() already reduce server payloads to
         // a safe, truncated message, so no traceback or SQL text can reach
         // the screen either way.
@@ -362,6 +413,10 @@ export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNav
   }
 
   const topicsError = fieldErrors['academic_context.topics']
+  // Exhausted always blocks; a configured total only blocks once it's
+  // actually been set above what remains (total === 0 falls through to the
+  // existing "select a topic" validation instead of this quota copy).
+  const quotaBlocksSubmit = isQuotaExhausted(normalizedQuota) || (total > 0 && !canRequestCount(normalizedQuota, total))
 
   return (
     <Modal title="Generate with AI" onClose={busy ? () => {} : onClose} maxWidth="max-w-[960px]">
@@ -369,6 +424,7 @@ export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNav
         <p className="text-[11px] font-semibold text-slate-400">
           Generated questions start as drafts on the next screen — edit and approve the ones you want, then a Content Reviewer or Academic Administrator still has to approve them before they're available for graded work.
         </p>
+        <AiQuotaBox quota={normalizedQuota} />
         {error && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
         {busy && streamEvent && streamEvent.status !== 'completed' && streamEvent.status !== 'error' && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
@@ -439,6 +495,9 @@ export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNav
             <span className="text-xs font-bold text-slate-700">Overall total</span>
             <span className="text-sm font-bold text-ink-950">Total Questions = {total}</span>
           </div>
+          {total > 0 && !canRequestCount(normalizedQuota, total) && (
+            <p className="text-[11px] font-semibold text-rose-600">{overQuotaValidationMessage(normalizedQuota)}</p>
+          )}
         </section>
 
         <section className="space-y-3 border-t border-slate-100 pt-4">
@@ -454,7 +513,7 @@ export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNav
 
         <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
           <button type="button" disabled={busy} onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:opacity-60">Cancel</button>
-          <button type="submit" disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-60">
+          <button type="submit" disabled={busy || quotaBlocksSubmit} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-60">
             {busy
               ? <><Loader2 size={14} className="animate-spin" /> Generating…</>
               : <><Sparkles size={14} /> {status === 'error' ? 'Try again' : 'Generate Questions'}</>}

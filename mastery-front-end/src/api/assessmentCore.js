@@ -137,6 +137,35 @@ export const generateAssessmentQuestions = async (assessmentId, { signal } = {})
   return normalizeGenerationResult(payload)
 }
 
+// `data` plus the envelope's own `message` — the background-generation
+// endpoints put user-facing copy there (e.g. "No AI generation needed…",
+// "AI generation started…") that `unwrapData` alone would discard.
+const withMessage = (payload) => ({
+  message: typeof payload?.message === 'string' ? payload.message : '',
+  ...unwrapData(payload),
+})
+
+// Background, click-once batched AI generation (AssessmentAiGenerationController).
+// Unlike generateAssessmentQuestions() above, this returns almost
+// immediately — Laravel only creates/dispatches a background task, it never
+// waits for a single question to be generated. Each call resolves to
+// `{ message, task: {...} | null }` — `task` is null only when start() found
+// the blueprint already fully covered (a safe no-op, not an error) or when
+// no task exists yet for show(). Default axios timeout is fine here (no
+// AI_GENERATION_TIMEOUT_MS override needed — nothing here waits on the AI).
+export const startAssessmentAiGeneration = async (assessmentId) =>
+  withMessage(await apiRequest(`/api/assessments/${assessmentId}/ai-generation`, { method: 'POST' }))
+
+// `{ message, task: {...} | null, quota: {...} }` — `task.remaining` is
+// always the server's live recompute (never `initial_required - generated`),
+// and `quota` is the same shape AiGenerationQuotaService/aiGenerationQuota.js
+// already use for the Question Bank "Generate with AI" flow.
+export const fetchAssessmentAiGeneration = async (assessmentId) =>
+  withMessage(await apiRequest(`/api/assessments/${assessmentId}/ai-generation`))
+
+export const cancelAssessmentAiGeneration = async (assessmentId) =>
+  withMessage(await apiRequest(`/api/assessments/${assessmentId}/ai-generation/cancel`, { method: 'POST' }))
+
 // Integration-audit Step 6: proxies the AI Question Bank's own deterministic
 // mark-allocation algorithm (POST /api/questions/allocate-marks -> AI's
 // POST /api/question-bank/allocate-marks). Laravel/frontend never

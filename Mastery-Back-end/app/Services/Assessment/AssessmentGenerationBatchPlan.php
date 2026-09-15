@@ -1,0 +1,30 @@
+<?php
+
+namespace App\Services\Assessment;
+
+/**
+ * A single, self-consistent generation request for one batch: both
+ * allocations sum to exactly `batchSize` BY CONSTRUCTION (see
+ * AssessmentGenerationBatchPlanner) — the same invariant the AI request
+ * contract already requires of a full-blueprint request
+ * (BlueprintInspector::reasons()'s rowItems === typeItems), just satisfied
+ * for a smaller, quota-bounded slice instead of the whole blueprint.
+ */
+final class AssessmentGenerationBatchPlan
+{
+    /**
+     * @param  list<array{topic_id: string, topic_name: ?string, difficulty: string, requested: int, approved: int, pending_ai: int, missing: int, take: int}>  $topicDifficultyAllocations
+     * @param  list<array{question_type: string, requested: int, approved: int, pending_ai: int, missing: int, take: int}>  $typeAllocations
+     */
+    public function __construct(
+        public readonly array $topicDifficultyAllocations,
+        public readonly array $typeAllocations,
+        public readonly int $batchSize,
+    ) {
+    }
+
+    public function isEmpty(): bool
+    {
+        return $this->batchSize <= 0;
+    }
+}

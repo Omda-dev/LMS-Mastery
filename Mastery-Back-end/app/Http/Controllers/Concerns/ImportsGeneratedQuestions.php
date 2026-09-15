@@ -21,11 +21,20 @@ use Illuminate\Http\Request;
  */
 trait ImportsGeneratedQuestions
 {
-    protected function respondWithGeneratedQuestions(QuestionBankImportResult $result, Request $request): JsonResponse
+    /**
+     * @param  array<string, mixed>  $quota  DirectQuestionGenerationController's
+     *   post-generation AiGenerationQuotaService::status() snapshot, merged in
+     *   under a `quota` key so the frontend can sync its display from the same
+     *   response rather than a second round-trip. Empty for any other caller
+     *   of this trait (none currently exist) — omitted from the payload entirely then.
+     */
+    protected function respondWithGeneratedQuestions(QuestionBankImportResult $result, Request $request, array $quota = []): JsonResponse
     {
+        $quotaField = $quota !== [] ? ['quota' => $quota] : [];
+
         if ($result->isBenignNoop()) {
             return $this->success(
-                array_merge($result->counts(), ['skipped' => $result->skipped, 'questions' => []]),
+                array_merge($result->counts(), ['skipped' => $result->skipped, 'questions' => []], $quotaField),
                 'No new questions imported — every generated question was already imported.',
                 200,
             );
@@ -35,7 +44,7 @@ trait ImportsGeneratedQuestions
             return $this->error(
                 'The AI Question Bank returned no questions that could be imported.',
                 422,
-                array_merge(['reason' => 'nothing_imported'], $result->counts(), ['skipped' => $result->skipped]),
+                array_merge(['reason' => 'nothing_imported'], $result->counts(), ['skipped' => $result->skipped], $quotaField),
             );
         }
 
@@ -43,7 +52,7 @@ trait ImportsGeneratedQuestions
             array_merge($result->counts(), [
                 'skipped' => $result->skipped,
                 'questions' => AiGeneratedQuestionResource::collection($result->imported)->resolve($request),
-            ]),
+            ], $quotaField),
             'Questions generated — edit or accept each one to send it to review',
             201,
         );

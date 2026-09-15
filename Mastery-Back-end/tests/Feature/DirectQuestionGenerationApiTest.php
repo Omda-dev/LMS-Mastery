@@ -391,6 +391,11 @@ class DirectQuestionGenerationApiTest extends TestCase
      */
     public function test_all_seven_canonical_types_can_be_requested_together(): void
     {
+        // This scenario deliberately needs 7 questions in one request (one
+        // per canonical type) — unrelated to the 5-per-60s AI generation
+        // quota (AiGenerationQuotaTest), so this test's own user gets a
+        // config-local, higher limit rather than weakening the quota itself.
+        config(['question_bank.ai_generation_quota.limit' => 10]);
         Sanctum::actingAs($this->instructor(), ['*']);
         $this->fakeQb([$this->qbQuestion(['id' => 'all-7'])]);
 
@@ -413,6 +418,9 @@ class DirectQuestionGenerationApiTest extends TestCase
 
     public function test_payload_maps_frontend_terms_to_the_ai_contract(): void
     {
+        // 6 questions in one request — unrelated to the 5-per-60s AI
+        // generation quota, see the same note above.
+        config(['question_bank.ai_generation_quota.limit' => 10]);
         $instructor = $this->instructor();
         Sanctum::actingAs($instructor, ['*']);
         $this->fakeQb([$this->qbQuestion(['id' => 'd-1'])]);

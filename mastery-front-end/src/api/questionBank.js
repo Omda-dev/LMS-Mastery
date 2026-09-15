@@ -101,6 +101,11 @@ export function normalizeGenerationResult(payload) {
     // A real partial import: fewer imported than generated, and not the benign case.
     partial: !benignNoop && totalImported < totalGenerated,
     questions,
+    // AiGenerationQuotaService's post-generation snapshot (see
+    // DirectQuestionGenerationController) — null only for a caller that
+    // predates the quota feature; GenerateWithAiModal falls back to its own
+    // last-known quota state when this is absent rather than guessing.
+    quota: data.quota && typeof data.quota === 'object' ? data.quota : null,
   }
 }
 
@@ -113,6 +118,18 @@ export async function generateQuestionsWithAi(form, { signal } = {}) {
   })
 
   return normalizeGenerationResult(payload)
+}
+
+// Server-authoritative quota status (GET /api/questions/ai-generation-quota)
+// — Laravel only, never derived locally. Used on page load / refresh so the
+// "Generate with AI" button and modal quota box reflect reality even when
+// the browser was reloaded mid-cooldown (see AiGenerationQuotaService).
+export const AI_GENERATION_QUOTA_PATH = '/api/questions/ai-generation-quota'
+
+export async function fetchAiGenerationQuota({ signal } = {}) {
+  const payload = await apiRequest(AI_GENERATION_QUOTA_PATH, { signal })
+
+  return unwrapData(payload)
 }
 
 // Integration-audit Step 7: Laravel's streaming counterpart to AI_GENERATION_PATH
