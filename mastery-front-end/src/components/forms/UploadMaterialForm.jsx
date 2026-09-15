@@ -1,23 +1,75 @@
+import { File, FileCode, FileSpreadsheet, FileText, FileType, Presentation } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { listAcademicGroups, uploadMaterial } from '../../api/portal'
 import { useUser } from '../../context/UserContext'
 import { groupOptions } from '../../utils/academicOptions'
+import {
+  SUPPORTED_MATERIAL_ACCEPT,
+  SUPPORTED_MATERIAL_FORMATS,
+  UNSUPPORTED_MATERIAL_FORMAT_MESSAGE,
+  describeFolderSelection,
+  extensionOf,
+  isSupportedMaterialFile,
+} from '../../domain/materialFormats'
 import { Modal } from '../ui'
 
-const ALL_EXTENSIONS = [
-  'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'tsv',
-  'json', 'yaml', 'yml', 'xml', 'ipynb', 'md', 'markdown', 'txt', 'rst',
-  'py', 'java', 'cpp', 'c', 'cs', 'js', 'ts', 'jsx', 'tsx', 'go', 'rs',
-  'sh', 'kt', 'swift', 'php', 'rb', 'sql', 'html', 'css'
-]
-const ACCEPTED = ALL_EXTENSIONS.map((ext) => `.${ext}`).join(',')
 const MAX_BYTES = 50 * 1024 * 1024
-const ALLOWED_EXTENSIONS = new Set(ALL_EXTENSIONS)
 const fieldClass = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-ink-950 outline-none focus:border-slate-400'
 const disabledFieldClass = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 text-sm text-slate-500 outline-none cursor-not-allowed'
+const cancelButtonClass = 'rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:cursor-not-allowed disabled:opacity-50'
+const primaryButtonClass = 'rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-60'
+
+const FORMAT_ICONS = { pdf: FileText, docx: FileType, pptx: Presentation, xlsx: FileSpreadsheet, txt: File, md: FileCode }
+
+const formatFileSize = (bytes) => {
+  if (!Number.isFinite(bytes)) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+// Compact "Diploma › Course › Session" breadcrumb used on the confirmation step.
+const contextBreadcrumb = (selectedDiploma, selectedCourse, selectedSession) => (
+  [selectedDiploma?.name || selectedDiploma?.title, selectedCourse?.title || selectedCourse?.name, selectedSession?.title || selectedSession?.name]
+    .filter(Boolean)
+    .join(' › ')
+)
+
+const SupportedFormatsGrid = () => (
+  <div>
+    <p className="text-xs font-bold text-slate-700">Supported learning material formats</p>
+    <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+      {SUPPORTED_MATERIAL_FORMATS.map(({ label, extension }) => {
+        const Icon = FORMAT_ICONS[extension]
+        return (
+          <div key={extension} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+            <Icon size={14} className="shrink-0 text-slate-400" />
+            <span className="text-[11px] font-bold text-slate-700">{label}</span>
+            <span className="ml-auto text-[10px] font-semibold text-slate-400">.{extension}</span>
+          </div>
+        )
+      })}
+    </div>
+    <p className="mt-1.5 text-[11px] text-slate-500">
+      Only the formats above can be uploaded. Supported files are stored and then processed for AI search and retrieval.
+    </p>
+  </div>
+)
+
+const ProcessingExplainer = () => (
+  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+    <p className="text-[11px] font-bold text-slate-700">What happens after you upload</p>
+    <ol className="mt-1 space-y-0.5 text-[11px] text-slate-500">
+      <li>1. The file is stored in the material library.</li>
+      <li>2. It's sent for AI ingestion/indexing so it becomes searchable.</li>
+    </ol>
+    <p className="mt-1 text-[10px] text-slate-400">AI ingestion can occasionally fail — the material's status reflects that if it happens.</p>
+  </div>
+)
 
 export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], sessions = [] }) => {
   const { user, activeRole } = useUser()
+  const [step, setStep] = useState('form') // 'form' | 'confirm'
   const [mode, setMode] = useState('single') // 'single' | 'folder'
   const [diploma, setDiploma] = useState('')
   const [course, setCourse] = useState('')
@@ -26,7 +78,9 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
   const [groupIds, setGroupIds] = useState([])
   const [file, setFile] = useState(null)
   const [folderFiles, setFolderFiles] = useState([])
+  const [folderSkipped, setFolderSkipped] = useState([])
   const [error, setError] = useState('')
+  const [ingestionWarning, setIngestionWarning] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [remoteGroups, setRemoteGroups] = useState([])
 
@@ -108,6 +162,10 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
       ? (showInstructorGroups ? groupIds : (instructorAutoGroup ? [instructorAutoGroup.id] : []))
       : (group ? [group] : [])
 
+  const selectedDiploma = useMemo(() => diplomas.find((item) => String(item.id) === String(diploma)), [diplomas, diploma])
+  const selectedCourse = useMemo(() => courseChoices.find((item) => String(item.id) === String(course)), [courseChoices, course])
+  const selectedSession = useMemo(() => sessionChoices.find((item) => String(item.id) === String(session)), [sessionChoices, session])
+
   if (!open) return null
 
   const toggleGroupId = (id) => setGroupIds((current) => (
@@ -115,6 +173,7 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
   ))
 
   const resetAndClose = () => {
+    setStep('form')
     setMode('single')
     setDiploma('')
     setCourse('')
@@ -123,7 +182,9 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
     setGroupIds([])
     setFile(null)
     setFolderFiles([])
+    setFolderSkipped([])
     setError('')
+    setIngestionWarning('')
     setSubmitting(false)
     onClose()
   }
@@ -132,29 +193,28 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
     const rawFiles = Array.from(event.target.files || [])
     if (!rawFiles.length) {
       setFolderFiles([])
+      setFolderSkipped([])
       return
     }
 
-    const validFiles = rawFiles.filter((f) => {
-      const ext = f.name.split('.').pop()?.toLowerCase()
-      return ext && ALLOWED_EXTENSIONS.has(ext) && !f.name.startsWith('.')
-    })
+    const { supported, skipped } = describeFolderSelection(rawFiles)
 
-    if (!validFiles.length) {
-      setError('No valid documents, slides, notebooks, code, or data files found in selected folder.')
+    if (!supported.length) {
+      setError('No supported learning-material files were found in this folder.')
       setFolderFiles([])
+      setFolderSkipped(skipped)
       return
     }
 
     setError('')
-    setFolderFiles(validFiles)
+    setFolderFiles(supported)
+    setFolderSkipped(skipped)
   }
 
-  const submit = async (event) => {
+  // Validates the current selection and, if it's all valid, moves to the
+  // in-modal confirmation step — no network request happens yet.
+  const proceedToConfirm = (event) => {
     event.preventDefault()
-    const selectedDiploma = diplomas.find((item) => String(item.id) === String(diploma))
-    const selectedCourse = courseChoices.find((item) => String(item.id) === String(course))
-    const selectedSession = sessionChoices.find((item) => String(item.id) === String(session))
 
     if (!selectedDiploma?.id) {
       setError('Choose a diploma.')
@@ -177,6 +237,29 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
       return
     }
 
+    if (mode === 'single') {
+      if (!file) {
+        setError('Choose a learning file first.')
+        return
+      }
+      if (!isSupportedMaterialFile(file)) {
+        setError(UNSUPPORTED_MATERIAL_FORMAT_MESSAGE)
+        return
+      }
+      if (file.size > MAX_BYTES) {
+        setError('File is larger than 50 MB.')
+        return
+      }
+    } else if (!folderFiles.length) {
+      setError('No supported learning-material files were found in this folder.')
+      return
+    }
+
+    setError('')
+    setStep('confirm')
+  }
+
+  const performUpload = async () => {
     const formData = new FormData()
     formData.append('diploma', selectedDiploma.name || selectedDiploma.title || '')
     formData.append('diploma_node_id', String(selectedDiploma.id))
@@ -193,26 +276,9 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
     }
 
     if (mode === 'single') {
-      if (!file) {
-        setError('Choose a learning file first.')
-        return
-      }
-      const extension = file.name.split('.').pop()?.toLowerCase()
-      if (!extension || !ALLOWED_EXTENSIONS.has(extension)) {
-        setError('Unsupported file format.')
-        return
-      }
-      if (file.size > MAX_BYTES) {
-        setError('File is larger than 50 MB.')
-        return
-      }
       formData.append('file', file)
       formData.append('relative_paths[]', file.name)
     } else {
-      if (!folderFiles.length) {
-        setError('Select a valid course folder containing Module >> Session files.')
-        return
-      }
       folderFiles.forEach((f) => {
         formData.append('files[]', f)
         const relPath = f.webkitRelativePath || f.name
@@ -227,6 +293,25 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
       const payload = await uploadMaterial(formData)
       const created = payload?.data?.data ?? payload?.data
       if (created) onCreated?.(created)
+
+      // The material row is created either way (stored on disk, visible in
+      // the library), but AI ingestion is a separate step that can fail
+      // independently — status reflects the real outcome per material, so a
+      // failed/skipped ingestion must not be reported to the user as a plain
+      // success (see the AI ingestion failure-visibility requirement).
+      const createdList = Array.isArray(created) ? created : (created ? [created] : [])
+      const flagged = createdList.filter((m) => ['failed', 'skipped'].includes(String(m?.status || '').toLowerCase()))
+
+      if (flagged.length > 0) {
+        setSubmitting(false)
+        setIngestionWarning(
+          flagged.length === createdList.length
+            ? 'The file was stored, but AI processing did not finish successfully. You can check its status from the material list.'
+            : `${flagged.length} of ${createdList.length} stored file(s) did not finish AI processing successfully. You can check status from the material list.`
+        )
+        return
+      }
+
       resetAndClose()
     } catch (uploadError) {
       const fieldErrors = uploadError.errors && typeof uploadError.errors === 'object'
@@ -242,167 +327,251 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
     : showSingleGroupSelect
       ? Boolean(group)
       : true
-  const canSubmit = Boolean(
+  const canProceed = Boolean(
     diploma
     && groupSatisfied
     && (!useCourseScope || course)
     && (mode === 'single' ? (session && file) : folderFiles.length > 0)
-  ) && !submitting
+  )
 
   // An upload in flight must not be interrupted. The request is already on its
   // way to the server and there is nothing to call back, so closing the modal
   // would leave the student's material half-ingested with nobody watching.
-  const requestClose = () => { if (!submitting) resetAndClose() }
+  // While reviewing the confirmation step, closing (X / Escape / backdrop)
+  // steps back to the form instead of discarding the whole selection — the
+  // same modal instance is reused for both steps rather than stacking a
+  // second Modal on top (see the modal-stacking fix applied to Exam Lock
+  // Mode's logout flow — two independent <Modal> instances would each own an
+  // Escape-key listener and both would fire, closing more than intended).
+  const handleModalClose = () => {
+    if (submitting) return
+    // Once the upload has actually gone through (whether or not ingestion
+    // fully succeeded), there is no "form" left to step back to — close for
+    // good, the same as the explicit Close button.
+    if (step === 'confirm' && !ingestionWarning) { setStep('form'); return }
+    resetAndClose()
+  }
+
+  const backToForm = () => { if (!submitting) setStep('form') }
+
+  const folderContextLabel = folderSkipped.length > 0 && folderSkipped.length <= 5
+    ? folderSkipped.map((f) => f.name).join(', ')
+    : ''
 
   return (
-    <Modal title="Upload Learning Material & AI Ingestion" onClose={requestClose}>
-      <form onSubmit={submit} className="space-y-4 bg-white">
-        {/* Everything inside is locked while the upload runs: no changing the
-            target, no swapping the file, no second submission. `contents` keeps
-            the fieldset out of the layout so spacing is unchanged. */}
-        <fieldset disabled={submitting} className="contents">
-        {/* Upload Mode Selector */}
-        <div className="flex rounded-xl border border-slate-200 p-1 bg-slate-50">
-          <button
-            type="button"
-            onClick={() => { setMode('single'); setError('') }}
-            className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-colors ${
-              mode === 'single' ? 'bg-white text-ink-950 shadow-sm' : 'text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            Single File Upload
-          </button>
-          <button
-            type="button"
-            onClick={() => { setMode('folder'); setError('') }}
-            className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-colors ${
-              mode === 'folder' ? 'bg-white text-ink-950 shadow-sm' : 'text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            📁 Course Folder Upload (Module &gt;&gt; Sessions)
-          </button>
-        </div>
-
-        <label className="block text-xs font-bold text-slate-700">
-          Diploma
-          {diplomaLocked ? (
-            <input
-              disabled
-              value={diplomas.find((item) => String(item.id) === String(lockedDiplomaId))?.name
-                || diplomas.find((item) => String(item.id) === String(lockedDiplomaId))?.title
-                || user?.academic_scopes?.find((scope) => String(scope.diploma_node_id) === String(lockedDiplomaId))?.diploma
-                || 'Your assigned diploma'}
-              className={disabledFieldClass}
-            />
-          ) : (
-            <select required value={diploma} onChange={(event) => { setDiploma(event.target.value); setCourse(''); setSession(''); setGroup(''); setGroupIds([]) }} className={fieldClass}>
-              <option value="">Select diploma</option>
-              {diplomas.map((item) => <option key={item.id || item.name} value={item.id}>{item.name || item.title}</option>)}
-            </select>
-          )}
-        </label>
-
-        {useCourseScope && (
-          <label className="block text-xs font-bold text-slate-700">
-            Course
-            <select required disabled={!diploma} value={course} onChange={(event) => { setCourse(event.target.value); setSession('') }} className={fieldClass}>
-              <option value="">{diploma ? 'Select course' : 'Choose a diploma first'}</option>
-              {courseChoices.map((item) => <option key={item.id} value={item.id}>{item.title || item.name}</option>)}
-            </select>
-            {diploma && !courseChoices.length && <span className="mt-1 block text-[11px] font-semibold text-amber-700">This diploma has no courses yet. Add courses in Academic Structure.</span>}
-          </label>
-        )}
-
-        {mode === 'single' ? (
-          <label className="block text-xs font-bold text-slate-700">
-            Session
-            <select required disabled={useCourseScope ? !course : !diploma} value={session} onChange={(event) => setSession(event.target.value)} className={fieldClass}>
-              <option value="">{useCourseScope ? (course ? 'Select session' : 'Choose a course first') : (diploma ? 'Select session' : 'Choose a diploma first')}</option>
-              {sessionChoices.map((item) => <option key={item.id} value={item.id}>{item.title || item.name}</option>)}
-            </select>
-          </label>
-        ) : (
-          <label className="block text-xs font-bold text-slate-400">
-            Session <span className="font-normal text-slate-400">(Auto-detected from course subfolders)</span>
-            <select disabled value="" className={disabledFieldClass}>
-              <option value="">✨ Auto-detected from subfolders (e.g. Session 1, Session 2)</option>
-            </select>
-          </label>
-        )}
-
-        {showSingleGroupSelect && (
-          <label className="block text-xs font-bold text-slate-700">
-            Group
-            <select required name="group_id" disabled={!diploma} value={group} onChange={(event) => setGroup(event.target.value)} className={fieldClass}>
-              <option value="">{diploma ? 'Select group' : 'Choose a diploma first'}</option>
-              {diplomaGroupOptions.map((item) => <option key={item.id} value={item.id}>{item.name || item.title}</option>)}
-            </select>
-          </label>
-        )}
-        {showInstructorGroups && (
-          <div className="block text-xs font-bold text-slate-700">
-            Groups
-            <div className="mt-1.5 space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
-              {instructorGroupOptions.map((item) => (
-                <label key={item.id} className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                  <input type="checkbox" checked={groupIds.includes(item.id)} onChange={() => toggleGroupId(item.id)} />
-                  {item.name || item.title}
-                </label>
-              ))}
-            </div>
-            <span className="mt-1 block text-[10px] font-medium text-slate-400">The file is uploaded to each selected group.</span>
+    <Modal title={step === 'confirm' ? (mode === 'single' ? 'Confirm material upload' : 'Confirm folder upload') : 'Upload Learning Material'} onClose={handleModalClose}>
+      {step === 'form' ? (
+        <form onSubmit={proceedToConfirm} className="space-y-4 bg-white">
+          <p className="text-[11px] leading-4 text-slate-500">
+            Upload course content to store it in the material library and process it for AI-powered search and retrieval.
+          </p>
+          {/* Everything inside is locked while the upload runs: no changing the
+              target, no swapping the file, no second submission. `contents` keeps
+              the fieldset out of the layout so spacing is unchanged. */}
+          <fieldset disabled={submitting} className="contents">
+          {/* Upload Mode Selector */}
+          <div className="flex rounded-xl border border-slate-200 p-1 bg-slate-50">
+            <button
+              type="button"
+              onClick={() => { setMode('single'); setError('') }}
+              className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-colors ${
+                mode === 'single' ? 'bg-white text-ink-950 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              Single File Upload
+            </button>
+            <button
+              type="button"
+              onClick={() => { setMode('folder'); setError('') }}
+              className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-colors ${
+                mode === 'folder' ? 'bg-white text-ink-950 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              📁 Course Folder Upload (Module &gt;&gt; Sessions)
+            </button>
           </div>
-        )}
-        {showSingleGroupSelect && diploma && !diplomaGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">This diploma has no groups yet. Create a group first, then upload.</p>}
-        {instructorMultiGroup && instructorAutoGroup && <p className="text-[11px] font-semibold text-slate-500">Uploading to your group: <span className="text-ink-950">{instructorAutoGroup.name}</span></p>}
-        {instructorMultiGroup && diploma && !instructorGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">No groups available on this diploma — the material will be uploaded without a group.</p>}
-        {isAcademic && diploma && <p className="text-[11px] font-semibold text-slate-500">This material will be available to every group in the diploma.</p>}
 
-        {mode === 'single' ? (
           <label className="block text-xs font-bold text-slate-700">
-            Select File
-            <input required type="file" accept={ACCEPTED} onChange={(event) => { setFile(event.target.files?.[0] || null); setError('') }} className="mt-1.5 w-full text-sm file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-3 file:py-2 file:text-xs file:font-bold file:text-slate-700" />
-          </label>
-        ) : (
-          <label className="block text-xs font-bold text-slate-700">
-            Select Course Directory (Module &gt;&gt; Session &gt;&gt; Files)
-            <input
-              required
-              type="file"
-              webkitdirectory="true"
-              directory="true"
-              multiple
-              onChange={handleFolderChange}
-              className="mt-1.5 w-full text-sm file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-3 file:py-2 file:text-xs file:font-bold file:text-slate-700"
-            />
-            {folderFiles.length > 0 && (
-              <p className="mt-1 text-[11px] font-bold text-emerald-700">
-                ✅ Selected {folderFiles.length} valid course file(s) for AI ingestion.
-              </p>
+            Diploma
+            {diplomaLocked ? (
+              <input
+                disabled
+                value={diplomas.find((item) => String(item.id) === String(lockedDiplomaId))?.name
+                  || diplomas.find((item) => String(item.id) === String(lockedDiplomaId))?.title
+                  || user?.academic_scopes?.find((scope) => String(scope.diploma_node_id) === String(lockedDiplomaId))?.diploma
+                  || 'Your assigned diploma'}
+                className={disabledFieldClass}
+              />
+            ) : (
+              <select required value={diploma} onChange={(event) => { setDiploma(event.target.value); setCourse(''); setSession(''); setGroup(''); setGroupIds([]) }} className={fieldClass}>
+                <option value="">Select diploma</option>
+                {diplomas.map((item) => <option key={item.id || item.name} value={item.id}>{item.name || item.title}</option>)}
+              </select>
             )}
           </label>
-        )}
 
-        <p className="text-[11px] text-slate-500">
-          Supported Formats: PDF, Word (DOC/DOCX), PowerPoint (PPT/PPTX), Excel (XLS/XLSX), CSV/TSV, JSON/YAML/XML, Jupyter Notebooks (.ipynb), Markdown (.md), Plain Text & Source Code files.
-        </p>
+          {useCourseScope && (
+            <label className="block text-xs font-bold text-slate-700">
+              Course
+              <select required disabled={!diploma} value={course} onChange={(event) => { setCourse(event.target.value); setSession('') }} className={fieldClass}>
+                <option value="">{diploma ? 'Select course' : 'Choose a diploma first'}</option>
+                {courseChoices.map((item) => <option key={item.id} value={item.id}>{item.title || item.name}</option>)}
+              </select>
+              {diploma && !courseChoices.length && <span className="mt-1 block text-[11px] font-semibold text-amber-700">This diploma has no courses yet. Add courses in Academic Structure.</span>}
+            </label>
+          )}
 
-        {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={requestClose}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Cancel
-          </button>
-          <button type="submit" disabled={!canSubmit} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-60">
-            {submitting ? 'Uploading & Ingesting AI…' : 'Upload & Process AI'}
-          </button>
+          {mode === 'single' ? (
+            <label className="block text-xs font-bold text-slate-700">
+              Session
+              <select required disabled={useCourseScope ? !course : !diploma} value={session} onChange={(event) => setSession(event.target.value)} className={fieldClass}>
+                <option value="">{useCourseScope ? (course ? 'Select session' : 'Choose a course first') : (diploma ? 'Select session' : 'Choose a diploma first')}</option>
+                {sessionChoices.map((item) => <option key={item.id} value={item.id}>{item.title || item.name}</option>)}
+              </select>
+            </label>
+          ) : (
+            <label className="block text-xs font-bold text-slate-400">
+              Session <span className="font-normal text-slate-400">(Auto-detected from course subfolders)</span>
+              <select disabled value="" className={disabledFieldClass}>
+                <option value="">✨ Auto-detected from subfolders (e.g. Session 1, Session 2)</option>
+              </select>
+            </label>
+          )}
+
+          {showSingleGroupSelect && (
+            <label className="block text-xs font-bold text-slate-700">
+              Group
+              <select required name="group_id" disabled={!diploma} value={group} onChange={(event) => setGroup(event.target.value)} className={fieldClass}>
+                <option value="">{diploma ? 'Select group' : 'Choose a diploma first'}</option>
+                {diplomaGroupOptions.map((item) => <option key={item.id} value={item.id}>{item.name || item.title}</option>)}
+              </select>
+            </label>
+          )}
+          {showInstructorGroups && (
+            <div className="block text-xs font-bold text-slate-700">
+              Groups
+              <div className="mt-1.5 space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+                {instructorGroupOptions.map((item) => (
+                  <label key={item.id} className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                    <input type="checkbox" checked={groupIds.includes(item.id)} onChange={() => toggleGroupId(item.id)} />
+                    {item.name || item.title}
+                  </label>
+                ))}
+              </div>
+              <span className="mt-1 block text-[10px] font-medium text-slate-400">The file is uploaded to each selected group.</span>
+            </div>
+          )}
+          {showSingleGroupSelect && diploma && !diplomaGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">This diploma has no groups yet. Create a group first, then upload.</p>}
+          {instructorMultiGroup && instructorAutoGroup && <p className="text-[11px] font-semibold text-slate-500">Uploading to your group: <span className="text-ink-950">{instructorAutoGroup.name}</span></p>}
+          {instructorMultiGroup && diploma && !instructorGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">No groups available on this diploma — the material will be uploaded without a group.</p>}
+          {isAcademic && diploma && <p className="text-[11px] font-semibold text-slate-500">This material will be available to every group in the diploma.</p>}
+
+          {mode === 'single' ? (
+            <label className="block text-xs font-bold text-slate-700">
+              Select File
+              <input required type="file" accept={SUPPORTED_MATERIAL_ACCEPT} onChange={(event) => { setFile(event.target.files?.[0] || null); setError('') }} className="mt-1.5 w-full text-sm file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-3 file:py-2 file:text-xs file:font-bold file:text-slate-700" />
+              {file && (
+                <p className="mt-1.5 text-[11px] font-semibold text-slate-600">
+                  Selected: <span className="text-ink-950">{file.name}</span> · {extensionOf(file.name).toUpperCase()} · {formatFileSize(file.size)}
+                </p>
+              )}
+            </label>
+          ) : (
+            <label className="block text-xs font-bold text-slate-700">
+              Select Course Directory (Module &gt;&gt; Session &gt;&gt; Files)
+              <input
+                required
+                type="file"
+                webkitdirectory="true"
+                directory="true"
+                multiple
+                onChange={handleFolderChange}
+                className="mt-1.5 w-full text-sm file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-3 file:py-2 file:text-xs file:font-bold file:text-slate-700"
+              />
+              {folderFiles.length > 0 && (
+                <p className="mt-1 text-[11px] font-bold text-emerald-700">
+                  ✅ {folderFiles.length} supported file{folderFiles.length === 1 ? '' : 's'} selected{folderSkipped.length > 0 ? ` • ${folderSkipped.length} unsupported file${folderSkipped.length === 1 ? '' : 's'} skipped` : ''}
+                </p>
+              )}
+              {folderContextLabel && (
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-[10px] font-semibold text-slate-400">Show skipped file names</summary>
+                  <p className="mt-0.5 text-[10px] text-slate-400">{folderContextLabel}</p>
+                </details>
+              )}
+            </label>
+          )}
+
+          <SupportedFormatsGrid />
+          <ProcessingExplainer />
+
+          {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleModalClose}
+              className={cancelButtonClass}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={!canProceed} className={primaryButtonClass}>
+              Upload & Process AI
+            </button>
+          </div>
+          </fieldset>
+        </form>
+      ) : (
+        <div className="space-y-4">
+          {mode === 'single' ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3">
+              <p className="text-sm font-bold text-ink-950">{file?.name}</p>
+              <p className="mt-1 text-xs leading-5 text-slate-600">{extensionOf(file?.name).toUpperCase()} · {formatFileSize(file?.size)}</p>
+              {contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession) && (
+                <p className="mt-2 text-xs leading-5 text-slate-600">{contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession)}</p>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3">
+              <p className="text-sm font-bold text-ink-950">{folderFiles.length} supported file{folderFiles.length === 1 ? '' : 's'}</p>
+              {folderSkipped.length > 0 && (
+                <p className="mt-1 text-xs leading-5 text-amber-700">{folderSkipped.length} unsupported file{folderSkipped.length === 1 ? '' : 's'} will be skipped.</p>
+              )}
+              {contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession) && (
+                <p className="mt-2 text-xs leading-5 text-slate-600">{contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession)}</p>
+              )}
+            </div>
+          )}
+
+          {!ingestionWarning && (
+            <p className="text-xs leading-5 text-slate-600">
+              {mode === 'single'
+                ? 'You are about to upload this learning material and send it for AI processing. The file will be stored in the material library and submitted for AI ingestion.'
+                : 'Only supported files will be uploaded and processed. The rest of the folder is stored in the material library and submitted for AI ingestion.'}
+            </p>
+          )}
+
+          {ingestionWarning && <p className="text-xs font-semibold text-amber-700">{ingestionWarning}</p>}
+          {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
+
+          <div className="flex justify-end gap-2 pt-1">
+            {ingestionWarning ? (
+              <button type="button" onClick={resetAndClose} className={primaryButtonClass}>
+                Close
+              </button>
+            ) : (
+              <>
+                <button type="button" disabled={submitting} onClick={backToForm} className={cancelButtonClass}>
+                  Cancel
+                </button>
+                <button type="button" disabled={submitting} onClick={performUpload} className={primaryButtonClass}>
+                  {submitting ? 'Uploading…' : 'Upload & Process'}
+                </button>
+              </>
+            )}
+          </div>
         </div>
-        </fieldset>
-      </form>
+      )}
     </Modal>
   )
 }

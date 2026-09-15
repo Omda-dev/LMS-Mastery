@@ -27,7 +27,7 @@ class StoreLearningMaterialRequest extends FormRequest
 
     public function rules(): array
     {
-        $allowedExtensions = 'pdf,doc,docx,ppt,pptx,xls,xlsx,csv,tsv,json,yaml,yml,xml,ipynb,md,markdown,txt,rst,sql,html,css';
+        $allowedExtensions = 'pdf,docx,pptx,xlsx,txt,md';
 
         return [
             'file' => [
@@ -98,9 +98,13 @@ class StoreLearningMaterialRequest extends FormRequest
 
     public function messages(): array
     {
+        $unsupported = 'Unsupported file type. Allowed formats: PDF, DOCX, PPTX, XLSX, TXT, MD.';
+
         return [
             'file.uploaded' => 'The selected file exceeds PHP\'s upload limit. Please increase upload_max_filesize.',
             'files.*.uploaded' => 'One or more files exceed PHP\'s upload limit. Please increase upload_max_filesize.',
+            'file.extensions' => $unsupported,
+            'files.*.extensions' => $unsupported,
         ];
     }
 }

@@ -240,6 +240,168 @@ class LearningMaterialApiTest extends TestCase
             ->assertJsonValidationErrors(['file']);
     }
 
+    private function assertUploadAccepts(string $filename, string $mime): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        [$diploma, $session, $group] = $this->academicFixture();
+
+        $this->actingAs($administrator, 'sanctum')
+            ->post('/api/materials', [
+                'file' => UploadedFile::fake()->create($filename, 100, $mime),
+                'diploma_node_id' => $diploma->id,
+                'session_node_id' => $session->id,
+                'group_id' => $group->id,
+            ], ['Accept' => 'application/json'])
+            ->assertCreated()
+            ->assertJsonPath('data.original_name', $filename);
+    }
+
+    private function assertUploadRejects(string $filename, string $mime): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        [$diploma, $session, $group] = $this->academicFixture();
+
+        $this->actingAs($administrator, 'sanctum')
+            ->post('/api/materials', [
+                'file' => UploadedFile::fake()->create($filename, 100, $mime),
+                'diploma_node_id' => $diploma->id,
+                'session_node_id' => $session->id,
+                'group_id' => $group->id,
+            ], ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['file']);
+    }
+
+    public function test_upload_accepts_pdf(): void
+    {
+        $this->assertUploadAccepts('lesson.pdf', 'application/pdf');
+    }
+
+    public function test_upload_accepts_docx(): void
+    {
+        $this->assertUploadAccepts('lesson.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    }
+
+    public function test_upload_accepts_pptx(): void
+    {
+        $this->assertUploadAccepts('lesson.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    }
+
+    public function test_upload_accepts_xlsx(): void
+    {
+        $this->assertUploadAccepts('lesson.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    }
+
+    public function test_upload_accepts_txt(): void
+    {
+        $this->assertUploadAccepts('lesson.txt', 'text/plain');
+    }
+
+    public function test_upload_accepts_md(): void
+    {
+        $this->assertUploadAccepts('lesson.md', 'text/markdown');
+    }
+
+    public function test_upload_rejects_doc(): void
+    {
+        $this->assertUploadRejects('lesson.doc', 'application/msword');
+    }
+
+    public function test_upload_rejects_ppt(): void
+    {
+        $this->assertUploadRejects('lesson.ppt', 'application/vnd.ms-powerpoint');
+    }
+
+    public function test_upload_rejects_xls(): void
+    {
+        $this->assertUploadRejects('lesson.xls', 'application/vnd.ms-excel');
+    }
+
+    public function test_upload_rejects_csv(): void
+    {
+        $this->assertUploadRejects('lesson.csv', 'text/csv');
+    }
+
+    public function test_upload_rejects_ipynb(): void
+    {
+        $this->assertUploadRejects('lesson.ipynb', 'application/json');
+    }
+
+    public function test_upload_rejects_an_arbitrary_unsupported_extension(): void
+    {
+        $this->assertUploadRejects('lesson.zip', 'application/zip');
+    }
+
+    public function test_replace_file_accepts_a_supported_format(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $material = $this->academicMaterialFor($administrator, 'lesson.pdf');
+
+        $this->actingAs($administrator, 'sanctum')
+            ->patch("/api/materials/{$material->id}", [
+                // EditMaterialForm.jsx always submits name/diploma/session/group
+                // alongside an optional replacement file — mirrored here rather
+                // than sending `file` in isolation.
+                'name' => $material->name,
+                'file' => UploadedFile::fake()->create('replacement.docx', 100, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+            ], ['Accept' => 'application/json'])
+            ->assertOk()
+            ->assertJsonPath('data.original_name', 'replacement.docx');
+    }
+
+    public function test_replace_file_rejects_a_legacy_unsupported_format(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $material = $this->academicMaterialFor($administrator, 'lesson.pdf');
+
+        $this->actingAs($administrator, 'sanctum')
+            ->patch("/api/materials/{$material->id}", [
+                'name' => $material->name,
+                'file' => UploadedFile::fake()->create('replacement.ipynb', 100, 'application/json'),
+            ], ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['file']);
+
+        $this->assertDatabaseHas('learning_materials', [
+            'id' => $material->id,
+            'original_name' => 'lesson.pdf',
+        ]);
+    }
+
+    public function test_metadata_only_update_of_a_legacy_format_material_remains_allowed(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $material = $this->academicMaterialFor($administrator, 'notebook.ipynb');
+
+        $this->actingAs($administrator, 'sanctum')
+            ->patchJson("/api/materials/{$material->id}", ['name' => 'Renamed notebook'])
+            ->assertOk()
+            ->assertJsonPath('data.name', 'Renamed notebook')
+            ->assertJsonPath('data.original_name', 'notebook.ipynb');
+    }
+
+    public function test_a_legacy_format_material_can_still_be_downloaded(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $material = $this->academicMaterialFor($administrator, 'notebook.ipynb');
+
+        $this->actingAs($administrator, 'sanctum')
+            ->get("/api/materials/{$material->id}/download")
+            ->assertOk();
+    }
+
+    public function test_a_legacy_format_material_can_still_be_deleted(): void
+    {
+        $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
+        $material = $this->academicMaterialFor($administrator, 'notebook.ipynb');
+
+        $this->actingAs($administrator, 'sanctum')
+            ->deleteJson("/api/materials/{$material->id}")
+            ->assertOk();
+
+        $this->assertDatabaseMissing('learning_materials', ['id' => $material->id]);
+    }
+
     public function test_instructor_cannot_delete_material(): void
     {
         $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
@@ -537,6 +699,46 @@ class LearningMaterialApiTest extends TestCase
         $user->assignRole($role->value);
 
         return $user;
+    }
+
+    /** @return array{0: AcademicNode, 1: AcademicNode, 2: Group} */
+    private function academicFixture(): array
+    {
+        $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Web Development', 'status' => 'active']);
+        $session = $diploma->children()->create(['level' => 'session', 'title' => 'React Basics', 'status' => 'active']);
+        $group = Group::query()->create(['name' => 'Cohort A', 'academic_node_id' => $diploma->id, 'status' => 'active']);
+
+        return [$diploma, $session, $group];
+    }
+
+    /**
+     * A material with full diploma/session/group context already attached —
+     * required for update()/UpdateLearningMaterialRequest tests, since
+     * academicContext() falls back to the material's own stored ids when the
+     * request omits them, and requires at least one of the two to resolve.
+     */
+    private function academicMaterialFor(User $uploader, string $filename): LearningMaterial
+    {
+        [$diploma, $session, $group] = $this->academicFixture();
+
+        $file = UploadedFile::fake()->create($filename, 100, 'application/octet-stream');
+        $path = $file->store('learning-materials', 'local');
+
+        return LearningMaterial::create([
+            'uploaded_by' => $uploader->id,
+            'name' => $filename,
+            'original_name' => $filename,
+            'disk' => 'local',
+            'path' => $path,
+            'mime_type' => 'application/octet-stream',
+            'size_bytes' => 102400,
+            'diploma_node_id' => $diploma->id,
+            'session_node_id' => $session->id,
+            'group_id' => $group->id,
+            'diploma' => $diploma->title,
+            'session' => $session->title,
+            'status' => 'indexed',
+        ]);
     }
 
     private function materialFor(User $uploader): LearningMaterial

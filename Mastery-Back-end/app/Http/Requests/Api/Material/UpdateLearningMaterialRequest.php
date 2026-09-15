@@ -43,7 +43,7 @@ class UpdateLearningMaterialRequest extends FormRequest
 
     public function rules(): array
     {
-        $allowedExtensions = 'pdf,doc,docx,ppt,pptx,xls,xlsx,csv,tsv,json,yaml,yml,xml,ipynb,md,markdown,txt,rst,py,java,cpp,c,cs,js,ts,jsx,tsx,go,rs,sh,kt,swift,php,rb,sql,html,css';
+        $allowedExtensions = 'pdf,docx,pptx,xlsx,txt,md';
 
         return [
             // Replacing the file is optional — an edit may change metadata alone.
@@ -95,6 +95,13 @@ class UpdateLearningMaterialRequest extends FormRequest
                 'string',
                 'max:100',
             ],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'file.extensions' => 'Unsupported file type. Allowed formats: PDF, DOCX, PPTX, XLSX, TXT, MD.',
         ];
     }
 }

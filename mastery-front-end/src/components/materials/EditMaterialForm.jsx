@@ -1,21 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import { listAcademicGroups, replaceMaterialFile, updateMaterial } from '../../api/portal'
 import { groupOptions } from '../../utils/academicOptions'
+import {
+  SUPPORTED_MATERIAL_ACCEPT,
+  SUPPORTED_MATERIAL_FORMATS,
+  UNSUPPORTED_MATERIAL_FORMAT_MESSAGE,
+  isSupportedMaterialFile,
+} from '../../domain/materialFormats'
 import { Modal } from '../ui'
 
 const fieldClass = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400'
-
-// Must stay in step with UpdateLearningMaterialRequest
-const ALLOWED_EXTENSIONS = [
-  'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'tsv',
-  'json', 'yaml', 'yml', 'xml', 'ipynb', 'md', 'markdown', 'txt', 'rst',
-  'py', 'java', 'cpp', 'c', 'cs', 'js', 'ts', 'jsx', 'tsx', 'go', 'rs',
-  'sh', 'kt', 'swift', 'php', 'rb', 'sql', 'html', 'css',
-]
-const ACCEPTED = ALLOWED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
-const ALLOWED_EXTENSION_SET = new Set(ALLOWED_EXTENSIONS)
 const MAX_MB = 50
 const MAX_BYTES = MAX_MB * 1024 * 1024
+const SUPPORTED_FORMATS_LABEL = SUPPORTED_MATERIAL_FORMATS.map(({ label, extension }) => `${label} (.${extension})`).join(', ')
 
 export function EditMaterialForm({ material, diplomas = [], sessions = [], onClose, onUpdated }) {
   const [values, setValues] = useState({
@@ -66,9 +63,8 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
     }
 
     if (file) {
-      const extension = file.name.includes('.') ? file.name.split('.').pop()?.toLowerCase() : ''
-      if (!extension || !ALLOWED_EXTENSION_SET.has(extension)) {
-        setError('Unsupported file format.')
+      if (!isSupportedMaterialFile(file)) {
+        setError(UNSUPPORTED_MATERIAL_FORMAT_MESSAGE)
         return
       }
       if (file.size > MAX_BYTES) {
@@ -135,7 +131,7 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
             Replace file <span className="font-medium text-slate-400">(optional)</span>
             <input
               type="file"
-              accept={ACCEPTED}
+              accept={SUPPORTED_MATERIAL_ACCEPT}
               onChange={(event) => { setFile(event.target.files?.[0] || null); setError('') }}
               className="mt-1.5 w-full text-sm file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-3 file:py-2 file:text-xs file:font-bold file:text-slate-700"
             />
@@ -143,6 +139,7 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
           <p className="mt-1.5 text-[11px] leading-4 text-slate-500">
             Current file: <span className="font-semibold text-slate-600">{material.original_name || material.name}</span>
           </p>
+          <p className="mt-1 text-[10px] leading-4 text-slate-400">Supported formats: {SUPPORTED_FORMATS_LABEL}.</p>
           {file && (
             <p className="mt-1 text-[11px] font-semibold leading-4 text-amber-700">
               The old file is removed from the assistant index and the new one is re-indexed. Approval resets unless you can approve.
