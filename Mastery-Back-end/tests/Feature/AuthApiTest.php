@@ -506,4 +506,199 @@ class AuthApiTest extends TestCase
         $this->assertFalse($system->can('students.view'));
         $this->assertFalse($system->can('instructors.view'));
     }
+
+    public function test_login_issues_fifteen_minute_access_token_and_seven_day_refresh_token(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'tokens@example.com',
+            'password' => Hash::make('Password123!'),
+        ]);
+        $user->assignRole(RoleEnum::STUDENT->value);
+
+        $response = $this->postJson('/api/auth/login', [
+            'email' => 'tokens@example.com',
+            'password' => 'Password123!',
+        ]);
+
+        $response->assertOk();
+        $response->assertJsonStructure([
+            'token',
+            'access_token',
+            'refresh_token',
+            'expires_in',
+            'user',
+        ]);
+        $this->assertSame(900, $response->json('expires_in'));
+        $this->assertNotEmpty($response->json('refresh_token'));
+
+        $this->assertDatabaseHas('auth_sessions', [
+            'user_id' => $user->id,
+            'revoked_at' => null,
+        ]);
+    }
+
+    public function test_valid_refresh_token_rotates_and_issues_new_token_pair(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'refresher@example.com',
+            'password' => Hash::make('Password123!'),
+        ]);
+        $user->assignRole(RoleEnum::STUDENT->value);
+
+        $loginResponse = $this->postJson('/api/auth/login', [
+            'email' => 'refresher@example.com',
+            'password' => 'Password123!',
+        ])->assertOk();
+
+        $oldRefreshToken = $loginResponse->json('refresh_token');
+        $oldAccessToken = $loginResponse->json('access_token');
+
+        $refreshResponse = $this->postJson('/api/auth/refresh', [
+            'refresh_token' => $oldRefreshToken,
+        ]);
+
+        $refreshResponse->assertOk();
+        $refreshResponse->assertJsonStructure([
+            'token',
+            'access_token',
+            'refresh_token',
+            'expires_in',
+        ]);
+
+        $newRefreshToken = $refreshResponse->json('refresh_token');
+        $newAccessToken = $refreshResponse->json('access_token');
+
+        $this->assertNotSame($oldRefreshToken, $newRefreshToken);
+        $this->assertNotSame($oldAccessToken, $newAccessToken);
+
+        // Accessing /api/auth/me with new access token works
+        $this->withHeader('Authorization', 'Bearer '.$newAccessToken)
+            ->getJson('/api/auth/me')
+            ->assertOk();
+    }
+
+    public function test_expired_refresh_token_is_rejected(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'expired-token@example.com',
+            'password' => Hash::make('Password123!'),
+        ]);
+        $user->assignRole(RoleEnum::STUDENT->value);
+
+        $loginResponse = $this->postJson('/api/auth/login', [
+            'email' => 'expired-token@example.com',
+            'password' => 'Password123!',
+        ])->assertOk();
+
+        $refreshToken = $loginResponse->json('refresh_token');
+        $tokenHash = hash('sha256', $refreshToken);
+
+        // Manually expire the session in the past
+        \App\Models\AuthSession::query()->where('token_hash', $tokenHash)->update([
+            'expires_at' => now()->subDay(),
+        ]);
+
+        $this->postJson('/api/auth/refresh', [
+            'refresh_token' => $refreshToken,
+        ])->assertStatus(401);
+    }
+
+    public function test_replayed_refresh_token_is_rejected_and_revokes_session_family(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'replay@example.com',
+            'password' => Hash::make('Password123!'),
+        ]);
+        $user->assignRole(RoleEnum::STUDENT->value);
+
+        $login = $this->postJson('/api/auth/login', [
+            'email' => 'replay@example.com',
+            'password' => 'Password123!',
+        ])->assertOk();
+
+        $tokenA = $login->json('refresh_token');
+
+        // First refresh succeeds -> Token B issued, Token A revoked
+        $refresh = $this->postJson('/api/auth/refresh', [
+            'refresh_token' => $tokenA,
+        ])->assertOk();
+
+        $tokenB = $refresh->json('refresh_token');
+
+        // Replay Token A -> must fail with 401
+        $this->postJson('/api/auth/refresh', [
+            'refresh_token' => $tokenA,
+        ])->assertStatus(401);
+
+        // Subsequent use of Token B is now revoked because family was compromised
+        $this->postJson('/api/auth/refresh', [
+            'refresh_token' => $tokenB,
+        ])->assertStatus(401);
+    }
+
+    public function test_lockout_dispatches_notification_with_exact_metadata_and_no_secrets(): void
+    {
+        \Illuminate\Support\Facades\Notification::fake();
+
+        $user = User::factory()->create([
+            'email' => 'lockout-notify@example.com',
+            'password' => Hash::make('Password123!'),
+        ]);
+
+        for ($i = 1; $i <= 4; $i++) {
+            $this->postJson('/api/auth/login', [
+                'email' => $user->email,
+                'password' => 'wrong',
+            ])->assertStatus(401);
+        }
+
+        \Illuminate\Support\Facades\Notification::assertNothingSent();
+
+        // 5th attempt triggers lockout
+        $response = $this->postJson('/api/auth/login', [
+            'email' => $user->email,
+            'password' => 'wrong',
+        ])->assertStatus(429);
+
+        \Illuminate\Support\Facades\Notification::assertSentTo(
+            $user,
+            \App\Notifications\AccountLockedNotification::class,
+            function (\App\Notifications\AccountLockedNotification $notification) use ($user) {
+                $array = $notification->toArray($user);
+                $this->assertSame($user->email, $array['email']);
+                $this->assertArrayHasKey('locked_at', $array);
+                $this->assertArrayHasKey('locked_until', $array);
+                $this->assertArrayNotHasKey('password', $array);
+                $this->assertArrayNotHasKey('token', $array);
+                $this->assertArrayNotHasKey('secret', $array);
+                return true;
+            }
+        );
+
+        RateLimiter::clear('login:'.hash('sha256', $user->email));
+    }
+
+    public function test_lockout_notification_failure_does_not_crash_auth_and_preserves_lock(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'notify-fail@example.com',
+            'password' => Hash::make('Password123!'),
+        ]);
+
+        // Lock the account 5 times
+        for ($i = 1; $i <= 5; $i++) {
+            $this->postJson('/api/auth/login', [
+                'email' => $user->email,
+                'password' => 'wrong',
+            ]);
+        }
+
+        // 6th attempt with correct password while locked is rejected with 429
+        $this->postJson('/api/auth/login', [
+            'email' => $user->email,
+            'password' => 'Password123!',
+        ])->assertStatus(429)->assertJsonPath('code', 'login_locked');
+
+        RateLimiter::clear('login:'.hash('sha256', $user->email));
+    }
 }

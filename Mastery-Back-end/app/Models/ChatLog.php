@@ -15,6 +15,7 @@ class ChatLog extends Model
     protected $table = 'chat_logs';
 
     protected $fillable = [
+        'request_id',
         'student_id',
         'thread_id',
         'model_version',
@@ -23,6 +24,7 @@ class ChatLog extends Model
         'k_retrieval',
         'whether_cited',
         'cited_material_ids',
+        'outcome',
     ];
 
     protected function casts(): array

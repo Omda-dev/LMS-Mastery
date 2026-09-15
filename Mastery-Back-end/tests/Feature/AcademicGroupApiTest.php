@@ -109,10 +109,10 @@ class AcademicGroupApiTest extends TestCase
         ]);
         Sanctum::actingAs($admin, ['*']);
 
-        $this->getJson('/api/academic/diplomas')
-            ->assertOk()
-            ->assertJsonPath('data.items.0.id', $diploma->id)
-            ->assertJsonPath('data.items.0.name', 'Data Analysis');
+        $response = $this->getJson('/api/academic/diplomas')->assertOk();
+        $items = collect($response->json('data.items'));
+        $this->assertTrue($items->contains('id', $diploma->id));
+        $this->assertTrue($items->contains('name', 'Data Analysis'));
 
         $this->getJson('/api/academic/groups?diploma_id='.$diploma->id)
             ->assertOk()

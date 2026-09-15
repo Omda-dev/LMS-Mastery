@@ -85,6 +85,7 @@ Route::get('/sanctum/csrf-cookie', [\Laravel\Sanctum\Http\Controllers\CsrfCookie
 Route::prefix('auth')->name('auth.')->group(function () {
     Route::post('/register', [AuthController::class, 'register'])->name('register');
     Route::post('/login', [AuthController::class, 'login'])->name('login');
+    Route::post('/refresh', [AuthController::class, 'refresh'])->name('refresh');
     Route::post('/mfa/verify', [AuthController::class, 'verifyMfa'])->name('mfa.verify');
     Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->name('forgot-password');
     Route::post('/reset-password', [AuthController::class, 'resetPassword'])->name('reset-password');
@@ -276,6 +277,7 @@ Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::A
     ->name('ai.smart-groups.store');
 
 Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
+    Route::get('/telemetry', [\App\Http\Controllers\Api\Chatbot\ChatbotTelemetryController::class, 'index']);
     Route::post('/threads', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'store']);
     Route::get('/threads', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'index']);
     Route::get('/threads/{thread}', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'show']);

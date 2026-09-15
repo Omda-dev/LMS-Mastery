@@ -8,13 +8,17 @@ use App\Http\Requests\Auth\RegisterRequest;
 use App\Http\Resources\UserResource;
 use App\Models\MfaChallenge;
 use App\Models\User;
+use App\Notifications\AccountLockedNotification;
 use App\Services\PlatformSettings;
 use App\Services\Security\AuditService;
+use App\Services\Security\RefreshTokenService;
 use App\Services\Security\TotpService;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
@@ -23,9 +27,10 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
-    private const LOGIN_MAX_ATTEMPTS = 5;
+    public const LOGIN_MAX_ATTEMPTS = 5;
+    public const DEFAULT_LOCK_MINUTES = 15;
 
-    public function register(RegisterRequest $request, PlatformSettings $settings): JsonResponse
+    public function register(RegisterRequest $request, PlatformSettings $settings, RefreshTokenService $refreshTokenService): JsonResponse
     {
         if (! $settings->enabled('self_registration')) {
             return $this->error('Student self-registration is currently disabled.', 403);
@@ -49,16 +54,21 @@ class AuthController extends Controller
             $request->session()->regenerate();
         }
 
+        $payload = $this->authUserPayload($user, $request->ip(), $request->userAgent(), $refreshTokenService);
+
         return response()->json([
             'message' => 'Registration successful',
-            'user' => UserResource::make($user),
-            'roles' => $user->getRoleNames()->values()->all(),
-            'role' => $user->getPrimaryRoleName(),
+            ...$payload,
         ]);
     }
 
-    public function login(Request $request, AuditService $audit, TotpService $totp, PlatformSettings $settings): JsonResponse
-    {
+    public function login(
+        Request $request,
+        AuditService $audit,
+        TotpService $totp,
+        PlatformSettings $settings,
+        RefreshTokenService $refreshTokenService,
+    ): JsonResponse {
         $request->validate([
             'email' => ['required', 'string', 'email'],
             'password' => ['required', 'string'],
@@ -66,11 +76,11 @@ class AuthController extends Controller
 
         $email = $request->string('email')->lower()->value();
         $throttleKey = $this->loginThrottleKey($request, $email);
-        $lockSeconds = $settings->integer('login_lock_minutes', 5, 1, 60) * 60;
+        $lockSeconds = $settings->integer('login_lock_minutes', self::DEFAULT_LOCK_MINUTES, 1, 60) * 60;
         $user = User::query()->where('email', $email)->first();
 
         if (RateLimiter::tooManyAttempts($throttleKey, self::LOGIN_MAX_ATTEMPTS)) {
-            return $this->lockedLoginResponse($request, $audit, $user, $email, $throttleKey, $lockSeconds);
+            return $this->lockedLoginResponse($request, $audit, $user, $email, $throttleKey, $lockSeconds, false);
         }
 
         if (! $user || ! Hash::check($request->string('password')->value(), $user->password)) {
@@ -85,7 +95,7 @@ class AuthController extends Controller
             ]);
 
             if ($remainingAttempts === 0) {
-                return $this->lockedLoginResponse($request, $audit, $user, $email, $throttleKey, $lockSeconds);
+                return $this->lockedLoginResponse($request, $audit, $user, $email, $throttleKey, $lockSeconds, true);
             }
 
             return response()->json([
@@ -144,11 +154,50 @@ class AuthController extends Controller
 
         return response()->json([
             'message' => 'Login successful',
-            ...$this->authUserPayload($user),
+            ...$this->authUserPayload($user, $request->ip(), $request->userAgent(), $refreshTokenService),
         ]);
     }
 
-    public function verifyMfa(Request $request, AuditService $audit, TotpService $totp): JsonResponse
+    public function refresh(Request $request, RefreshTokenService $refreshTokenService, AuditService $audit): JsonResponse
+    {
+        $rawToken = $request->input('refresh_token')
+            ?? $request->header('X-Refresh-Token')
+            ?? $request->cookie('refresh_token');
+
+        if (! is_string($rawToken) || trim($rawToken) === '') {
+            return response()->json([
+                'message' => 'Refresh token is required.',
+            ], 401);
+        }
+
+        try {
+            $result = $refreshTokenService->refresh(trim($rawToken), $request->ip(), $request->userAgent());
+            $user = $result['user'];
+            $audit->record($request, 'authentication', 'token_refresh', 'success', $user);
+
+            return response()->json([
+                'message' => 'Token refreshed successfully',
+                'token' => $result['access_token'],
+                'access_token' => $result['access_token'],
+                'refresh_token' => $result['refresh_token'],
+                'token_type' => 'Bearer',
+                'expires_in' => $result['expires_in'],
+                'user' => UserResource::make($user)->resolve(),
+                'roles' => $user->getRoleNames()->values()->all(),
+                'role' => $user->getPrimaryRoleName(),
+            ]);
+        } catch (AuthenticationException $e) {
+            $audit->record($request, 'authentication', 'token_refresh', 'failed', null, [
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 401);
+        }
+    }
+
+    public function verifyMfa(Request $request, AuditService $audit, TotpService $totp, RefreshTokenService $refreshTokenService): JsonResponse
     {
         $validated = $request->validate([
             'challenge_id' => ['required', 'uuid'],
@@ -186,21 +235,26 @@ class AuthController extends Controller
 
         return response()->json([
             'message' => 'MFA verification successful',
-            ...$this->authUserPayload($user),
+            ...$this->authUserPayload($user, $request->ip(), $request->userAgent(), $refreshTokenService),
         ]);
     }
 
-    public function logout(Request $request, AuditService $audit): JsonResponse
+    public function logout(Request $request, AuditService $audit, RefreshTokenService $refreshTokenService): JsonResponse
     {
         $audit->record($request, 'authentication', 'logout', 'success', $request->user());
 
-        // SPA cookie auth: invalidate the web session
-        // Only delete token if it's a real PersonalAccessToken (not a TransientToken from session auth)
         $user = $request->user();
         if ($user) {
             $token = $user->currentAccessToken();
             if ($token instanceof PersonalAccessToken) {
                 $token->delete();
+            }
+
+            $rawRefreshToken = $request->input('refresh_token') ?? $request->header('X-Refresh-Token');
+            if (is_string($rawRefreshToken) && trim($rawRefreshToken) !== '') {
+                $refreshTokenService->revoke(trim($rawRefreshToken));
+            } else {
+                $refreshTokenService->revokeAllForUser($user);
             }
         }
 
@@ -216,14 +270,13 @@ class AuthController extends Controller
         ]);
     }
 
-    public function me(Request $request): JsonResponse
+    public function me(Request $request, RefreshTokenService $refreshTokenService): JsonResponse
     {
-        // SPA cookie auth: user is resolved from the session cookie by auth:sanctum middleware
         $user = $request->user();
 
         return response()->json([
             'message' => 'User retrieved successfully',
-            ...$this->authUserPayload($user),
+            ...$this->authUserPayload($user, $request->ip(), $request->userAgent(), $refreshTokenService),
             'permissions' => $user->getAllPermissions()->pluck('name')->values()->all(),
         ]);
     }
@@ -285,12 +338,24 @@ class AuthController extends Controller
         ]);
     }
 
-    private function authUserPayload(User $user): array
-    {
+    private function authUserPayload(
+        User $user,
+        ?string $ip = null,
+        ?string $userAgent = null,
+        ?RefreshTokenService $refreshTokenService = null,
+    ): array {
         $user->loadMissing('roles');
 
+        $refreshTokenService = $refreshTokenService ?? app(RefreshTokenService::class);
+        $refreshSession = $refreshTokenService->createSession($user, $ip, $userAgent);
+        $token = $user->createToken('auth_token', ['*'], now()->addMinutes(RefreshTokenService::ACCESS_TOKEN_MINUTES))->plainTextToken;
+
         return [
-            'token' => $user->createToken('auth_token')->plainTextToken,
+            'token' => $token,
+            'access_token' => $token,
+            'refresh_token' => $refreshSession['raw_token'],
+            'token_type' => 'Bearer',
+            'expires_in' => RefreshTokenService::ACCESS_TOKEN_MINUTES * 60,
             'user' => UserResource::make($user)->resolve(),
             'roles' => $user->getRoleNames()->values()->all(),
             'role' => $user->getPrimaryRoleName(),
@@ -328,6 +393,7 @@ class AuthController extends Controller
         string $email,
         string $throttleKey,
         int $lockSeconds,
+        bool $shouldNotify = true,
     ): JsonResponse {
         $retryAfter = max(1, RateLimiter::availableIn($throttleKey));
 
@@ -336,6 +402,18 @@ class AuthController extends Controller
             'retry_after' => $retryAfter,
             'remaining_attempts' => 0,
         ]);
+
+        if ($shouldNotify && $user) {
+            try {
+                $lockedUntil = now()->addSeconds($retryAfter);
+                $user->notify(new AccountLockedNotification($user->email, now(), $lockedUntil));
+            } catch (\Throwable $e) {
+                Log::error('Failed to dispatch account lockout notification: '.$e->getMessage(), [
+                    'user_id' => $user->id,
+                    'email' => $user->email,
+                ]);
+            }
+        }
 
         return response()->json([
             'message' => 'Too many failed login attempts. Try again in '.max(1, (int) ceil($lockSeconds / 60)).' minutes.',

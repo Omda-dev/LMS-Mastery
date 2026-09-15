@@ -73,11 +73,32 @@ class IntegrationApiTest extends TestCase
     public function test_instructor_can_create_list_and_preview_smart_groups(): void
     {
         [$studentUser, $student] = $this->createStudent();
+        [$studentUser2, $student2] = $this->createStudent();
         $instructor = $this->createInstructor();
+        $this->grantInstructorScope($instructor, $student);
+        $this->grantInstructorScope($instructor, $student2);
         $topic = Topic::query()->create([
             'crm_external_id' => 'TOP-INT',
             'name' => 'Integration Topic',
             'is_active' => true,
+        ]);
+        \App\Models\MasteryScore::query()->create([
+            'student_id' => $student->id,
+            'topic_id' => $topic->id,
+            'score' => 90,
+            'band' => 'strong',
+            'confidence' => 0.9,
+            'evidence_count' => 5,
+            'calculated_at' => now(),
+        ]);
+        \App\Models\MasteryScore::query()->create([
+            'student_id' => $student2->id,
+            'topic_id' => $topic->id,
+            'score' => 85,
+            'band' => 'strong',
+            'confidence' => 0.9,
+            'evidence_count' => 5,
+            'calculated_at' => now(),
         ]);
 
         Sanctum::actingAs($instructor, ['*']);
@@ -222,33 +243,24 @@ class IntegrationApiTest extends TestCase
 
     private function grantInstructorScope(User $instructor, Student $student): void
     {
-        $diploma = Diploma::query()->create([
-            'crm_external_id' => 'DIP-INT-'.$instructor->id,
-            'name' => 'Integration Diploma',
-            'is_active' => true,
-        ]);
-        $course = Course::query()->create([
-            'diploma_id' => $diploma->id,
-            'crm_external_id' => 'CRS-INT-'.$instructor->id,
-            'name' => 'Integration Course',
-            'is_active' => true,
-        ]);
-        $crmGroup = CrmGroup::query()->create([
-            'course_id' => $course->id,
-            'crm_external_id' => 'GRP-INT-'.$instructor->id,
-            'name' => 'Integration Group',
-            'is_active' => true,
-        ]);
-        Enrolment::query()->create([
-            'student_id' => $student->id,
-            'crm_group_id' => $crmGroup->id,
-            'crm_external_id' => 'ENR-INT-'.$student->id,
-            'status' => 'enrolled',
-        ]);
-        InstructorScope::query()->create([
-            'instructor_id' => $instructor->id,
-            'course_id' => $course->id,
-            'crm_group_id' => $crmGroup->id,
-        ]);
+        $diploma = Diploma::query()->firstOrCreate(
+            ['crm_external_id' => 'DIP-INT-'.$instructor->id],
+            ['name' => 'Integration Diploma', 'is_active' => true]
+        );
+        $course = Course::query()->firstOrCreate(
+            ['crm_external_id' => 'CRS-INT-'.$instructor->id],
+            ['diploma_id' => $diploma->id, 'name' => 'Integration Course', 'is_active' => true]
+        );
+        $crmGroup = CrmGroup::query()->firstOrCreate(
+            ['crm_external_id' => 'GRP-INT-'.$instructor->id],
+            ['course_id' => $course->id, 'name' => 'Integration Group', 'is_active' => true]
+        );
+        Enrolment::query()->firstOrCreate(
+            ['student_id' => $student->id, 'crm_group_id' => $crmGroup->id],
+            ['crm_external_id' => 'ENR-INT-'.$student->id, 'status' => 'enrolled']
+        );
+        InstructorScope::query()->firstOrCreate(
+            ['instructor_id' => $instructor->id, 'course_id' => $course->id, 'crm_group_id' => $crmGroup->id]
+        );
     }
 }
