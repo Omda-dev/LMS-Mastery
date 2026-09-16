@@ -8,6 +8,7 @@ use App\Contracts\Chatbot\EmbeddingClientInterface;
 use App\Contracts\CodeExecution\CodeExecutionProviderInterface;
 use App\Models\User;
 use App\Observers\UserObserver;
+use App\Services\AI\HttpAiGradingClient;
 use App\Services\AI\NullAiGradingClient;
 use App\Services\Chatbot\LocalChatbotClient;
 use App\Services\Chatbot\LocalEmbeddingClient;
@@ -24,9 +25,18 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        // AI-assisted grading integration: only 'http' + ai_grading.enabled=true
+        // ever binds a client capable of calling the externally-owned AI
+        // grading service (see AI/, not touched by this integration). Every
+        // other combination binds the null client, so an AI-eligible
+        // REVIEW_REQUIRED answer always safely stays in the Grading Queue —
+        // same fail-closed pattern as the CodeExecutionProviderInterface
+        // binding just below.
         $this->app->bind(
             AiGradingClientInterface::class,
-            NullAiGradingClient::class
+            config('ai_grading.enabled') && config('ai_grading.client') === 'http'
+                ? HttpAiGradingClient::class
+                : NullAiGradingClient::class
         );
 
         $this->app->bind(

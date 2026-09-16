@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\Instructor;
 
 use App\Actions\Grading\CorrectGrade;
+use App\Actions\Grading\FinalizeAttemptGrading;
 use App\Actions\Grading\GradeWithRubric;
 use App\Enums\GradingSource;
 use App\Enums\GradingStatus;
@@ -15,11 +16,13 @@ use App\Support\InstructorScopeGuard;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class GradingController extends Controller
 {
     public function __construct(
         private readonly InstructorScopeGuard $scopeGuard,
+        private readonly FinalizeAttemptGrading $finalizer,
     ) {
     }
 
@@ -86,10 +89,26 @@ class GradingController extends Controller
                 $request->validated('feedback')
             );
 
-            return new AttemptAnswerResource($gradedAnswer);
+            // Same finalization reconciliation as the flat-marks path below
+            // — a rubric-graded open_response answer can just as easily be
+            // the LAST outstanding one on its attempt.
+            if ($gradedAnswer->attempt) {
+                $this->finalizer->handle($gradedAnswer->attempt);
+            }
+
+            return new AttemptAnswerResource($gradedAnswer->refresh());
         }
 
         $marks = (float) $request->validated('marks_awarded');
+
+        // Form-specific max-mark enforcement (audit Step 14): the
+        // authoritative maximum is always assessment_form_questions.points.
+        $maxMark = $answer->authoritativeMaxMark();
+        if ($maxMark !== null && $marks > $maxMark) {
+            throw ValidationException::withMessages([
+                'marks_awarded' => ["Marks awarded cannot exceed the maximum mark for this question ({$maxMark})."],
+            ]);
+        }
 
         DB::transaction(function () use ($answer, $marks, $request) {
             $answer->update([
@@ -101,6 +120,13 @@ class GradingController extends Controller
                 'feedback' => $request->validated('feedback') ?? $answer->feedback,
             ]);
         });
+
+        // AI-assisted grading integration (audit Step 15): manual grading
+        // may have just resolved the LAST outstanding answer on its attempt.
+        $answer->refresh();
+        if ($answer->attempt) {
+            $this->finalizer->handle($answer->attempt);
+        }
 
         return new AttemptAnswerResource($answer->refresh());
     }

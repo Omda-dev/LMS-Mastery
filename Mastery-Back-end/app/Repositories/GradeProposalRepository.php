@@ -23,11 +23,25 @@ class GradeProposalRepository implements GradeProposalRepositoryInterface
             ->first();
     }
 
+    public function hasPendingForAnswer(
+        string $attemptAnswerId
+    ): bool {
+        return GradeProposal::query()
+            ->where('attempt_answer_id', $attemptAnswerId)
+            ->where('status', 'pending')
+            ->exists();
+    }
+
     public function paginatePending(
         int $perPage = 15,
         ?array $studentIds = null,
     ): LengthAwarePaginator {
         $query = GradeProposal::query()
+            ->with([
+                'answer.attempt.student.user',
+                'answer.attempt.assessment',
+                'answer.assessmentFormQuestion',
+            ])
             ->where('status', 'pending');
 
         if ($studentIds !== null) {

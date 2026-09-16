@@ -13,6 +13,9 @@ interface GradeProposalRepositoryInterface
         string $attemptAnswerId
     ): ?GradeProposal;
 
+    /** AI-assisted grading idempotency guard — see App\Actions\Grading\CreateGradeProposal. */
+    public function hasPendingForAnswer(string $attemptAnswerId): bool;
+
     public function paginatePending(
         int $perPage = 15,
         ?array $studentIds = null,

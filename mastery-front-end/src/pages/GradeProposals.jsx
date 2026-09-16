@@ -46,7 +46,11 @@ export function GradeProposals() {
               <div key={item.id} className="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between">
                 <div>
                   <p className="text-sm font-bold text-ink-950">{item.assessment?.title || item.student?.name || 'Proposal'}</p>
-                  <p className="mt-1 text-xs text-slate-500">Proposed {item.proposed_marks ?? item.marks ?? '—'} · {item.reason || item.status || 'pending'}</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {item.student?.name || item.student?.email ? `${item.student.name || item.student.email} · ` : ''}
+                    Proposed {item.proposed_marks ?? item.marks ?? '—'}{item.max_mark != null ? ` / ${item.max_mark}` : ''} · {item.reason || item.status || 'pending'}
+                  </p>
+                  {(item.why || item.justification) && <p className="mt-1 text-xs text-slate-400">{item.why || item.justification}</p>}
                 </div>
                 {canPropose && <div className="flex flex-wrap gap-2">
                   <button disabled={busy === item.id} onClick={() => { setForm({ reason: 'Looks good', final_marks: '', manual_marks: '' }); setAction({ id: item.id, type: 'accept' }) }} className="rounded-xl bg-ink-900 px-3 py-2 text-[11px] font-bold text-white">Accept</button>

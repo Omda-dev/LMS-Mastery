@@ -42,7 +42,7 @@ class GradeProposalController extends Controller
     public function show(GradeProposal $proposal): GradeProposalResource
     {
         $this->authorize('view', $proposal);
-        $proposal->load(['decisions', 'answer']);
+        $proposal->load(['decisions', 'answer.attempt.student.user', 'answer.attempt.assessment', 'answer.assessmentFormQuestion']);
 
         return new GradeProposalResource($proposal);
     }

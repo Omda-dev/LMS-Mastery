@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use App\Enums\GradingStatus;
 use App\Enums\GradingSource;
+use App\Enums\QuestionType;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class AttemptAnswer extends Model
@@ -86,5 +87,44 @@ class AttemptAnswer extends Model
             GradeProposal::class,
             'attempt_answer_id'
         );
+    }
+
+    /**
+     * AI-assisted grading integration: the ONE authoritative maximum mark
+     * source, per the redesign's explicit invariant — assessment_form_questions.points,
+     * never the legacy live-Question.mark path GradingService::marks() still
+     * prefers first (see that method's own docblock/audit finding). Null
+     * only for the legacy FormItem/QuestionVersion delivery path, which has
+     * no per-form points column at all — callers must skip any bound check
+     * in that case rather than inventing a limit.
+     */
+    public function authoritativeMaxMark(): ?float
+    {
+        if (! $this->assessmentFormQuestion) {
+            return null;
+        }
+
+        return (float) (
+            $this->assessmentFormQuestion->points
+            ?? data_get($this->assessmentFormQuestion->question_snapshot, 'marks')
+            ?? 0
+        );
+    }
+
+    /**
+     * The delivered question type for this answer — same snapshot-first,
+     * live-fallback precedence GradingService::questionType() already uses,
+     * extracted here so it can be reused by AI-eligibility checks without
+     * duplicating the logic.
+     */
+    public function deliveredQuestionType(): ?QuestionType
+    {
+        if ($this->questionVersion?->type instanceof QuestionType) {
+            return $this->questionVersion->type;
+        }
+
+        $type = $this->assessmentFormQuestion?->question_snapshot['type'] ?? null;
+
+        return is_string($type) ? QuestionType::tryFrom($type) : null;
     }
 }

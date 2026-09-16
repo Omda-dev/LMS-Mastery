@@ -26,13 +26,23 @@ class GradingService
     {
     }
 
+    /**
+     * Grades every answer's own deterministic/system outcome. Finalizing the
+     * attempt (total score, graded_at, release, mastery pipeline) is a
+     * SEPARATE, reusable concern — see App\Actions\Grading\FinalizeAttemptGrading,
+     * the single place that logic now lives, called both right after this
+     * pass (GradeAttempt) and after every later question-level grading
+     * decision (manual grading, Grade Proposal accept/adjust/reject) — see
+     * that class's own docblock for why. This method must never be called
+     * again for an already-graded answer (e.g. from a later manual/proposal
+     * decision) — it would silently re-run gradeShortAnswer()'s heuristic
+     * over a human's own decision.
+     */
     public function grade(Attempt $attempt): void
     {
         foreach ($attempt->answers as $answer) {
             $this->gradeAnswer($answer);
         }
-
-        $this->finalizeAttempt($attempt);
     }
 
     private function gradeAnswer(AttemptAnswer $answer): void
@@ -292,13 +302,7 @@ class GradingService
 
     private function questionType(AttemptAnswer $answer): ?QuestionType
     {
-        if ($answer->questionVersion?->type instanceof QuestionType) {
-            return $answer->questionVersion->type;
-        }
-
-        $type = $answer->assessmentFormQuestion?->question_snapshot['type'] ?? null;
-
-        return is_string($type) ? QuestionType::tryFrom($type) : null;
+        return $answer->deliveredQuestionType();
     }
 
     private function answerKey(AttemptAnswer $answer): array
@@ -319,27 +323,5 @@ class GradingService
             ?? $answer->assessmentFormQuestion?->question_snapshot['marks']
             ?? 0
         );
-    }
-
-    private function finalizeAttempt(Attempt $attempt): void
-    {
-        $attempt->loadMissing('answers');
-
-        $allGraded = $attempt->answers->every(function (AttemptAnswer $answer) {
-            return in_array($answer->grading_status, [
-                GradingStatus::AUTO_GRADED,
-                GradingStatus::MANUALLY_GRADED,
-            ], true);
-        });
-
-        if (! $allGraded) {
-            return;
-        }
-
-        $attempt->update([
-            'score' => $attempt->answers->sum(fn (AttemptAnswer $answer) => (float) ($answer->marks_awarded ?? 0)),
-            'result_status' => 'graded',
-            'graded_at' => now(),
-        ]);
     }
 }

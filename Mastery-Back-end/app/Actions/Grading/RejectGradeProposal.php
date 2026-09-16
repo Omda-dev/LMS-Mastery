@@ -6,6 +6,7 @@ use App\Enums\GradeProposalDecision as GradeProposalDecisionEnum;
 use App\Enums\GradeProposalStatus;
 use App\Enums\GradingSource;
 use App\Enums\GradingStatus;
+use App\Models\Attempt;
 use App\Models\GradeProposal;
 use App\Models\GradeProposalDecision;
 use Illuminate\Support\Facades\DB;
@@ -14,6 +15,11 @@ use InvalidArgumentException;
 
 class RejectGradeProposal
 {
+    public function __construct(
+        private readonly FinalizeAttemptGrading $finalizer,
+    ) {
+    }
+
     public function handle(
         GradeProposal $proposal,
         string|int $actorId,
@@ -30,7 +36,26 @@ class RejectGradeProposal
             ]);
         }
 
-        return DB::transaction(function () use ($proposal, $actorId, $reason, $manualMarks) {
+        if ($manualMarks !== null) {
+            if ($manualMarks < 0) {
+                throw ValidationException::withMessages([
+                    'manual_marks' => ['Manual marks cannot be negative.'],
+                ]);
+            }
+
+            // Form-specific max-mark enforcement (audit Step 14) — same
+            // authoritative source as everywhere else in this integration.
+            $maxMark = $proposal->answer?->authoritativeMaxMark();
+            if ($maxMark !== null && $manualMarks > $maxMark) {
+                throw ValidationException::withMessages([
+                    'manual_marks' => ["Manual marks cannot exceed the maximum mark for this question ({$maxMark})."],
+                ]);
+            }
+        }
+
+        $attempt = null;
+
+        $updated = DB::transaction(function () use ($proposal, $actorId, $reason, $manualMarks, &$attempt) {
             $proposal->update([
                 'status' => GradeProposalStatus::REJECTED,
             ]);
@@ -55,9 +80,16 @@ class RejectGradeProposal
                     'graded_at' => now(),
                     'feedback' => $reason,
                 ]);
+                $attempt = $answer->attempt;
             }
 
             return $proposal->refresh();
         });
+
+        if ($attempt instanceof Attempt) {
+            $this->finalizer->handle($attempt);
+        }
+
+        return $updated;
     }
 }

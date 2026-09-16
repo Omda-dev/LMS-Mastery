@@ -6,6 +6,7 @@ use App\Enums\GradeProposalDecision as GradeProposalDecisionEnum;
 use App\Enums\GradeProposalStatus;
 use App\Enums\GradingSource;
 use App\Enums\GradingStatus;
+use App\Models\Attempt;
 use App\Models\GradeProposal;
 use App\Models\GradeProposalDecision;
 use Illuminate\Support\Facades\DB;
@@ -13,6 +14,11 @@ use Illuminate\Validation\ValidationException;
 
 class AcceptGradeProposal
 {
+    public function __construct(
+        private readonly FinalizeAttemptGrading $finalizer,
+    ) {
+    }
+
     public function handle(
         GradeProposal $proposal,
         string|int $actorId,
@@ -20,7 +26,9 @@ class AcceptGradeProposal
     ): GradeProposal {
         $this->assertPending($proposal);
 
-        return DB::transaction(function () use ($proposal, $actorId, $reason) {
+        $attempt = null;
+
+        $updated = DB::transaction(function () use ($proposal, $actorId, $reason, &$attempt) {
             $proposal->update([
                 'status' => GradeProposalStatus::ACCEPTED,
             ]);
@@ -44,10 +52,21 @@ class AcceptGradeProposal
                     'graded_by' => $actorId,
                     'graded_at' => now(),
                 ]);
+                $attempt = $answer->attempt;
             }
 
             return $proposal->refresh();
         });
+
+        // AI-assisted grading integration (audit Step 15): this decision may
+        // have just resolved the LAST outstanding answer on its attempt —
+        // reconcile outside the transaction above, same as every other
+        // grading-decision call site.
+        if ($attempt instanceof Attempt) {
+            $this->finalizer->handle($attempt);
+        }
+
+        return $updated;
     }
 
     private function assertPending(GradeProposal $proposal): void

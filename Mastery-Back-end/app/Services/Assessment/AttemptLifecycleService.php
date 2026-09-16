@@ -220,7 +220,20 @@ class AttemptLifecycleService
         $assessment->attempts()
             ->where('student_id', $studentId)
             ->update(['selected_for_result' => false]);
-        $selected->update(['selected_for_result' => true]);
+
+        // AI-assisted grading integration fix: this method is now called
+        // more than once per attempt over its lifetime (once at submit, and
+        // again whenever a later grading decision finalizes it — see
+        // App\Actions\Grading\FinalizeAttemptGrading). On a later call, the
+        // in-memory $selected model's `selected_for_result` can already
+        // equal `true` from the DB read just above (a prior call already
+        // set it) — Eloquent's dirty-tracking then sees the requested value
+        // as unchanged from $selected's own `original` and silently skips
+        // issuing the UPDATE, so it would never re-apply after the bulk
+        // "set everyone false" just ran. A plain query-builder update always
+        // issues the statement regardless of what $selected's in-memory
+        // state happens to be.
+        Attempt::query()->whereKey($selected->getKey())->update(['selected_for_result' => true]);
     }
 
     /**
