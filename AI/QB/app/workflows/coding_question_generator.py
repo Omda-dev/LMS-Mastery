@@ -71,7 +71,7 @@ def _get_deterministic_coding_fallback(topic: str, difficulty: str = "normal") -
                 "        counts[lw] = counts.get(lw, 0) + 1\n"
                 "    return counts\n"
             ),
-            explanation="Iterates through the words list, normalizes each token to lowercase, and tallies counts in a dictionary.",
+            explanation=None,
             test_cases=[
                 {"input": [["apple", "banana", "apple", "orange", "banana", "apple"]], "expected_output": {"apple": 3, "banana": 2, "orange": 1}, "is_hidden": False},
                 {"input": [["Python", "python", "PYTHON"]], "expected_output": {"python": 3}, "is_hidden": False},
@@ -111,7 +111,7 @@ def _get_deterministic_coding_fallback(topic: str, difficulty: str = "normal") -
                 "            total += 3.14 * r * r\n"
                 "    return round(total, 2)\n"
             ),
-            explanation="Calculates area based on shape type and sums them up with 2 decimal precision.",
+            explanation=None,
             test_cases=[
                 {"input": [[{"type": "rectangle", "width": 4, "height": 5}]], "expected_output": 20.0, "is_hidden": False},
                 {"input": [[{"type": "circle", "radius": 2}]], "expected_output": 12.56, "is_hidden": False},
@@ -144,7 +144,7 @@ def _get_deterministic_coding_fallback(topic: str, difficulty: str = "normal") -
                 "def filter_and_square_evens(numbers: list[int]) -> list[int]:\n"
                 "    return [n * n for n in numbers if n % 2 == 0]\n"
             ),
-            explanation="Uses a list comprehension to filter even numbers (`n % 2 == 0`) and square each item (`n * n`).",
+            explanation=None,
             test_cases=[
                 {"input": [[1, 2, 3, 4, 5, 6]], "expected_output": [4, 16, 36], "is_hidden": False},
                 {"input": [[1, 3, 5]], "expected_output": [], "is_hidden": False},
@@ -197,7 +197,7 @@ def _prompt_llm_for_coding_problem(
   "problem_statement": "### Problem Description\\n\\nMarkdown formatted text...",
   "starter_code": "def function_name(args: type) -> return_type:\\n    pass\\n",
   "reference_solution": "def function_name(args: type) -> return_type:\\n    # working code\\n",
-  "explanation": "Technical explanation of why the solution works.",
+  "explanation": null,
   "test_cases": [
     {"input": [[1, 2, 3]], "expected_output": 6, "is_hidden": false},
     {"input": [[]], "expected_output": 0, "is_hidden": false}
@@ -343,7 +343,7 @@ def generate_verified_coding_questions(
             "session_id": str(session_id or "1"),
             "status": "draft",
             "options": None,
-            "explanation": draft.explanation or f"Solution grounded on canonical patterns from {source_url}",
+            "explanation": None,
             "rubric": draft.rubric or {"criteria": ["Syntax accuracy", "Test case passing", "Constraint satisfaction"]},
             "coding_config": coding_config,
             "source_references": [source_url],

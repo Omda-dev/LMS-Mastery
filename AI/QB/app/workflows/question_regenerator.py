@@ -90,7 +90,9 @@ def run_question_regeneration_workflow(
             candidate,
             q_type=original.type,
             difficulty=original.difficulty,
-            scoped_doc_ids=scoped_doc_ids
+            scoped_doc_ids=scoped_doc_ids,
+            subtype=getattr(original, "subtype", None),
+            module_id=str(original.module_id)
         )
 
         is_dup, sim_score, _ = is_question_duplicate(

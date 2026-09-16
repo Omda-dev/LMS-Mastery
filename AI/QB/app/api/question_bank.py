@@ -81,6 +81,18 @@ class DirectGenerationRequest(BaseModel):
             "hard": {"mcq": 1, "true_false": 0}
         }
     )
+    
+    # 4. Coding & Language Configuration
+    coding_language: Optional[str] = Field(
+        default=None,
+        example="javascript",
+        description="Target programming language for coding questions ('python', 'javascript', 'php'). If omitted, dynamically inferred from topic context."
+    )
+    language: Optional[str] = Field(
+        default="en",
+        example="en",
+        description="Question natural language (strictly 'en' for English). If a programming language name ('javascript', 'php') is passed, it is routed to coding_language."
+    )
 
 class GenerateCodingQuestionRequest(BaseModel):
     diploma_id: Optional[str] = Field("ai_mastery", example="ai_mastery")
@@ -440,6 +452,14 @@ def _prepare_generation_blueprint(
     if not mod_ids:
         mod_ids = ["1"]
 
+    target_coding_lang = payload.coding_language
+    if not target_coding_lang and payload.language:
+        lang_clean = str(payload.language).strip().lower()
+        if lang_clean not in ["en", "ar"]:
+            target_coding_lang = lang_clean
+    if target_coding_lang:
+        meta_info["coding_language"] = target_coding_lang.lower()
+
     # Create an internal blueprint exam representation to drive the deterministic distribution workflow
     blueprint = Exam(
         id=f"qb-gen-{uuid.uuid4()}",
@@ -457,6 +477,8 @@ def _prepare_generation_blueprint(
         meta_info=meta_info,
         status="draft"
     )
+    if target_coding_lang:
+        setattr(blueprint, "coding_language", target_coding_lang.lower())
 
     return blueprint, final_total_q, final_grade, mod_ids, sess_ids
 
@@ -490,6 +512,7 @@ def _format_generated_questions(generated_questions: List[Question]) -> List[Dic
             "type": str(q.type),
             "subtype": sub_val,
             "difficulty": str(q.difficulty),
+            "language": "en",
             "mark": int(q.mark or 1),
             "question_text": q.question_text,
             "answer": ans_val,
