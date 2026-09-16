@@ -90,8 +90,8 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
   // Academic uploads a single file by drilling Diploma → Course → Session.
   const useCourseScope = isAcademic && mode === 'single'
 
-  // A scoped instructor's diploma is fixed to their assignment; an instructor
-  // with no scope picks a diploma freely (still pending academic review).
+  // A scoped instructor's diploma is fixed to their assignment. Upload is
+  // unavailable until Academic Administration assigns at least one diploma.
   const scopeDiplomaIds = useMemo(() => {
     if (!isInstructor) return []
     const scopes = Array.isArray(user?.academic_scopes) ? user.academic_scopes : []
@@ -120,6 +120,10 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
   useEffect(() => {
     if (open && diplomaLocked) setDiploma(lockedDiplomaId)
   }, [open, diplomaLocked, lockedDiplomaId])
+
+  useEffect(() => {
+    if (open && isInstructor && diplomas.length === 0 && scopeDiplomaIds.length === 0) onClose()
+  }, [open, isInstructor, diplomas.length, scopeDiplomaIds.length, onClose])
 
   useEffect(() => {
     if (!open) return undefined
@@ -166,7 +170,7 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
   const selectedCourse = useMemo(() => courseChoices.find((item) => String(item.id) === String(course)), [courseChoices, course])
   const selectedSession = useMemo(() => sessionChoices.find((item) => String(item.id) === String(session)), [sessionChoices, session])
 
-  if (!open) return null
+  if (!open || (isInstructor && diplomas.length === 0 && scopeDiplomaIds.length === 0)) return null
 
   const toggleGroupId = (id) => setGroupIds((current) => (
     current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]

@@ -27,6 +27,7 @@ const Revision = lazyDefault(() => import('../pages/Revision'))
 const SecurityAudit = lazyDefault(() => import('../pages/SecurityAudit'))
 const SessionRelease = lazyDefault(() => import('../pages/SessionRelease'))
 const TopicTaxonomy = lazyDefault(() => import('../pages/TopicTaxonomy'))
+const UserCsvImport = lazyDefault(() => import('../pages/UserCsvImport'))
 const WorkPlacement = lazyDefault(() => import('../pages/WorkPlacement'))
 const GradeProposals = lazyDefault(() => import('../pages/GradeProposals'))
 const GradingQueue = lazyDefault(() => import('../pages/GradingQueue'))
@@ -86,6 +87,7 @@ export const PAGE_REGISTRY = {
   'academic-overview': AcademicOverview,
   'academic-structure': AcademicStructure,
   'academic-users': AcademicUsers,
+  'user-import': UserCsvImport,
   'academic-smart-groups': AcademicSmartGroups,
   'system-overview': SystemOverview,
   'system-users': SystemUsers,

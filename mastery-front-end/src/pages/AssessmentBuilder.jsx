@@ -35,6 +35,7 @@ import {
 import { computePoolCoverage, describeAwaitingReview } from '../domain/assessmentCoverage'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, rowFieldError, typeCountFieldError } from '../domain/formErrors'
 import { isTopicSelectDisabled, topicSelectionState, TOPIC_SELECT_STATE } from '../components/question-bank/topicSelection'
+import { OpenTopicTaxonomyButton } from '../components/topics'
 
 const inputClass = 'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5'
 const labelClass = 'text-xs font-bold text-slate-700'
@@ -409,6 +410,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   // Only the assembly authority (Academic Administrator) has this page — Instructor
   // and System Administrator never see the hand-off, matching the backend policy.
   const canReachFormAssembly = isPageAllowed(activeRole, 'form-assembly')
+  const canReachTaxonomy = isPageAllowed(activeRole, 'topic-taxonomy')
   const [assessments, setAssessments] = useState([])
   const [topics, setTopics] = useState([])
   const [modules, setModules] = useState([])
@@ -1144,6 +1146,13 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
                 </option>
               ))}
             </select>
+            {topicState === TOPIC_SELECT_STATE.EMPTY && canReachTaxonomy && onNavigate && (
+              <OpenTopicTaxonomyButton
+                onNavigate={onNavigate}
+                diplomaId={effectiveDiplomaId}
+                className="inline-flex items-center rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:border-slate-300"
+              />
+            )}
             {selectedModulePills.length > 0 && (
               <div className="flex flex-wrap gap-2 pt-1">
                 {selectedModulePills.map((module) => (

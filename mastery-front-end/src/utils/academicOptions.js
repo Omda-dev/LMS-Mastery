@@ -40,3 +40,7 @@ export const isValidAcademicTitle = (title) => TITLE_PATTERN.test(String(title |
 
 // Returns the first title that breaks the rule, or undefined when all pass.
 export const firstInvalidTitle = (titles = []) => titles.find((title) => !isValidAcademicTitle(title))
+
+export const instructorCanUploadMaterials = (activeRole, diplomas = []) => (
+  activeRole !== 'instructor' || (Array.isArray(diplomas) && diplomas.length > 0)
+)

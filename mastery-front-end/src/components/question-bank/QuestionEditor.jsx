@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { listTopics, createQuestion, updateQuestion } from '../../api/assessmentCore'
 import { QUESTION_DIFFICULTY, QUESTION_TYPE } from '../../domain/assessment'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure } from '../../domain/formErrors'
+import { OpenTopicTaxonomyButton } from '../topics'
 import { FieldError, Modal } from '../ui'
 import {
   availableTypeOptions,
@@ -28,7 +29,7 @@ const sectionLabelClass = 'text-[11px] font-bold uppercase tracking-wider text-s
 // separate, Assessment/Form-specific concern entirely untouched here.
 const MARKS_PLACEHOLDER = 1
 
-export function QuestionEditor({ question, topics, diplomas = [], busy, onClose, onSaved }) {
+export function QuestionEditor({ question, topics, diplomas = [], busy, onClose, onSaved, onNavigate }) {
   const editing = Boolean(question)
   const [form, setForm] = useState(() => createQuestionForm(question))
   const [error, setError] = useState('')
@@ -224,7 +225,17 @@ export function QuestionEditor({ question, topics, diplomas = [], busy, onClose,
         {Object.keys(fieldErrors).length > 0 && (
           <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">Please correct the highlighted fields.</p>
         )}
-        {!topics.length && <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">Create the Topic Taxonomy first; a question must belong to exactly one topic.</p>}
+        {!topics.length && (
+          <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
+            <p>Create the Topic Taxonomy first; a question must belong to exactly one topic.</p>
+            {onNavigate && (
+              <OpenTopicTaxonomyButton
+                onNavigate={onNavigate}
+                className="mt-2 inline-flex items-center rounded-xl bg-ink-900 px-3 py-2 text-[11px] font-bold text-white"
+              />
+            )}
+          </div>
+        )}
 
         <section className="space-y-3">
           <p className={sectionLabelClass}>Question Details</p>
@@ -254,6 +265,13 @@ export function QuestionEditor({ question, topics, diplomas = [], busy, onClose,
               </select>
               <FieldError id="field-topic_id-error" message={fieldErrors.topic_id} />
               <FieldError id="field-topic_id-load-error" message={topicsError} />
+              {topicState === TOPIC_SELECT_STATE.EMPTY && onNavigate && (
+                <OpenTopicTaxonomyButton
+                  onNavigate={onNavigate}
+                  diplomaId={diplomaId}
+                  className="mt-2 inline-flex items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:border-slate-300"
+                />
+              )}
             </label>
             <label className={labelClass} htmlFor="field-type">Type
               <select id="field-type" value={form.type} onChange={changeType} className={cls('type')}>

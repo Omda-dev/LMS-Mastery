@@ -11,10 +11,12 @@ use App\Http\Resources\TopicResource;
 use App\Models\AcademicNode;
 use App\Models\Topic;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class TopicController extends Controller
@@ -91,6 +93,16 @@ class TopicController extends Controller
         $name = $validated['name'] ?? $topic->name;
         $this->ensureUniqueName($name, $topic->diploma_node_id, $parent?->id, $topic->kind, $topic->id);
 
+        $parentChanged = $topic->kind === Topic::KIND_TOPIC
+            && array_key_exists('parent_topic_id', $validated)
+            && (string) $topic->parent_topic_id !== (string) ($parent?->id);
+
+        if ($parentChanged && ! array_key_exists('display_order', $validated)) {
+            $validated['display_order'] = (int) Topic::query()
+                ->where('parent_topic_id', $parent?->id)
+                ->max('display_order') + 1;
+        }
+
         $topic->update([
             ...$validated,
             'parent_topic_id' => $parent?->id,
@@ -128,16 +140,21 @@ class TopicController extends Controller
         $references = $this->referenceSummary($topic);
 
         if (array_sum($references) > 0) {
-            return response()->json([
-                'message' => 'This topic cannot be deleted because it is referenced. Retire it instead.',
-                'code' => 'topic_in_use',
-                'references' => $references,
-                'can_retire' => true,
-            ], 409);
+            return $this->deletionRefused($topic, $references);
         }
 
         $deleted = ['id' => $topic->id, 'name' => $topic->name, 'kind' => $topic->kind];
-        $topic->delete();
+
+        try {
+            $topic->delete();
+        } catch (QueryException $exception) {
+            Log::error('Topic delete blocked by database references', [
+                'topic_id' => $topic->id,
+                'exception' => $exception,
+            ]);
+
+            return $this->deletionRefused($topic, $this->referenceSummary($topic));
+        }
 
         return $this->success($deleted, ucfirst($deleted['kind']).' deleted successfully');
     }
@@ -207,7 +224,55 @@ class TopicController extends Controller
             'questions' => $topic->questions()->count(),
             'mastery_records' => $topic->masteryScores()->count(),
             'plan_items' => $topic->planItems()->count(),
+            'blueprint_rules' => $topic->blueprintTopicRules()->count(),
+            'mastery_evidences' => $topic->masteryEvidences()->count(),
+            'session_links' => $topic->sessionTopics()->count(),
+            'blueprint_rows' => $topic->assessmentBlueprintRows()->count(),
+            'smart_groups' => $topic->focusedSmartGroups()->count(),
         ];
+    }
+
+    private function deletionRefused(Topic $topic, array $references): JsonResponse
+    {
+        $kind = $topic->kind === Topic::KIND_GROUP ? 'topic group' : 'topic';
+        $parts = [];
+        $labels = [
+            'questions' => 'question',
+            'mastery_records' => 'mastery record',
+            'plan_items' => 'plan item',
+            'child_topics' => 'child topic',
+            'blueprint_rules' => 'blueprint rule',
+            'mastery_evidences' => 'mastery evidence',
+            'session_links' => 'session link',
+            'blueprint_rows' => 'blueprint row',
+            'smart_groups' => 'smart group',
+        ];
+
+        foreach ($labels as $key => $label) {
+            $count = (int) ($references[$key] ?? 0);
+            if ($count < 1) {
+                continue;
+            }
+            $parts[] = $count.' '.$label.($count === 1 ? '' : 's');
+        }
+
+        $message = 'Cannot delete '.$kind.' "'.$topic->name.'".';
+        if ($parts !== []) {
+            $message .= ' This '.$kind.' is referenced by: '.implode(', ', $parts).'. Retire the topic instead.';
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => $message,
+            'code' => 'topic_in_use',
+            'references' => $references,
+            'can_retire' => true,
+            'data' => [
+                'id' => $topic->id,
+                'name' => $topic->name,
+                'kind' => $topic->kind,
+            ],
+        ], 409);
     }
 
     private function ensureDiploma(AcademicNode $diploma): void

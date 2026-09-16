@@ -116,7 +116,7 @@ export default function Profile({ onNavigate }) {
 
   return (
     <div className="animate-in">
-      <PageIntro eyebrow="Account and preferences" title="My Profile" description="Manage your personal information, learning preferences, and notification settings." />
+      <PageIntro eyebrow={roleId === ROLE_IDS.ACADEMIC_ADMINISTRATOR ? undefined : 'Account and preferences'} title="My Profile" description="Manage your personal information, learning preferences, and notification settings." />
       {!canEditProfile && <p className="mb-4 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-600"><ShieldCheck size={15} className="text-mint-500" />Profile details are managed by the academic and system administrators. You can still change your photo and notification preferences.</p>}
       {saved && <div className="fixed right-5 top-20 z-50 flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-3 text-xs font-bold text-white shadow-xl"><Check size={15} className="text-mint-400" />Changes saved</div>}
       {saveError && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{saveError}</p>}

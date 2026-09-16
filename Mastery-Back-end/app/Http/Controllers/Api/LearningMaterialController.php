@@ -130,20 +130,26 @@ class LearningMaterialController extends Controller
         $validated = $request->validated();
         [$diploma, $session] = $this->academicContext($validated);
 
-        // A scoped instructor can only upload against their assigned diploma;
-        // an instructor with no scope may pick any diploma (still pending review).
-        if ($request->user()->hasRole(RoleEnum::INSTRUCTOR->value)) {
+        // A scoped instructor can only upload against their assigned diploma.
+        // An instructor with no diploma assignment cannot upload at all.
+        if ($request->user()->hasRole(RoleEnum::INSTRUCTOR->value)
+            && ! $request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value)
+        ) {
             $scopeDiplomaIds = $request->user()->academicScopeAssignments()
                 ->pluck('diploma_node_id')
                 ->map(fn ($id) => (string) $id)
+                ->filter()
                 ->unique();
-            if ($scopeDiplomaIds->isNotEmpty()) {
-                abort_unless(
-                    $scopeDiplomaIds->contains((string) $diploma->id),
-                    403,
-                    'You can only upload material to your assigned diploma.',
-                );
-            }
+            abort_if(
+                $scopeDiplomaIds->isEmpty(),
+                403,
+                'You must be assigned to a diploma before uploading material.',
+            );
+            abort_unless(
+                $scopeDiplomaIds->contains((string) $diploma->id),
+                403,
+                'You can only upload material to your assigned diploma.',
+            );
         }
 
         // Target cohorts: none (diploma-wide) or one or more groups — the file

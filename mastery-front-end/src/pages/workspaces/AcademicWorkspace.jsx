@@ -1,21 +1,20 @@
-import { Building2, GraduationCap, Network, Search, Upload, Users } from 'lucide-react'
+import { Building2, GraduationCap, Network, Search, Users } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { listAcademicScopeOptions, updateUserAcademicScope } from '../../api/auth'
 import { portalPaths, fetchCollection } from '../../api/portal'
 import { GroupForm } from '../../components/forms/GroupForm'
 import { StructureForm } from '../../components/forms/StructureForm'
-import { UploadCsvForm } from '../../components/forms/UploadCsvForm'
-import { UploadMaterialForm } from '../../components/forms/UploadMaterialForm'
 import { DiplomaSessions } from '../../components/academic/DiplomaSessions'
 import { Can } from '../../components/auth'
+import { OpenTopicTaxonomyButton } from '../../components/topics'
 import { AcademicScopeEditor, mergeAcademicScope } from '../../components/users/AcademicScopeEditor'
 import { CollectionBanner, EmptyState, ListSkeleton, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton, TableSkeleton, UserAvatar } from '../../components/ui'
 import { CAPABILITY } from '../../context/permissions'
 import { useCollection } from '../../hooks/useCollection'
 import { useDraftList } from '../../hooks/useDraftList'
+import { isPageAllowed } from '../../context/roleNavigation'
 import { useUser } from '../../context/UserContext'
 import { normalizeRoleId, roleLabel } from '../../context/roles'
-import { sessionOptions } from '../../utils/academicOptions'
 
 const userRoleId = (item) => normalizeRoleId(item.role || item.roles?.[0])
 const isAssignableRole = (item) => ['student', 'instructor'].includes(userRoleId(item))
@@ -54,6 +53,8 @@ const mergeScopeOptions = (apiOptions, structure = []) => {
 }
 
 export const AcademicOverview = ({ onNavigate }) => {
+  const { activeRole } = useUser()
+  const canReachTaxonomy = isPageAllowed(activeRole, 'topic-taxonomy')
   const usersRemote = useCollection(portalPaths.academicUsers)
   const structureRemote = useCollection(portalPaths.academicStructure)
   const { items: users } = useDraftList('mastery.draft.users', usersRemote.items)
@@ -85,6 +86,7 @@ export const AcademicOverview = ({ onNavigate }) => {
               <div className="flex gap-3">
                 <Can permission={CAPABILITY.STRUCTURE_CREATE}><button type="button" onClick={() => setStructureOpen(true)} className="text-xs font-bold text-teal-700">Add structure</button></Can>
                 <button type="button" onClick={() => onNavigate('academic-structure')} className="text-xs font-bold text-teal-700">Manage</button>
+                {canReachTaxonomy && <OpenTopicTaxonomyButton onNavigate={onNavigate} className="text-xs font-bold text-teal-700" />}
               </div>
             )}
           />
@@ -105,10 +107,11 @@ export const AcademicOverview = ({ onNavigate }) => {
   )
 }
 
-export const AcademicStructure = () => {
+export const AcademicStructure = ({ onNavigate }) => {
   const { activeRole } = useUser()
   const isSystemObserver = activeRole === 'system_administrator'
   const canManage = activeRole === 'academic_administrator'
+  const canReachTaxonomy = isPageAllowed(activeRole, 'topic-taxonomy')
   const remote = useCollection(portalPaths.academicStructure)
   const items = remote.items
   const add = (item) => remote.setItems((current) => [item, ...current])
@@ -126,7 +129,6 @@ export const AcademicStructure = () => {
   }
   const [formOpen, setFormOpen] = useState(false)
   const [groupOpen, setGroupOpen] = useState(false)
-  const [uploadOpen, setUploadOpen] = useState(false)
 
   return (
     <div className="animate-in">
@@ -135,13 +137,20 @@ export const AcademicStructure = () => {
         title="Academic structure"
         description={isSystemObserver ? 'Read-only academic structure view for operational monitoring. Academic changes remain with the academic team.' : 'Create diplomas, sessions, and groups using stable Mastery identifiers.'}
         action={(
-          canManage && (
-            <div className="flex shrink-0 flex-wrap gap-2">
-              <button type="button" onClick={() => setUploadOpen(true)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700"><Upload size={14} /> Upload material</button>
-              <button type="button" onClick={() => setGroupOpen(true)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700">Add group</button>
-              <button type="button" onClick={() => setFormOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Add diploma & sessions</button>
-            </div>
-          )
+          <div className="flex shrink-0 flex-wrap gap-2">
+            {canReachTaxonomy && (
+              <OpenTopicTaxonomyButton
+                onNavigate={onNavigate}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700"
+              />
+            )}
+            {canManage && (
+              <>
+                <button type="button" onClick={() => setGroupOpen(true)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700">Add group</button>
+                <button type="button" onClick={() => setFormOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Add diploma & sessions</button>
+              </>
+            )}
+          </div>
         )}
       />
       <div className="grid gap-4 lg:grid-cols-[1.35fr_.65fr]">
@@ -150,10 +159,7 @@ export const AcademicStructure = () => {
             title="Assigned structure"
             subtitle="Diploma, sessions, and groups."
             action={canManage && (
-              <div className="flex shrink-0 flex-wrap justify-end gap-3">
-                <button type="button" onClick={() => setGroupOpen(true)} className="text-xs font-bold text-teal-700">Add group</button>
-                <button type="button" onClick={() => setFormOpen(true)} className="text-xs font-bold text-teal-700">Add diploma</button>
-              </div>
+              <button type="button" onClick={() => setGroupOpen(true)} className="text-xs font-bold text-teal-700">Add group</button>
             )}
           />
         {remote.loading && <ListSkeleton rows={4} />}
@@ -168,18 +174,22 @@ export const AcademicStructure = () => {
           <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-mint-500">Data integrity</p>
           <h3 className="mt-2 font-bold text-ink-950">Migration-ready identifiers</h3>
           <p className="mt-3 text-sm text-slate-500">Internal IDs never depend on display names. Later CRM identifiers can map without changing historical references.</p>
+          {canReachTaxonomy && (
+            <OpenTopicTaxonomyButton
+              onNavigate={onNavigate}
+              className="mt-4 text-xs font-bold text-teal-700"
+            />
+          )}
         </Panel>
       </div>
       {canManage && <StructureForm open={formOpen} onClose={() => setFormOpen(false)} onCreated={add} />}
       {canManage && <GroupForm open={groupOpen} onClose={() => setGroupOpen(false)} diplomas={items} onCreated={addGroup} />}
-      {canManage && <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} diplomas={items} sessions={sessionOptions(items)} />}
     </div>
   )
 }
 
 export const AcademicUsers = () => {
   const remote = useCollection(portalPaths.academicUsers)
-  const [csvOpen, setCsvOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
   const [visibleLimit, setVisibleLimit] = useState(10)
@@ -256,7 +266,6 @@ export const AcademicUsers = () => {
       <PageIntro
         title="User Assign"
         description="Search students and instructors, then place each person on a diploma and group. These values appear on their profile."
-        action={<Can permission={CAPABILITY.USER_IMPORT}><button type="button" onClick={() => setCsvOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Upload CSV</button></Can>}
       />
       <CollectionBanner error={remote.error} onRetry={remote.reload} />
       {scopeError && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">{scopeError}</p>}
@@ -379,7 +388,6 @@ export const AcademicUsers = () => {
           </div>
         )}
       </Panel>
-      <UploadCsvForm open={csvOpen} onClose={() => setCsvOpen(false)} onImported={(newUsers) => remote.setItems((current) => [...newUsers, ...current])} />
     </div>
   )
 }

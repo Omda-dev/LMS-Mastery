@@ -4,6 +4,7 @@ import { bulkRetireQuestions, listQuestions, listTopics, retireQuestion, submitQ
 import { fetchAiGenerationQuota } from '../api/questionBank'
 import { portalPaths } from '../api/portal'
 import { GenerateWithAiModal, QuestionAnswerKey, QuestionEditor, QuestionStats, QuestionTable } from '../components/question-bank'
+import { OpenTopicTaxonomyButton } from '../components/topics'
 import { isOuterButtonDisabled, normalizeQuota, outerButtonLabel } from '../components/question-bank/aiGenerationQuota'
 import { TYPE_LABELS } from '../components/question-bank/questionForm'
 import { Can } from '../components/auth'
@@ -83,6 +84,7 @@ export default function QuestionBank({ onNavigate }) {
   // the page (which knows the active role), passed down so the modal never
   // has to re-derive it — Instructor never sees "Go to question review".
   const canReachReview = isPageAllowed(activeRole, 'question-review')
+  const canReachTaxonomy = isPageAllowed(activeRole, 'topic-taxonomy')
 
   const [data, setData] = useState({ items: [], meta: { current_page: 1, last_page: 1, per_page: PER_PAGE, total: 0 }, counts: {} })
   const [topics, setTopics] = useState([])
@@ -272,6 +274,18 @@ export default function QuestionBank({ onNavigate }) {
       <Panel>
         <SectionHeader title="Questions" subtitle="Source and generation provenance cannot be changed after creation." />
 
+        {!loadingTopics && !topics.length && (
+          <div className="mx-5 mb-4 rounded-xl bg-amber-50 px-4 py-3 sm:mx-6">
+            <p className="text-xs font-semibold text-amber-800">No topics available. Create the Topic Taxonomy first so each question can belong to exactly one topic.</p>
+            {canReachTaxonomy && onNavigate && (
+              <OpenTopicTaxonomyButton
+                onNavigate={onNavigate}
+                className="mt-2 inline-flex items-center rounded-xl bg-ink-900 px-3 py-2 text-[11px] font-bold text-white"
+              />
+            )}
+          </div>
+        )}
+
         {/* Phase 3: presentation/order only — every select still writes the
             exact same filters.* key it always did, so query behavior
             (loadQuestionBank's listQuestions() call) is untouched. Fixed
@@ -342,7 +356,17 @@ export default function QuestionBank({ onNavigate }) {
           )}
         </>}
       </Panel>
-      {editor !== undefined && <QuestionEditor question={editor} topics={topics} diplomas={diplomas} busy={busy} onClose={() => setEditor(undefined)} onSaved={closeEditorAndReload} />}
+      {editor !== undefined && (
+        <QuestionEditor
+          question={editor}
+          topics={topics}
+          diplomas={diplomas}
+          busy={busy}
+          onClose={() => setEditor(undefined)}
+          onSaved={closeEditorAndReload}
+          onNavigate={canReachTaxonomy ? onNavigate : undefined}
+        />
+      )}
       {viewing && <ViewDetailsModal question={viewing} topicName={topicNames[viewing.topic_id]} onClose={() => setViewing(null)} />}
       {generating && (
         <GenerateWithAiModal

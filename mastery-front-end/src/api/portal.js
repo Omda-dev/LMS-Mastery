@@ -150,8 +150,14 @@ export const importUsersCsv = async (formData) => {
   return {
     items: unwrapItems(payload),
     imported_count: Number(data.imported_count || 0),
+    updated_count: Number(data.updated_count || 0),
     skipped_count: Number(data.skipped_count || 0),
+    failed_count: Number(data.failed_count || 0),
+    duplicate_count: Number(data.duplicate_count || 0),
+    total_rows: Number(data.total_rows || 0),
+    status: data.status || '',
     errors: Array.isArray(data.errors) ? data.errors : [],
+    results: Array.isArray(data.results) ? data.results : [],
     message: payload?.message || '',
   }
 }
