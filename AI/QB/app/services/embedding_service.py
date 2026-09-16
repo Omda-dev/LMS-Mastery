@@ -15,6 +15,7 @@ def find_local_model_path(base_folder_name: Optional[str] = None) -> Optional[st
     """
     target = base_folder_name or f"models--{settings.HUGGINGFACE_EMBEDDING_MODEL.replace('/', '--')}"
     possible_roots = [
+        os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub", target),
         os.path.join(os.getcwd(), "models", target),
         os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "models", target),
         os.path.join(os.getcwd(), target)
@@ -80,7 +81,10 @@ class EmbeddingService:
 
         try:
             from sentence_transformers import SentenceTransformer
-            self._model = SentenceTransformer(target_model)
+            try:
+                self._model = SentenceTransformer(target_model, local_files_only=True)
+            except Exception:
+                self._model = SentenceTransformer(target_model)
             self._is_loaded = True
             load_duration = time.time() - start_t
             print(f"[Embedding Engine] Model weights loaded successfully in {load_duration:.2f}s.")

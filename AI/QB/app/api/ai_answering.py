@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.question import Question
-from app.services.ai_answering_service import evaluate_student_answer
+from app.services.ai_answering_service import evaluate_student_answer, quantize_grade
 from app.services.postgres_service import get_postgres_client, execute_with_retry
 
 logger = logging.getLogger(__name__)
@@ -21,8 +21,8 @@ class AiAnsweringRequest(BaseModel):
 
 class AiAnsweringResponse(BaseModel):
     question_id: str = Field(..., description="The ID of the evaluated question.")
-    grade: float = Field(..., description="Awarded grade between 0.0 and mark.")
-    max_mark: float = Field(..., description="The supplied maximum mark.")
+    grade: Union[int, float] = Field(..., description="Awarded grade as whole integer or half-integer (.5), between 0 and mark.")
+    max_mark: Union[int, float] = Field(..., description="The supplied maximum mark.")
     why: str = Field(..., description="Brief explanation focusing strictly on what the student did or did not include.")
 
 
@@ -132,15 +132,13 @@ def ai_answering_endpoint(
         max_mark=payload.mark
     )
 
-    # 5. Strict safety validation & clamping: returned grade cannot be below 0 or above mark
-    clamped_grade = max(0.0, min(float(raw_grade), float(payload.mark)))
-    clamped_grade = round(clamped_grade, 2)
-    if clamped_grade.is_integer():
-        clamped_grade = float(int(clamped_grade))
+    # 5. Strict safety validation & quantization: returned grade must be int or ending in .5
+    clamped_grade = quantize_grade(raw_grade, payload.mark)
+    max_m = int(payload.mark) if float(payload.mark).is_integer() else float(payload.mark)
 
     return AiAnsweringResponse(
         question_id=str(question_data["id"]),
         grade=clamped_grade,
-        max_mark=float(payload.mark),
+        max_mark=max_m,
         why=why_explanation
     )

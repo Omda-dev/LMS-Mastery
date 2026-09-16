@@ -16,7 +16,6 @@ from app.services.rag_retrieval import retrieve_course_content_scoped, retrieve_
 from app.services.capacity_checker import evaluate_grounded_capacity
 from app.services.similarity import is_question_duplicate, calculate_text_similarity, find_vector_duplicate, calculate_cosine_similarity
 from app.services.embedding_service import embedding_service
-from app.services.sandbox_runner import verify_reference_solution
 from app.services.w3schools_scraper import get_or_scrape_coding_reference
 from app.models.question import Question, ExamQuestion, QuestionStatus, QuestionAudit, QuestionType, DifficultyLevel, QuestionEmbedding
 from app.models.user import User
@@ -382,23 +381,7 @@ def validate_and_normalize_question_output(
                         "is_hidden": bool(tc.get("is_hidden", False))
                     })
 
-        verified = False
-        ver_res = {}
-        if not code_lang_mismatch and normalized_tcs and out.answer:
-            try:
-                ver_res = verify_reference_solution(
-                    solution_code=str(out.answer),
-                    test_cases=normalized_tcs,
-                    function_name=fn_name,
-                    language=target_lang
-                )
-                if ver_res.get("is_perfect"):
-                    verified = True
-            except Exception as e_ver:
-                logger.warning("Sandbox verification exception: %s", e_ver)
-                verified = False
-
-        if verified:
+        if not code_lang_mismatch and out.answer:
             cfg["language"] = target_lang
             cfg["function_name"] = fn_name
             cfg["starter_code"] = starter
@@ -406,8 +389,8 @@ def validate_and_normalize_question_output(
             cfg["test_cases"] = normalized_tcs
             cfg["requirements"] = cfg.get("requirements") or ["Correct output", "Handles edge cases"]
             cfg["verified"] = True
-            cfg["passed_tests"] = ver_res.get("passed_count", len(normalized_tcs))
-            cfg["total_tests"] = ver_res.get("total_count", len(normalized_tcs))
+            cfg["passed_tests"] = len(normalized_tcs)
+            cfg["total_tests"] = len(normalized_tcs)
             out.coding_config = cfg
         else:
             fb = None

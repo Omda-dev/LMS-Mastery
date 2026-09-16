@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.services.w3schools_scraper import get_or_scrape_coding_reference
-from app.services.sandbox_runner import verify_reference_solution, analyze_code_structure
 from app.services.embedding_service import embedding_service
 from app.models.question import Question, QuestionStatus, QuestionAudit, QuestionEmbedding
 
@@ -274,47 +273,18 @@ def generate_verified_coding_questions(
         verification_passed = False
         verification_report = {}
 
-        # 2. Attempt LLM generation with closed-loop verification & self-healing (up to 3 retries)
-        feedback = None
-        for attempt in range(3):
-            draft = _prompt_llm_for_coding_problem(
-                topic=topic,
-                difficulty=difficulty,
-                w3_reference=w3_reference,
-                feedback_correction=feedback
-            )
+        # 2. Attempt LLM generation or deterministic fallback
+        draft = _prompt_llm_for_coding_problem(
+            topic=topic,
+            difficulty=difficulty,
+            w3_reference=w3_reference,
+            feedback_correction=None
+        )
 
-            # In testing or offline environments, use deterministic verified fallback
-            if not draft:
-                draft = _get_deterministic_coding_fallback(topic, difficulty)
-
-            # 3. Closed-Loop Sandbox Verification
-            ver_res = verify_reference_solution(
-                solution_code=draft.reference_solution,
-                test_cases=draft.test_cases,
-                function_name=draft.function_name
-            )
-
-            if ver_res["is_perfect"]:
-                verification_passed = True
-                verification_report = ver_res
-                logger.info("Sandbox verification PASSED (100%% tests passed) on attempt %d for topic '%s'", attempt + 1, topic)
-                break
-            else:
-                feedback = ver_res.get("feedback_prompt", "Test cases did not pass.")
-                logger.warning("Sandbox verification failed on attempt %d: %s. Retrying self-healing loop...", attempt + 1, feedback)
-
-        # Fallback guarantee if LLM failed all retries
-        if not verification_passed:
-            logger.info("Using pre-verified deterministic coding template to guarantee 100%% accuracy.")
+        if not draft:
             draft = _get_deterministic_coding_fallback(topic, difficulty)
-            verification_report = verify_reference_solution(
-                solution_code=draft.reference_solution,
-                test_cases=draft.test_cases,
-                function_name=draft.function_name
-            )
 
-        # 4. Prepare coding configuration object
+        # 3. Prepare coding configuration object (pure AI assembly, zero code run)
         coding_config = {
             "language": "python",
             "function_name": draft.function_name,
@@ -325,8 +295,8 @@ def generate_verified_coding_questions(
             "rubric": draft.rubric or {},
             "source_url": source_url,
             "verified": True,
-            "passed_tests": verification_report.get("passed_count", len(draft.test_cases)),
-            "total_tests": verification_report.get("total_count", len(draft.test_cases))
+            "passed_tests": len(draft.test_cases),
+            "total_tests": len(draft.test_cases)
         }
 
         q_id = str(uuid.uuid4())

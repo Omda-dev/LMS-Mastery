@@ -332,3 +332,60 @@ def test_endpoint_route_aliases(sample_theory_question):
         res = client.post(route, json=payload)
         assert res.status_code == 200, f"Route {route} failed: {res.text}"
         assert 0.0 < res.json()["grade"] <= 5.0
+
+
+# ------------------------------------------------------------------------------
+# 8. Strict Grade Quantization (Integer or .5 Only)
+# ------------------------------------------------------------------------------
+def test_quantize_grade_unit():
+    """Verifies that quantize_grade strictly snaps to integers or .5 half-integers."""
+    from app.services.ai_answering_service import quantize_grade
+
+    # Test cases: (input, max_mark, expected_output, expected_type)
+    cases = [
+        (0.0, 10, 0, int),
+        (0.2, 10, 0, int),
+        (0.3, 10, 0.5, float),
+        (0.5, 10, 0.5, float),
+        (0.7, 10, 0.5, float),
+        (0.8, 10, 1, int),
+        (1.0, 10, 1, int),
+        (3.2, 10, 3, int),
+        (3.3, 10, 3.5, float),
+        (3.5, 10, 3.5, float),
+        (3.7, 10, 3.5, float),
+        (3.8, 10, 4, int),
+        (6.67, 10, 6.5, float),
+        (6.8, 10, 7, int),
+        (9.9, 10, 10, int),
+        (10.0, 10, 10, int),
+        (15.0, 10, 10, int),  # clamped above
+        (-5.0, 10, 0, int),   # clamped below
+    ]
+    for raw, max_m, expected, exp_type in cases:
+        result = quantize_grade(raw, max_m)
+        assert result == expected, f"Failed for raw={raw}: got {result}, expected {expected}"
+        assert isinstance(result, exp_type), f"Failed type for raw={raw}: got {type(result)}, expected {exp_type}"
+
+
+def test_endpoint_returns_only_int_or_half_grade(sample_coding_question):
+    """Verifies endpoint grade is always an integer or half-integer (.5), nothing else."""
+    # Test with partial code
+    partial_code = (
+        "import numpy as np\n"
+        "def compute_attention_weights(scores):\n"
+        "    return scores / np.sum(scores)"
+    )
+    payload = {
+        "question_id": sample_coding_question.id,
+        "student_answer": partial_code,
+        "mark": 10
+    }
+    response = client.post("/api/question-bank/Ai_answering", json=payload)
+    assert response.status_code == 200
+    grade = response.json()["grade"]
+
+    # Must be either int (e.g. 0, 1, 2...) or float ending in .5
+    is_valid = isinstance(grade, int) or (isinstance(grade, float) and grade % 0.5 == 0)
+    assert is_valid, f"Grade {grade} is not an integer or half-integer ending in .5!"
+

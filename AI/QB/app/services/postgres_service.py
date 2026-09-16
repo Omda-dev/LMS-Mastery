@@ -768,20 +768,27 @@ def get_postgres_question_bank_items(
     difficulty: Optional[str] = None,
     q_type: Optional[str] = None,
     module_id: Optional[str] = None,
-    status: str = "approved"
+    session_ids: Optional[List[str]] = None,
+    status: str = "approved",
+    limit: Optional[int] = None,
+    select_cols: str = "*"
 ) -> List[Dict[str, Any]]:
     """
     Queries approved questions from question_bank repository.
     """
     try:
         def _q(client):
-            query = client.table("question_bank").select("*").eq("status", status)
+            query = client.table("question_bank").select(select_cols).eq("status", status)
             if difficulty:
                 query = query.eq("difficulty", difficulty)
             if q_type:
                 query = query.eq("type", q_type)
             if module_id:
                 query = query.eq("module_id", str(module_id))
+            if session_ids:
+                query = query.in_("session_id", [str(s) for s in session_ids if s])
+            if limit is not None:
+                query = query.limit(int(limit))
             return query.order("created_at", desc=True)
 
         res = execute_with_retry(_q)

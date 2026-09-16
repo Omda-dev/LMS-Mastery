@@ -167,7 +167,16 @@ def fetch_w3schools_page(slug: str, category: str = "python") -> Dict[str, Any]:
         logger.error("Error scraping W3Schools URL %s: %s", url, e)
         return {"error": str(e), "url": url, "examples": []}
 
-_MEM_CODING_CACHE: Dict[str, Dict[str, Any]] = {}
+_MEM_CODING_CACHE: Dict[str, Dict[str, Any]] = {
+    slug_key: {
+        "source": "curated_cache",
+        "topic_slug": slug_key,
+        "title": slug_key.replace("_", " ").title(),
+        "source_url": f"https://www.w3schools.com/python/{slug_key}.asp",
+        "examples": ex_list
+    }
+    for slug_key, ex_list in FALLBACK_EXAMPLES.items()
+}
 
 def get_or_scrape_coding_reference(
     topic: str,
