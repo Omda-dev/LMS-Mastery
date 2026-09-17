@@ -91,12 +91,21 @@ class LearningMaterialApiTest extends TestCase
                 'session_node_id' => $session->id,
                 'group_id' => $group->id,
             ], ['Accept' => 'application/json'])
-            ->assertCreated();
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'Processing');
 
         $this->assertDatabaseHas('learning_materials', [
             'diploma_node_id' => $diploma->id,
             'session_node_id' => $session->id,
+            'status' => 'processing',
         ]);
+
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+
+        $material = LearningMaterial::query()->first();
+        $this->actingAs($administrator, 'sanctum')
+            ->patchJson("/api/materials/{$material->id}/processing-status", ['status' => 'indexed'])
+            ->assertOk();
 
         \Illuminate\Support\Facades\Http::assertSent(function ($request) {
             $data = collect($request->data())->mapWithKeys(fn ($part) => [$part['name'] => $part['contents']]);
@@ -174,8 +183,8 @@ class LearningMaterialApiTest extends TestCase
         // Each row keeps its own stored copy.
         $this->assertCount(2, $rows->pluck('path')->unique());
 
-        // The AI service is only told once, regardless of group fan-out.
-        \Illuminate\Support\Facades\Http::assertSentCount(1);
+        // The AI service is not called until a moderator approves the upload.
+        \Illuminate\Support\Facades\Http::assertNothingSent();
     }
 
     public function test_scoped_instructor_cannot_upload_to_another_diploma(): void
@@ -494,6 +503,8 @@ class LearningMaterialApiTest extends TestCase
 
     public function test_academic_administrator_can_approve_material(): void
     {
+        \Illuminate\Support\Facades\Http::fake(['*' => \Illuminate\Support\Facades\Http::response(['indexed' => 1], 200)]);
+
         $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
         $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
         $material = $this->materialFor($instructor);
@@ -510,10 +521,14 @@ class LearningMaterialApiTest extends TestCase
             'status' => 'indexed',
             'reviewed_by' => $administrator->id,
         ]);
+
+        \Illuminate\Support\Facades\Http::assertSent(fn ($request) => str_contains($request->url(), '/ingest/upload'));
     }
 
     public function test_content_reviewer_can_approve_material(): void
     {
+        \Illuminate\Support\Facades\Http::fake(['*' => \Illuminate\Support\Facades\Http::response(['indexed' => 1], 200)]);
+
         $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
         $reviewer = $this->userWithRole(RoleEnum::CONTENT_REVIEWER);
         $material = $this->materialFor($instructor);
@@ -532,6 +547,8 @@ class LearningMaterialApiTest extends TestCase
 
     public function test_academic_administrator_can_reject_material(): void
     {
+        \Illuminate\Support\Facades\Http::fake(['*' => \Illuminate\Support\Facades\Http::response(['indexed' => 1], 200)]);
+
         $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
         $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
         $material = $this->materialFor($instructor);
@@ -548,6 +565,8 @@ class LearningMaterialApiTest extends TestCase
             'id' => $material->id,
             'status' => 'failed',
         ]);
+
+        \Illuminate\Support\Facades\Http::assertNothingSent();
     }
 
     public function test_instructor_cannot_approve_material(): void

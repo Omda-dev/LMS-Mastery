@@ -8,7 +8,7 @@ import { EditAcademicNodeForm } from './EditAcademicNodeForm'
 
 const actionBtn = 'inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-700'
 
-export function DiplomaSessions({ item, canManage = false, onChanged, onDeleted }) {
+export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames = [], onChanged, onDeleted }) {
   const { can } = useUser()
   const [open, setOpen] = useState(false)
   const [groupsOpen, setGroupsOpen] = useState(false)
@@ -310,7 +310,11 @@ export function DiplomaSessions({ item, canManage = false, onChanged, onDeleted 
           node={editing.node}
           level={editing.level}
           intent={editing.intent || 'rename'}
-          existingNames={editing.level === 'group' ? groups.map((group) => group.name || group.title || '').filter(Boolean) : []}
+          existingNames={editing.level === 'group'
+            ? groups.map((group) => group.name || group.title || '').filter(Boolean)
+            : editing.level === 'diploma'
+              ? siblingDiplomaNames
+              : []}
           existingSessionNames={sessionNodes.map((session) => session.title || session.name || '').filter(Boolean)}
           existingGroupNames={groups.map((group) => group.name || group.title || '').filter(Boolean)}
           existingCourseNames={courseNodes.map((course) => course.title || course.name || '').filter(Boolean)}

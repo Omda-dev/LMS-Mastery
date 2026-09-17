@@ -10,11 +10,24 @@ import { useUser } from '../../context/UserContext'
 import { useCollection } from '../../hooks/useCollection'
 import { instructorCanUploadMaterials, sessionOptions } from '../../utils/academicOptions'
 
+const materialStatusLabel = (item) => {
+  const status = String(item.status || '').toLowerCase()
+  if (status === 'failed') return 'Rejected'
+  if (status === 'indexed' || status === 'published') return 'Approved'
+  if (status === 'processing' || status === 'pending') return 'Pending'
+  return item.status || 'Pending'
+}
+
+const materialStatusTone = (item) => {
+  const status = String(item.status || '').toLowerCase()
+  if (status === 'failed') return 'rose'
+  if (status === 'indexed' || status === 'published') return 'mint'
+  return 'amber'
+}
+
 export const InstructorHome = ({ onNavigate }) => {
   const remote = useCollection(portalPaths.instructorMaterials)
   const items = remote.items
-  // An upload comes back from the API as an array, so it has to be flattened —
-  // otherwise the row renders with no name.
   const add = (material) => remote.setItems((current) => [
     ...(Array.isArray(material) ? material : [material]),
     ...current,
@@ -44,7 +57,7 @@ export const InstructorHome = ({ onNavigate }) => {
       </div>}
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel>
-          <SectionHeader title="Material processing" subtitle="Uploading a file does not expose it until indexing completes." action={<button type="button" onClick={() => onNavigate('instructor-materials')} className="text-xs font-bold text-teal-700">View all</button>} />
+          <SectionHeader title="Material processing" subtitle="Uploaded files stay hidden from AI until they are approved." action={<button type="button" onClick={() => onNavigate('instructor-materials')} className="text-xs font-bold text-teal-700">View all</button>} />
           {remote.loading && <ListSkeleton rows={4} />}
           {!remote.loading && !items.length && <EmptyState icon={FolderOpen} title="No materials yet" description="Materials assigned to your courses will appear here from the server." />}
           {!!items.length && (
@@ -55,7 +68,7 @@ export const InstructorHome = ({ onNavigate }) => {
                     <p className="text-sm font-bold text-ink-950">{item.name || item.title}</p>
                     <p className="mt-1 text-xs text-slate-500">{item.session || item.type}</p>
                   </div>
-                  <Pill tone={String(item.status).toLowerCase() === 'indexed' ? 'mint' : 'amber'}>{item.status || 'Pending'}</Pill>
+                  <Pill tone={materialStatusTone(item)}>{materialStatusLabel(item)}</Pill>
                 </div>
               ))}
             </div>
@@ -63,11 +76,11 @@ export const InstructorHome = ({ onNavigate }) => {
         </Panel>
         <Panel className="p-6">
           <h3 className="font-bold text-ink-950">AI retrieval readiness</h3>
-          <p className="mt-2 text-sm text-slate-500">Only Indexed materials become retrievable by the student Diploma Assistant. Processing stays hidden from student AI scope.</p>
+          <p className="mt-2 text-sm text-slate-500">Only approved, indexed materials become retrievable by the student Diploma Assistant. Pending and rejected uploads stay hidden from student AI scope.</p>
         </Panel>
       </div>
       {canUploadMaterials && (
-        <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={add} diplomas={structures} sessions={sessionOptions(structures)} />
+        <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={add} diplomas={structures} sessions={sessionOptions(structures)} existingMaterials={items} />
       )}
     </div>
   )

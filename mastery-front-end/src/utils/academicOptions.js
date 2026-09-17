@@ -29,16 +29,12 @@ export const groupOptions = (structures = [], extra = []) => {
   })
 }
 
-// Course, session, and group titles stay English/latin: letters, digits,
-// spaces, "-" and "_" only, with at least one letter so "123" is rejected.
-// Keep in sync with AcademicStructureController::TITLE_PATTERN.
 const TITLE_PATTERN = /^(?=.*[A-Za-z])[A-Za-z0-9 _-]+$/
 
 export const TITLE_RULE_MESSAGE = 'Names must use English letters and numbers (spaces, - and _ allowed) and contain at least one letter.'
 
 export const isValidAcademicTitle = (title) => TITLE_PATTERN.test(String(title || ''))
 
-// Returns the first title that breaks the rule, or undefined when all pass.
 export const firstInvalidTitle = (titles = []) => titles.find((title) => !isValidAcademicTitle(title))
 
 export const instructorCanUploadMaterials = (activeRole, diplomas = []) => (

@@ -2,6 +2,7 @@ import { Panel } from './Panel'
 
 const TONE_CLASSES = {
   mint: 'bg-rose-50 text-rose-700',
+  rose: 'bg-rose-50 text-rose-700',
   violet: 'bg-violet-50 text-violet-700',
   amber: 'bg-amber-50 text-amber-600',
   blue: 'bg-blue-50 text-blue-600',

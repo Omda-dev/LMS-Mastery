@@ -1,5 +1,6 @@
-import { Check, CheckCircle2, FolderOpen, Pencil, Search, Trash2, X, XCircle } from 'lucide-react'
+import { CheckCircle2, FolderOpen, Pencil, Search, Trash2, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { unwrapRecord } from '../../api/unwrap'
 import { bulkDeleteMaterials, deleteMaterial, reviewMaterialDeletion, setMaterialProcessingStatus } from '../../api/portal'
 import { CAPABILITY, itemAllows } from '../../context/permissions'
 import { ROLE_IDS } from '../../context/roles'
@@ -41,14 +42,25 @@ const matchesMaterialQuery = (item, query) => {
 // status is written automatically by the AI service (indexed / skipped / failed)
 // and has nothing to do with academic review, so a "skipped" or "indexed"
 // material stays pending until an academic or reviewer actually approves it.
+const materialStatus = (item) => String(item.status || '').toLowerCase()
+const isRejected = (item) => materialStatus(item) === 'failed'
 const isReviewed = (item) => Boolean(item.reviewed_at || item.reviewer?.name || item.reviewer_name)
 
 const needsReview = (item) => !isReviewed(item)
 
 const uploaderName = (item) => item.uploader?.name || item.uploader_name || item.uploaded_by_name || '—'
-const approvedByName = (item) => {
+const reviewerName = (item) => {
   if (!isReviewed(item)) return '—'
   return item.reviewer?.name || item.reviewer_name || '—'
+}
+
+const reviewerLine = (item) => {
+  if (isRejected(item) && isReviewed(item)) {
+    const name = reviewerName(item)
+    return name === '—' ? 'Rejected' : `Rejected by ${name}`
+  }
+  if (reviewerName(item) === '—') return 'Not approved yet'
+  return `Approved by ${reviewerName(item)}`
 }
 
 const formatUploadTime = (value) => {
@@ -64,22 +76,22 @@ const formatUploadTime = (value) => {
 // The badge shows approval state — that is what the instructor and the academic
 // care about. Indexing state appears as a secondary line beneath it.
 const approvalLabel = (item) => {
-  if (String(item.status || '').toLowerCase() === 'failed') return 'Rejected'
+  if (isRejected(item)) return 'Rejected'
   return isReviewed(item) ? 'Approved' : 'Pending approval'
 }
 
 const approvalTone = (item) => {
-  if (String(item.status || '').toLowerCase() === 'failed') return 'rose'
+  if (isRejected(item)) return 'rose'
   return isReviewed(item) ? 'mint' : 'amber'
 }
 
-// "Skipped" means the same content was already indexed, not that anything failed.
-const indexingLabel = (status) => {
-  const value = String(status || '').toLowerCase()
+const indexingLabel = (item) => {
+  if (isRejected(item) && isReviewed(item)) return 'Not available to students'
+  const value = materialStatus(item)
   if (value === 'skipped') return 'Already indexed'
-  if (value === 'indexed') return 'Indexed'
+  if (value === 'indexed' || value === 'published') return 'Indexed'
   if (value === 'failed') return 'Indexing failed'
-  return status || 'Processing'
+  return item.status || 'Processing'
 }
 
 export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], onUpdated, onRemoved, onBulkRemoved }) {
@@ -91,6 +103,7 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
   const [editing, setEditing] = useState(null)
   const [busyId, setBusyId] = useState(null)
   const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
   const [confirmation, setConfirmation] = useState(null)
   const [search, setSearch] = useState('')
   const [diplomaFilter, setDiplomaFilter] = useState('')
@@ -140,11 +153,14 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
   const clearSelection = () => setSelectedIds(new Set())
 
   const removeMaterial = async (material) => {
+    if (busyId || bulkDeleting) return false
     setBusyId(material.id)
     setError('')
+    setSuccess('')
     try {
       await deleteMaterial(material.id)
       onRemoved(material.id)
+      setSuccess('Material deleted successfully.')
       return true
     } catch (requestError) {
       setError(requestError.message || 'Unable to delete this material.')
@@ -161,14 +177,19 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
     }
     setBusyId(material.id)
     setError('')
+    setSuccess('')
     try {
       const payload = await setMaterialProcessingStatus(material.id, status, errorText)
-      onUpdated(payload?.data?.data ?? payload?.data)
+      const updated = unwrapRecord(payload)
+      onUpdated(updated?.id ? updated : (updated?.data ?? updated))
       setRejecting(null)
       setReason('')
       return true
     } catch (requestError) {
-      setError(requestError.message || 'Unable to review this material.')
+      const timedOut = requestError.status === 504 || requestError.message === 'The server took too long to respond.'
+      setError(timedOut
+        ? 'Indexing this material took longer than 5 minutes. Please try again.'
+        : (requestError.message || 'Unable to review this material.'))
       return false
     } finally {
       setBusyId(null)
@@ -176,12 +197,19 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
   }
 
   const reviewDeletion = async (material, decision) => {
+    if (busyId || bulkDeleting) return false
     setBusyId(material.id)
     setError('')
+    setSuccess('')
     try {
       const payload = await reviewMaterialDeletion(material.id, decision)
-      if (decision === 'approve') onRemoved(material.id)
-      else onUpdated(payload?.data?.data ?? payload?.data)
+      if (decision === 'approve') {
+        onRemoved(material.id)
+        setSuccess('Material deleted successfully.')
+      } else {
+        const updated = unwrapRecord(payload)
+        onUpdated(updated?.id ? updated : (updated?.data ?? updated))
+      }
       return true
     } catch (requestError) {
       setError(requestError.message || 'Unable to review this deletion request.')
@@ -195,13 +223,16 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
   // above, for the selected ids in one request. Only ever reachable via the
   // bulk action bar, itself gated on canModerate (§ selection UI below).
   const performBulkDelete = async (ids) => {
+    if (busyId || bulkDeleting) return false
     setBulkDeleting(true)
     setError('')
+    setSuccess('')
     try {
       const payload = await bulkDeleteMaterials(ids)
-      const deletedIds = payload?.data?.deleted_ids ?? ids
+      const deletedIds = unwrapRecord(payload)?.deleted_ids ?? ids
       onBulkRemoved(deletedIds)
       setSelectedIds(new Set())
+      setSuccess('Selected materials deleted successfully.')
       return true
     } catch (requestError) {
       // Keep the selection intact on failure so the user can retry without
@@ -312,6 +343,7 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
           </div>
         )}
         {error && <p className="mx-5 mt-4 rounded-xl bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 sm:mx-6">{error}</p>}
+        {success && !error && <p className="mx-5 mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800 sm:mx-6">{success}</p>}
         {loading && <TableSkeleton columns={canModerate ? 7 : 6} />}
         {!loading && !items.length && <EmptyState icon={FolderOpen} title="No materials loaded" description="Uploaded learning materials will appear here." />}
         {!loading && !!items.length && !visibleItems.length && <EmptyState icon={Search} title="No matching materials" description={hasFilters ? 'Nothing matches this name, diploma, session, or group. Try a different filter.' : 'Uploaded learning materials will appear here.'} />}
@@ -347,7 +379,6 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
                   const busy = busyId === item.id
                   const allowEdit = isAcademic || isSystem || itemAllows(permissions.update, CAPABILITY.MATERIAL_UPDATE, can)
                   const allowDelete = canModerate
-                  const allowReview = canModerate || itemAllows(permissions.review_deletion, CAPABILITY.MATERIAL_REVIEW, can)
                   const allowApprove = canModerate || itemAllows(permissions.approve, CAPABILITY.MATERIAL_REVIEW, can)
                   return (
                     <tr key={item.id} className="align-top">
@@ -376,12 +407,12 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
                       <td className="py-3.5 pr-4">
                         <p className="font-semibold leading-5 text-ink-950">{uploaderName(item)}</p>
                         <p className="mt-1 text-[11px] leading-4 text-slate-500">{formatUploadTime(item.created_at || item.uploaded_at)}</p>
-                        <p className="mt-1 text-[11px] leading-4 text-slate-400">{approvedByName(item) === '—' ? 'Not approved yet' : `Approved by ${approvedByName(item)}`}</p>
+                        <p className="mt-1 text-[11px] leading-4 text-slate-400">{reviewerLine(item)}</p>
                       </td>
                       <td className="py-3.5 pr-4">
                         <div className="flex flex-col items-start gap-1.5">
                           <Pill tone={approvalTone(item)}>{approvalLabel(item)}</Pill>
-                          <span className="text-[11px] leading-4 text-slate-400">{indexingLabel(item.status)}</span>
+                          <span className="text-[11px] leading-4 text-slate-400">{indexingLabel(item)}</span>
                           {pending && <Pill tone="amber">Deletion requested</Pill>}
                         </div>
                       </td>
@@ -395,11 +426,7 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
                               </>
                             )}
                             {allowEdit && <button type="button" disabled={busy} onClick={() => setEditing(item)} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"><Pencil size={13} /> Edit</button>}
-                            {allowDelete && !pending && <button type="button" disabled={busy} onClick={() => openConfirmation(item, 'delete')} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50"><Trash2 size={13} /> Delete</button>}
-                            {allowReview && pending && <>
-                              <button type="button" disabled={busy} onClick={() => openConfirmation(item, 'approve')} className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1.5 text-[11px] font-bold text-white"><Check size={13} /> Approve delete</button>
-                              <button type="button" disabled={busy} onClick={() => openConfirmation(item, 'reject')} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-700"><X size={13} /> Reject</button>
-                            </>}
+                            {allowDelete && <button type="button" disabled={busy || Boolean(busyId) || bulkDeleting} onClick={() => openConfirmation(item, 'delete')} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"><Trash2 size={13} /> Delete</button>}
                           </div>
                           {allowApprove && pendingReview && rejecting === item.id && (
                             <div className="flex w-full max-w-[220px] flex-col gap-2">

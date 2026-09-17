@@ -11,7 +11,6 @@ use App\Http\Resources\LearningMaterialResource;
 use App\Models\AcademicNode;
 use App\Models\Group;
 use App\Models\LearningMaterial;
-use App\Policies\LearningMaterialPolicy;
 use App\Services\AI\AiIngestionService;
 use App\Services\Notifications\InAppNotificationService;
 use Illuminate\Http\JsonResponse;
@@ -29,16 +28,12 @@ class LearningMaterialController extends Controller
     {
         $isStudent = $request->user()->hasRole(RoleEnum::STUDENT->value);
 
-        abort_unless(
-            $isStudent
-                ? in_array(
-                    strtolower($material->status),
-                    ['indexed', 'published'],
-                    true
-                )
-                : $request->user()->can('view', $material),
-            403,
-        );
+        if ($isStudent) {
+            abort_unless($this->isApprovedForStudents($material), 403);
+            abort_unless($this->studentMayAccessMaterial($request, $material), 403);
+        } else {
+            abort_unless($request->user()->can('view', $material), 403);
+        }
 
         abort_unless(
             Storage::disk($material->disk)->exists($material->path),
@@ -163,7 +158,7 @@ class LearningMaterialController extends Controller
         // upload. When a course is chosen we trust the picked session as-is and
         // map the course to the AI "module" so files land under the right
         // Module/Session instead of the default Module 1.
-        [$course, $moduleId, $sessionIndex] = $this->courseContext(
+        [$course] = $this->courseContext(
             $validated['course_node_id'] ?? null,
             $diploma,
             $session,
@@ -176,17 +171,17 @@ class LearningMaterialController extends Controller
             return $this->error('No valid file uploaded.', 422);
         }
 
+        $uploadNames = array_map(
+            static fn ($file) => $file->getClientOriginalName(),
+            $files,
+        );
+
+        if ($this->hasDuplicateUploadNames($uploadNames) || $this->materialNamesAlreadyStored($uploadNames)) {
+            return $this->error('already exists', 422);
+        }
+
         $disk = 'local';
         $createdMaterials = [];
-        $ingestFiles = [];
-        $ingestRelativePaths = [];
-
-        // Someone who can approve material has no need to approve their own
-        // upload, so the review is recorded in their name straight away.
-        $selfApproves = app(LearningMaterialPolicy::class)->approve(
-            $request->user(),
-            new LearningMaterial(),
-        );
 
         foreach ($files as $idx => $file) {
             $originalName = $file->getClientOriginalName();
@@ -196,10 +191,6 @@ class LearningMaterialController extends Controller
             $contents = file_get_contents($file->getRealPath());
             $mimeType = $file->getMimeType();
             $sizeBytes = $file->getSize();
-
-            $status = $request->user()->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value)
-                ? 'indexed'
-                : 'processing';
 
             $targetSession = $course
                 ? $session
@@ -227,52 +218,12 @@ class LearningMaterialController extends Controller
 
                     'diploma' => $diploma->title,
                     'session' => $targetSession->title,
-                    'status' => $status,
-                    'reviewed_by' => $selfApproves ? $request->user()->id : null,
-                    'reviewed_at' => $selfApproves ? now() : null,
+                    'status' => 'processing',
+                    'reviewed_by' => null,
+                    'reviewed_at' => null,
                 ]);
 
                 $createdMaterials[] = $material;
-            }
-
-            $ingestFiles[] = $file;
-            $ingestRelativePaths[] = $relPath;
-        }
-
-        // Trigger Python Chatbot AI Ingestion for documents, modules, and sessions_chatbot tables
-        $aiIngestionService = app(AiIngestionService::class);
-        $diplomaId = strtolower(str_replace(' ', '_', $diploma->title));
-
-        $ingestResult = $aiIngestionService->ingestFiles(
-            diplomaId: $diplomaId,
-            files: $ingestFiles,
-            relativePaths: $ingestRelativePaths,
-            moduleId: $moduleId,
-            sessionId: $sessionIndex !== null ? (string) $sessionIndex : null,
-            moduleName: $course?->title ?? $diploma->title,
-            sessionName: $session->title
-        );
-
-        if ($ingestResult['ok'] ?? false) {
-            $data = $ingestResult['data'] ?? [];
-            $skippedFiles = collect($data['skipped_files'] ?? []);
-            $failedFiles = collect($data['failed_files'] ?? []);
-
-            foreach ($createdMaterials as $m) {
-                $isSkipped = $skippedFiles->contains(fn ($rel) => str_contains((string) $rel, $m->name) || str_contains((string) $rel, $m->original_name));
-                $isFailed = $failedFiles->contains(fn ($rel) => str_contains((string) $rel, $m->name) || str_contains((string) $rel, $m->original_name));
-
-                if ($isFailed) {
-                    $m->update(['status' => 'failed']);
-                } elseif ($isSkipped) {
-                    $m->update(['status' => 'skipped']);
-                } else {
-                    $m->update(['status' => 'indexed']);
-                }
-            }
-        } else {
-            foreach ($createdMaterials as $m) {
-                $m->update(['status' => 'failed']);
             }
         }
 
@@ -310,7 +261,7 @@ class LearningMaterialController extends Controller
 
         return $this->success(
             $payload,
-            'Learning material uploaded and processed successfully',
+            'Learning material uploaded and awaiting approval',
             201
         );
     }
@@ -357,43 +308,20 @@ class LearningMaterialController extends Controller
                 $attributes['name'] = $originalName;
             }
 
-            // The content changed, so the previous approval no longer holds —
-            // unless the uploader can approve in the first place.
-            $selfApproves = app(LearningMaterialPolicy::class)->approve($request->user(), $material);
-            $attributes['reviewed_by'] = $selfApproves ? $request->user()->id : null;
-            $attributes['reviewed_at'] = $selfApproves ? now() : null;
+            // Content changed: previous approval no longer holds, and the file
+            // must not stay in the AI index until it is approved again.
+            $attributes['reviewed_by'] = null;
+            $attributes['reviewed_at'] = null;
+            $attributes['status'] = 'processing';
+            $attributes['processing_error'] = null;
 
-            // Where the old file sat in the index, so the new one takes exactly
-            // the same module and session and genuinely replaces it.
-            $location = $this->aiDocumentLocation($oldSourceFile, $session->title);
-
-            // Drop the old file's chunks from the chatbot index, or it will keep
-            // answering from them.
             $this->purgeAiDocuments($oldSourceFile);
-
-            // Index before store(): store() moves the temporary file, after which
-            // it can no longer be read.
-            $ingestResult = app(AiIngestionService::class)->ingestFiles(
-                diplomaId: strtolower(str_replace(' ', '_', $diploma->title)),
-                files: [$replacement],
-                relativePaths: [$originalName],
-                moduleId: $location['module_id'],
-                sessionId: $location['session_index'],
-                moduleName: $diploma->title,
-                sessionName: $session->title,
-                forceReindex: true,
-            );
 
             $attributes['path'] = $replacement->store('learning-materials', $material->disk ?: 'local');
 
             $material->update($attributes);
 
             Storage::disk($oldDisk)->delete($oldPath);
-
-            $material->update([
-                'status' => ($ingestResult['ok'] ?? false) ? 'indexed' : 'failed',
-                'processing_error' => ($ingestResult['ok'] ?? false) ? null : ($ingestResult['message'] ?? null),
-            ]);
         } else {
             $material->update($attributes);
         }
@@ -574,26 +502,48 @@ class LearningMaterialController extends Controller
             );
         }
 
-        $disk = $material->disk;
-        $path = $material->path;
         $requester = $material->deletionRequester;
+
+        try {
+            $deleted = DB::transaction(function () use ($material) {
+                $locked = LearningMaterial::query()
+                    ->whereKey($material->id)
+                    ->lockForUpdate()
+                    ->first();
+
+                abort_unless($locked, 404);
+
+                $locked->loadMissing('uploader');
+
+                if (! $locked->delete()) {
+                    throw new \RuntimeException('Learning material could not be deleted.');
+                }
+
+                return $locked;
+            });
+        } catch (\RuntimeException|\Illuminate\Database\QueryException $exception) {
+            Log::error('[Materials] Database delete failed.', [
+                'material_id' => $material->id,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return $this->error('Learning material could not be deleted.', 500);
+        }
 
         if ($requester) {
             app(InAppNotificationService::class)->send(
                 $requester,
                 'announcement',
                 'Material deleted',
-                "{$material->name} was deleted after approval.",
+                "{$deleted->name} was deleted after approval.",
                 'instructor-materials',
             );
         }
 
-        $material->delete();
-
-        Storage::disk($disk)->delete($path);
+        $this->finalizeMaterialDeletion($deleted, (int) $request->user()->id);
 
         return $this->success(
-            ['id' => $material->id],
+            ['id' => $deleted->id],
             'Learning material deleted successfully',
         );
     }
@@ -628,6 +578,21 @@ class LearningMaterialController extends Controller
 
         $reviewed = in_array($validated['status'], ['indexed', 'failed'], true);
 
+        if ($validated['status'] === 'indexed') {
+            @set_time_limit(330);
+            $ingestResult = $this->ingestStoredMaterial($material);
+            $ingestMessage = strtolower((string) ($ingestResult['message'] ?? ''));
+            $timedOut = ! ($ingestResult['ok'] ?? false)
+                && (str_contains($ingestMessage, 'timeout') || str_contains($ingestMessage, 'timed out'));
+
+            if ($timedOut) {
+                return $this->error(
+                    'Indexing this material took longer than 5 minutes. Please try again.',
+                    504,
+                );
+            }
+        }
+
         $material->update([
             'status' => $validated['status'],
             'processing_error' =>
@@ -638,27 +603,10 @@ class LearningMaterialController extends Controller
             'reviewed_at' => $reviewed ? now() : null,
         ]);
 
-        $material->loadMissing('uploader');
+        $material->loadMissing(['uploader', 'diplomaNode', 'sessionNode.parent']);
 
-        if ($validated['status'] === 'indexed') {
-            $fullPath = Storage::disk($material->disk)->path($material->path);
-            if (file_exists($fullPath)) {
-                $file = new \Illuminate\Http\UploadedFile(
-                    $fullPath,
-                    $material->original_name,
-                    $material->mime_type,
-                    null,
-                    true
-                );
-                $diplomaId = strtolower(str_replace(' ', '_', $material->diploma ?? 'ai_mastery'));
-                app(AiIngestionService::class)->ingestFiles(
-                    diplomaId: $diplomaId,
-                    files: [$file],
-                    relativePaths: [$material->original_name],
-                    moduleName: $material->diploma,
-                    sessionName: $material->session
-                );
-            }
+        if ($validated['status'] === 'failed') {
+            $this->purgeAiDocuments($material->original_name);
         }
 
         if (
@@ -707,25 +655,36 @@ class LearningMaterialController extends Controller
 
         $material->loadMissing('uploader');
 
-        $disk = $material->disk;
-        $path = $material->path;
-        $uploader = $material->uploader;
+        try {
+            $deleted = DB::transaction(function () use ($material) {
+                $locked = LearningMaterial::query()
+                    ->whereKey($material->id)
+                    ->lockForUpdate()
+                    ->first();
 
-        if ($uploader && (int) $material->uploaded_by !== (int) $request->user()->id) {
-            app(InAppNotificationService::class)->send(
-                $uploader,
-                'announcement',
-                'Material deleted',
-                "{$material->name} was deleted after review.",
-                'instructor-materials',
-            );
+                abort_unless($locked, 404);
+
+                $locked->loadMissing('uploader');
+
+                if (! $locked->delete()) {
+                    throw new \RuntimeException('Learning material could not be deleted.');
+                }
+
+                return $locked;
+            });
+        } catch (\RuntimeException|\Illuminate\Database\QueryException $exception) {
+            Log::error('[Materials] Database delete failed.', [
+                'material_id' => $material->id,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return $this->error('Learning material could not be deleted.', 500);
         }
 
-        $material->delete();
-        Storage::disk($disk)->delete($path);
+        $this->finalizeMaterialDeletion($deleted, (int) $request->user()->id);
 
         return $this->success(
-            ['id' => $material->id],
+            ['id' => $deleted->id],
             'Learning material deleted successfully',
         );
     }
@@ -811,6 +770,113 @@ class LearningMaterialController extends Controller
         }
 
         Storage::disk($material->disk)->delete($material->path);
+    }
+
+    private function isApprovedForStudents(LearningMaterial $material): bool
+    {
+        return in_array(strtolower((string) $material->status), ['indexed', 'published'], true);
+    }
+
+    private function studentMayAccessMaterial(Request $request, LearningMaterial $material): bool
+    {
+        $student = $request->user()?->resolveStudentProfile();
+        if (! $student?->hasChatPlacement()) {
+            return false;
+        }
+
+        $placement = $student->chatPlacement();
+        $diplomaId = (string) ($placement['diploma_id'] ?? '');
+        $groupId = (string) ($placement['group_id'] ?? '');
+
+        if ($diplomaId === '' || (string) $material->diploma_node_id !== $diplomaId) {
+            return false;
+        }
+
+        if ($material->group_id === null) {
+            return true;
+        }
+
+        return $groupId !== '' && (string) $material->group_id === $groupId;
+    }
+
+    /**
+     * @param  list<string>  $originalNames
+     */
+    private function hasDuplicateUploadNames(array $originalNames): bool
+    {
+        $keys = array_map(
+            static fn (string $name): string => mb_strtolower(trim($name)),
+            $originalNames,
+        );
+
+        return count($keys) !== count(array_unique($keys));
+    }
+
+    /**
+     * @param  list<string>  $originalNames
+     */
+    private function materialNamesAlreadyStored(array $originalNames): bool
+    {
+        $keys = array_values(array_unique(array_filter(array_map(
+            static fn (string $name): string => mb_strtolower(trim($name)),
+            $originalNames,
+        ))));
+
+        if ($keys === []) {
+            return false;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($keys), '?'));
+
+        return LearningMaterial::query()
+            ->where(function ($query) use ($placeholders, $keys): void {
+                $query->whereRaw("LOWER(original_name) IN ({$placeholders})", $keys)
+                    ->orWhereRaw("LOWER(name) IN ({$placeholders})", $keys);
+            })
+            ->exists();
+    }
+
+    /**
+     * Send an already-stored, already-approved file to the chatbot index.
+     */
+    private function ingestStoredMaterial(LearningMaterial $material): array
+    {
+        $fullPath = Storage::disk($material->disk)->path($material->path);
+        if (! is_file($fullPath)) {
+            return ['ok' => false, 'message' => 'Stored file is missing.'];
+        }
+
+        $material->loadMissing(['diplomaNode', 'sessionNode.parent']);
+        $diploma = $material->diplomaNode;
+        $session = $material->sessionNode;
+        $course = $session?->parent?->level === 'course' ? $session->parent : null;
+
+        $moduleId = null;
+        $sessionIndex = null;
+        if ($course && $diploma) {
+            [, $moduleId, $sessionIndex] = $this->courseContext($course->id, $diploma, $session);
+        }
+
+        $file = new \Illuminate\Http\UploadedFile(
+            $fullPath,
+            $material->original_name,
+            $material->mime_type,
+            null,
+            true
+        );
+
+        $diplomaId = strtolower(str_replace(' ', '_', $material->diploma ?? $diploma?->title ?? 'ai_mastery'));
+
+        return app(AiIngestionService::class)->ingestFiles(
+            diplomaId: $diplomaId,
+            files: [$file],
+            relativePaths: [$material->original_name],
+            moduleId: $moduleId,
+            sessionId: $sessionIndex !== null ? (string) $sessionIndex : null,
+            moduleName: $course?->title ?? $material->diploma ?? $diploma?->title,
+            sessionName: $material->session ?? $session?->title,
+            forceReindex: true,
+        );
     }
 
     /**

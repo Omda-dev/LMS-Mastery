@@ -1,4 +1,4 @@
-import { BookOpen, FolderOpen, Layers3, Upload } from 'lucide-react'
+import { BookOpen, FolderOpen, Upload, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { portalPaths } from '../api/portal'
 import { UploadMaterialForm } from '../components/forms/UploadMaterialForm'
@@ -13,11 +13,11 @@ const copyForRole = {
   instructor: {
     eyebrow: 'Instructor',
     title: 'Learning materials',
-    description: 'Upload safely and edit material details. Academic Administrators and Content Reviewers approve or delete files.',
+    description: 'Upload stays pending until Academic Administrators or Content Reviewers approve it. Only approved files are indexed for AI.',
   },
   academic_administrator: {
     title: 'Learning materials',
-    description: 'Approve or delete learning materials. Only Academic Administrators and Content Reviewers can do this.',
+    description: 'Approve a material to index it for AI, or reject it so it never reaches the assistant. Delete removes the file immediately.',
   },
   system_administrator: {
     eyebrow: 'System administrator',
@@ -38,7 +38,7 @@ export default function MaterialManagement() {
     && (activeRole !== 'instructor' || !structureRemote.loading)
   const indexed = remote.items.filter((item) => String(item.status).toLowerCase() === 'indexed').length
   const awaitingApproval = remote.items.filter((item) => ['processing', 'pending', 'in_review', ''].includes(String(item.status || '').toLowerCase())).length
-  const pendingDeletion = remote.items.filter((item) => item.deletion_status === 'requested').length
+  const rejected = remote.items.filter((item) => String(item.status || '').toLowerCase() === 'failed').length
 
   // Both single-file and folder uploads come back from the API as an array, so it
   // has to be flattened — otherwise the row is stored as an array and renders with
@@ -77,11 +77,11 @@ export default function MaterialManagement() {
         <StatCard icon={FolderOpen} label="Total materials" value={remote.loading ? '…' : String(remote.items.length)} hint="Stored on the server" />
         <StatCard icon={BookOpen} label="Indexed" value={String(indexed)} hint="Ready for retrieval" tone="violet" />
         <StatCard icon={Upload} label="Awaiting approval" value={String(awaitingApproval)} hint="Needs academic review" tone="amber" />
-        <StatCard icon={Layers3} label="Deletion requests" value={String(pendingDeletion)} hint="Awaiting admin decision" tone="blue" />
+        <StatCard icon={XCircle} label="Rejected" value={String(rejected)} hint="Not available to students" tone="rose" />
       </div>}
       <MaterialLibrary items={remote.items} loading={remote.loading} diplomas={structures} sessions={sessionOptions(structures)} onUpdated={updateMaterial} onRemoved={removeMaterial} onBulkRemoved={removeMaterials} />
       {canUploadMaterials && (
-        <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={addMaterial} diplomas={structures} sessions={sessionOptions(structures)} />
+        <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={addMaterial} diplomas={structures} sessions={sessionOptions(structures)} existingMaterials={remote.items} />
       )}
     </div>
   )

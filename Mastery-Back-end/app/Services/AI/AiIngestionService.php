@@ -35,7 +35,7 @@ class AiIngestionService
         }
 
         try {
-            $request = Http::timeout(180);
+            $request = Http::timeout(300)->connectTimeout(15);
 
             // Attach all files to HTTP multipart request
             foreach ($files as $file) {

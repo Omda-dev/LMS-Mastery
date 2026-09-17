@@ -82,9 +82,11 @@ export function EditAcademicNodeForm({
       ? names.find((name) => takenNames.some((item) => item.toLowerCase() === name.toLowerCase()))
       : takenNames.some((name) => name.toLowerCase() === value.toLowerCase() && name.toLowerCase() !== currentName)
     if (taken) {
-      setError(typeof taken === 'string'
-        ? `A ${fieldLabel} named “${taken}” already exists.`
-        : `A ${level} named “${value}” already exists.`)
+      setError(level === 'diploma'
+        ? 'diploma already exists'
+        : (typeof taken === 'string'
+          ? `A ${fieldLabel} named “${taken}” already exists.`
+          : `A ${level} named “${value}” already exists.`))
       return
     }
 
@@ -129,7 +131,8 @@ export function EditAcademicNodeForm({
       notifyAcademicStructureChanged()
       onClose()
     } catch (requestError) {
-      setError(requestError.message || `Unable to save this ${fieldLabel}.`)
+      const message = requestError.message || `Unable to save this ${fieldLabel}.`
+      setError(level === 'diploma' && /already exists/i.test(message) ? 'diploma already exists' : message)
       setSubmitting(false)
     }
   }

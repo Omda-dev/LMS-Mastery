@@ -68,7 +68,9 @@ export const notifyAcademicStructureChanged = () => {
   window.dispatchEvent(new CustomEvent('mastery:academic-structure'))
 }
 
-export const uploadMaterial = (formData, options = {}) => apiUpload(portalPaths.materialsUpload, formData, { timeoutMs: 180000, ...options })
+export const MATERIAL_INDEX_TIMEOUT_MS = 300000
+
+export const uploadMaterial = (formData, options = {}) => apiUpload(portalPaths.materialsUpload, formData, { timeoutMs: MATERIAL_INDEX_TIMEOUT_MS, ...options })
 
 export const listAcademicGroups = async (diplomaId) => {
   const query = diplomaId ? `?diploma_id=${encodeURIComponent(diplomaId)}` : ''
@@ -77,8 +79,6 @@ export const listAcademicGroups = async (diplomaId) => {
 
 export const updateMaterial = (id, body) => apiRequest(`${portalPaths.materials}/${id}`, { method: 'PATCH', body })
 
-// Replacing the file itself needs multipart, and PHP does not read a body on
-// PATCH, so this posts with _method=PATCH — the usual Laravel spoofing.
 export const replaceMaterialFile = (id, fields, file) => {
   const formData = new FormData()
   formData.append('_method', 'PATCH')
@@ -87,22 +87,17 @@ export const replaceMaterialFile = (id, fields, file) => {
     if (value !== undefined && value !== null && value !== '') formData.append(key, String(value))
   })
 
-  return apiUpload(`${portalPaths.materials}/${id}`, formData, { timeoutMs: 300000 })
+  return apiUpload(`${portalPaths.materials}/${id}`, formData, { timeoutMs: MATERIAL_INDEX_TIMEOUT_MS })
 }
 
 export const setMaterialProcessingStatus = (id, status, error = '') => apiRequest(
   `${portalPaths.materials}/${id}/processing-status`,
-  { method: 'PATCH', body: error ? { status, error } : { status }, timeoutMs: 180000 },
+  { method: 'PATCH', body: error ? { status, error } : { status }, timeoutMs: MATERIAL_INDEX_TIMEOUT_MS },
 )
 
 export const deleteMaterial = (id) => apiRequest(`${portalPaths.materials}/${id}`, { method: 'DELETE' })
 
-// Material Management multi-select + bulk delete. POST, not DELETE-with-body
-// — matches the project's existing bulk-action convention
-// (questions/bulk-retire, question-reviews/bulk-decide). Same permanent,
-// hard-delete semantics as deleteMaterial() above, just for many ids in one
-// request; all-or-nothing on the backend (BulkDeleteMaterialsRequest/
-// LearningMaterialController::bulkDestroy()).
+
 export const bulkDeleteMaterials = (materialIds) => apiRequest(`${portalPaths.materials}/bulk-delete`, {
   method: 'POST',
   body: { material_ids: materialIds },
@@ -166,11 +161,7 @@ export const practicePath = (topicId) => (
   topicId ? `${portalPaths.practice}?topic_id=${encodeURIComponent(topicId)}` : portalPaths.practice
 )
 
-// Integration-audit Step 5: the practice-question list never carries the
-// correct answer (see PracticeQuestionController::index()) — this wires
-// PracticePlayer.jsx's existing "Save & check" reveal action to the one
-// route that returns it, only for a question the student has already
-// answered, and only for a question actually eligible for practice.
+
 export const revealPracticeAnswer = async (questionId) =>
   unwrapData(await apiRequest(`${portalPaths.practice}/${questionId}/reveal`))
 
