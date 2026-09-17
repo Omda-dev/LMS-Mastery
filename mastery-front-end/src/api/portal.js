@@ -92,7 +92,7 @@ export const replaceMaterialFile = (id, fields, file) => {
 
 export const setMaterialProcessingStatus = (id, status, error = '') => apiRequest(
   `${portalPaths.materials}/${id}/processing-status`,
-  { method: 'PATCH', body: error ? { status, error } : { status } },
+  { method: 'PATCH', body: error ? { status, error } : { status }, timeoutMs: 180000 },
 )
 
 export const deleteMaterial = (id) => apiRequest(`${portalPaths.materials}/${id}`, { method: 'DELETE' })
