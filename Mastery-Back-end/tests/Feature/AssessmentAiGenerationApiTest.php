@@ -9,6 +9,8 @@ use App\Models\AcademicScopeAssignment;
 use App\Models\Assessment;
 use App\Models\AssessmentAiGenerationTask;
 use App\Models\AssessmentBlueprint;
+use App\Models\AssessmentForm;
+use App\Models\Group;
 use App\Models\Question;
 use App\Models\Topic;
 use App\Models\User;
@@ -208,6 +210,74 @@ class AssessmentAiGenerationApiTest extends TestCase
         Queue::assertNothingPushed();
     }
 
+    public function test_force_true_starts_generation_even_when_assessment_is_covered(): void
+    {
+        Queue::fake();
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment($instructor, ['easy_count' => 1], ['single_choice' => 1]);
+        $this->makeQuestion($assessment, ['status' => 'approved']);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $response = $this->postJson("/api/assessments/{$assessment->id}/ai-generation", ['force' => true]);
+
+        $response->assertStatus(202)
+            ->assertJsonPath('data.task.status', 'queued');
+
+        $this->assertSame(1, AssessmentAiGenerationTask::query()->count());
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 1);
+    }
+
+    public function test_group_scoped_reuse_triggers_ai_generation_when_pool_questions_were_used_by_same_group(): void
+    {
+        Queue::fake();
+        $instructor = $this->instructor();
+
+        $groupA = Group::query()->create(['name' => 'Cohort A', 'status' => 'active']);
+        $groupB = Group::query()->create(['name' => 'Cohort B', 'status' => 'active']);
+
+        // A single approved question in the question bank for this topic
+        $assessment1 = $this->gradedAssessment($instructor, ['easy_count' => 1], ['single_choice' => 1]);
+        $question = $this->makeQuestion($assessment1, ['status' => 'approved']);
+
+        // Assessment 1 for Group A has already used this question in a form
+        $assessment1->groups()->sync([$groupA->id]);
+        $form1 = AssessmentForm::query()->create([
+            'assessment_id' => $assessment1->id,
+            'form_index' => 1,
+            'version' => 'A',
+            'status' => 'ready',
+        ]);
+        $form1->formQuestions()->create([
+            'question_id' => $question->id,
+            'position' => 1,
+            'points' => 1,
+            'question_snapshot' => ['type' => 'single_choice', 'difficulty' => 'easy'],
+        ]);
+
+        // Assessment 2 is for Group A (same group) -> question is excluded -> uncovered -> starts AI generation
+        $assessment2 = $this->gradedAssessment($instructor, ['easy_count' => 1], ['single_choice' => 1]);
+        $assessment2->groups()->sync([$groupA->id]);
+
+        Sanctum::actingAs($instructor, ['*']);
+
+        $this->start($assessment2)
+            ->assertStatus(202)
+            ->assertJsonPath('data.task.status', 'queued')
+            ->assertJsonPath('data.task.initial_required', 1);
+
+        $this->assertSame(1, AssessmentAiGenerationTask::query()->where('assessment_id', $assessment2->id)->count());
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 1);
+
+        // In contrast, Assessment 3 is for Group B (different group) -> question is eligible -> fully covered -> no-op
+        $assessment3 = $this->gradedAssessment($instructor, ['easy_count' => 1], ['single_choice' => 1]);
+        $assessment3->groups()->sync([$groupB->id]);
+
+        $this->start($assessment3)
+            ->assertStatus(200)
+            ->assertJsonPath('data.task', null)
+            ->assertJsonPath('data.covered', true);
+    }
+
     // 7. progress survives separate HTTP requests
     public function test_progress_survives_separate_http_requests(): void
     {
@@ -335,5 +405,153 @@ class AssessmentAiGenerationApiTest extends TestCase
 
         $this->assertNotSame($taskA, $taskB);
         Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 2);
+    }
+
+    // --- Phase 2e Step 2: Prevent Duplicate AI Generation for IN_REVIEW Questions ---
+
+    public function test_missing_requirement_already_represented_by_ai_in_review_question_does_not_create_task(): void
+    {
+        Queue::fake();
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment(
+            $instructor,
+            ['easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0],
+            ['open_response' => 1]
+        );
+        $this->makeQuestion($assessment, [
+            'type' => 'open_response',
+            'difficulty' => 'easy',
+            'source' => 'ai',
+            'status' => 'in_review',
+            'options' => null,
+            'correct_answer' => ['model_answer' => 'Ans'],
+        ]);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $response = $this->start($assessment);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.task', null)
+            ->assertJsonPath('data.covered', false)
+            ->assertJsonPath('data.awaiting_review', true)
+            ->assertJsonPath('message', 'All missing requirements have already been generated and are awaiting review in the Question Review queue.');
+
+        $this->assertSame(0, AssessmentAiGenerationTask::query()->count());
+        Queue::assertNothingPushed();
+    }
+
+    public function test_partial_in_review_coverage_proceeds_generation_for_remaining_missing_requirements(): void
+    {
+        Queue::fake();
+        $instructor = $this->instructor();
+        // Blueprint needs 2 Easy Single Choice questions
+        $assessment = $this->gradedAssessment(
+            $instructor,
+            ['easy_count' => 2, 'medium_count' => 0, 'hard_count' => 0],
+            ['single_choice' => 2]
+        );
+        // 1 Easy Single Choice question is in review (AI generated)
+        $this->makeQuestion($assessment, [
+            'type' => 'single_choice',
+            'difficulty' => 'easy',
+            'source' => 'ai',
+            'status' => 'in_review',
+        ]);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $response = $this->start($assessment);
+
+        $response->assertStatus(202)
+            ->assertJsonPath('data.task.status', 'queued')
+            ->assertJsonPath('data.task.initial_required', 1);
+
+        $this->assertSame(1, AssessmentAiGenerationTask::query()->count());
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 1);
+    }
+
+    public function test_non_ai_in_review_question_does_not_count_towards_awaiting_review(): void
+    {
+        Queue::fake();
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment(
+            $instructor,
+            ['easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0],
+            ['single_choice' => 1]
+        );
+        // Human-authored question in review must NOT be considered AI-generated awaiting review
+        $this->makeQuestion($assessment, [
+            'type' => 'single_choice',
+            'difficulty' => 'easy',
+            'source' => 'human',
+            'status' => 'in_review',
+        ]);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $response = $this->start($assessment);
+
+        $response->assertStatus(202)
+            ->assertJsonPath('data.task.status', 'queued')
+            ->assertJsonPath('data.task.initial_required', 1);
+
+        $this->assertSame(1, AssessmentAiGenerationTask::query()->count());
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 1);
+    }
+
+    public function test_ai_approved_question_does_not_create_false_awaiting_review_state(): void
+    {
+        Queue::fake();
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment(
+            $instructor,
+            ['easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0],
+            ['single_choice' => 1]
+        );
+        // AI-generated question is already APPROVED -> fully covered, NOT awaiting review
+        $this->makeQuestion($assessment, [
+            'type' => 'single_choice',
+            'difficulty' => 'easy',
+            'source' => 'ai',
+            'status' => 'approved',
+        ]);
+        Sanctum::actingAs($instructor, ['*']);
+
+        $response = $this->start($assessment);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.task', null)
+            ->assertJsonPath('data.covered', true)
+            ->assertJsonMissing(['data.awaiting_review'])
+            ->assertJsonPath('message', 'Every blueprint slot is already covered by approved questions in the Question Bank.');
+
+        $this->assertSame(0, AssessmentAiGenerationTask::query()->count());
+        Queue::assertNothingPushed();
+    }
+
+    public function test_force_true_bypasses_awaiting_review_and_starts_full_blueprint_generation(): void
+    {
+        Queue::fake();
+        $instructor = $this->instructor();
+        $assessment = $this->gradedAssessment(
+            $instructor,
+            ['easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0],
+            ['single_choice' => 1]
+        );
+        $this->makeQuestion($assessment, [
+            'type' => 'single_choice',
+            'difficulty' => 'easy',
+            'source' => 'ai',
+            'status' => 'in_review',
+        ]);
+        Sanctum::actingAs($instructor, ['*']);
+
+        // Calling with force: true must NOT return awaiting_review
+        $response = $this->postJson("/api/assessments/{$assessment->id}/ai-generation", ['force' => true]);
+
+        $response->assertStatus(202)
+            ->assertJsonPath('data.task.status', 'queued')
+            ->assertJsonPath('data.task.initial_required', 1);
+
+        $this->assertSame(1, AssessmentAiGenerationTask::query()->count());
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 1);
     }
 }

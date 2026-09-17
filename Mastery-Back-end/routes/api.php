@@ -29,6 +29,7 @@ use App\Http\Controllers\Api\AssessmentAiGenerationController;
 use App\Http\Controllers\Api\DirectQuestionGenerationController;
 use App\Http\Controllers\Api\AssessmentAssemblyController;
 use App\Http\Controllers\Api\AssessmentBlueprintController;
+use App\Http\Controllers\Api\AssessmentCoverageController;
 use App\Http\Controllers\Api\AssessmentManagementController;
 use App\Http\Controllers\Api\Instructor\AssignmentManagementController;
 use App\Http\Controllers\Api\LearningMaterialController;
@@ -250,6 +251,7 @@ Route::middleware(['auth:sanctum', 'role:'.$academicStaffRoles])->group(function
     Route::post('assessments/{assessment}/publish', [AssessmentManagementController::class, 'publish']);
     Route::get('assessments/{assessment}/blueprint', [AssessmentBlueprintController::class, 'show']);
     Route::put('assessments/{assessment}/blueprint', [AssessmentBlueprintController::class, 'update']);
+    Route::get('assessments/{assessment}/coverage', [AssessmentCoverageController::class, 'show']);
     Route::get('assessments/{assessment}/forms', [AssessmentAssemblyController::class, 'index']);
     Route::post('assessments/{assessment}/assemble', [AssessmentAssemblyController::class, 'assemble']);
     Route::post('assessments/{assessment}/forms/assemble', [AssessmentAssemblyController::class, 'assemble']);

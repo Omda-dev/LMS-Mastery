@@ -73,6 +73,121 @@ final class AssessmentGenerationBatchPlanner
     }
 
     /**
+     * Plans a generation batch strictly from the joint gaps identified by
+     * AssessmentCoverageService ($coverage['gaps']).
+     *
+     * Every gap in $coverage['gaps'] specifies an exact (topic_id, difficulty, question_type)
+     * combination with a definitive missing count. This method allocates up to batchSize
+     * directly from those joint gaps, ensuring that topic, difficulty, and question type are
+     * strictly coupled and no covered requirements are ever topped up or regenerated.
+     *
+     * Combinatorial conflicts ($coverage['conflicts']) are deliberately not converted into
+     * arbitrary requests without definitive topic/difficulty attribution; if gaps is empty,
+     * an empty plan is returned.
+     *
+     * @param  array<string, mixed>  $coverage  The return array from AssessmentCoverageService::compute()
+     * @param  int  $quotaRemaining  User's remaining generation quota
+     * @param  int  $maxPerBatch     Maximum questions allowed in a single batch (default 5)
+     */
+    public function planFromCoverage(array $coverage, int $quotaRemaining, int $maxPerBatch = 5): AssessmentGenerationBatchPlan
+    {
+        $gaps = $coverage['gaps'] ?? [];
+        if (! is_array($gaps) || empty($gaps)) {
+            return new AssessmentGenerationBatchPlan([], [], 0);
+        }
+
+        $validGaps = [];
+        $totalMissing = 0;
+        foreach ($gaps as $gap) {
+            $missing = (int) ($gap['missing'] ?? 0);
+            if ($missing > 0) {
+                $validGaps[] = $gap;
+                $totalMissing += $missing;
+            }
+        }
+
+        if ($totalMissing <= 0) {
+            return new AssessmentGenerationBatchPlan([], [], 0);
+        }
+
+        $batchSize = min(max(0, $quotaRemaining), $maxPerBatch, $totalMissing);
+        if ($batchSize <= 0) {
+            return new AssessmentGenerationBatchPlan([], [], 0);
+        }
+
+        $budget = $batchSize;
+        $topicDiffAllocations = [];
+        $typeAllocations = [];
+        $jointAllocations = [];
+
+        foreach ($validGaps as $gap) {
+            if ($budget <= 0) {
+                break;
+            }
+
+            $missing = (int) ($gap['missing'] ?? 0);
+            $take = min($missing, $budget);
+            if ($take <= 0) {
+                continue;
+            }
+
+            $topicId = (string) $gap['topic_id'];
+            $difficulty = (string) $gap['difficulty'];
+            $type = (string) $gap['question_type'];
+            $topicName = $gap['topic_name'] ?? null;
+            $requested = (int) ($gap['requested'] ?? $take);
+            $available = (int) ($gap['available'] ?? 0);
+
+            $topicDiffKey = "{$topicId}|{$difficulty}";
+            if (! isset($topicDiffAllocations[$topicDiffKey])) {
+                $topicDiffAllocations[$topicDiffKey] = [
+                    'topic_id' => $topicId,
+                    'topic_name' => $topicName,
+                    'difficulty' => $difficulty,
+                    'requested' => $requested,
+                    'approved' => $available,
+                    'pending_ai' => 0,
+                    'missing' => $missing,
+                    'take' => 0,
+                ];
+            }
+            $topicDiffAllocations[$topicDiffKey]['take'] += $take;
+
+            if (! isset($typeAllocations[$type])) {
+                $typeAllocations[$type] = [
+                    'question_type' => $type,
+                    'requested' => $requested,
+                    'approved' => $available,
+                    'pending_ai' => 0,
+                    'missing' => $missing,
+                    'take' => 0,
+                ];
+            }
+            $typeAllocations[$type]['take'] += $take;
+
+            $jointAllocations[] = [
+                'topic_id' => $topicId,
+                'topic_name' => $topicName,
+                'difficulty' => $difficulty,
+                'question_type' => $type,
+                'requested' => $requested,
+                'available' => $available,
+                'missing' => $missing,
+                'take' => $take,
+            ];
+
+            $budget -= $take;
+        }
+
+        return new AssessmentGenerationBatchPlan(
+            array_values($topicDiffAllocations),
+            array_values($typeAllocations),
+            $batchSize,
+            $jointAllocations,
+        );
+    }
+
+    /**
      * Two-pass allocation across $rows, always summing to exactly $total
      * (given $total <= sum(row.requested) across $rows — guaranteed by
      * plan() above, since $total = min(..., max(topicTotal, typeTotal)) and

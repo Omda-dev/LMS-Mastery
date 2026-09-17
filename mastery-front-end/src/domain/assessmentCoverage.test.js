@@ -10,6 +10,7 @@ import {
   describeBlueprintRequirement,
   describeCombinatorialExhaustionMessage,
   describeGapRow,
+  formatCoverageDiagnostic,
   resolveReadinessState,
 } from './assessmentCoverage'
 
@@ -373,3 +374,233 @@ describe('Assessment Builder and Form Assembly share one interpretation', () => 
     expect(formAssemblyCoverage).toEqual(assessmentBuilderCoverage)
   })
 })
+
+describe('formatCoverageDiagnostic', () => {
+  it('returns null for null or invalid inputs', () => {
+    expect(formatCoverageDiagnostic(null)).toBeNull()
+    expect(formatCoverageDiagnostic(undefined)).toBeNull()
+    expect(formatCoverageDiagnostic('')).toBeNull()
+  })
+
+  it('formats covered diagnostic with full coverage copy', () => {
+    const diagnostic = formatCoverageDiagnostic({
+      is_covered: true,
+      total_requested: 10,
+      total_eligible: 10,
+      gaps: [],
+      conflicts: [],
+      summary: { total_missing: 0, has_conflicts: false, gap_types: [] },
+    })
+
+    expect(diagnostic.isCovered).toBe(true)
+    expect(diagnostic.indicator).toBe('Blueprint coverage: Covered')
+    expect(diagnostic.summaryText).toContain('Approved questions in the Question Bank fully satisfy the blueprint requirements.')
+    expect(diagnostic.totalMissing).toBe(0)
+    expect(diagnostic.gapCount).toBe(0)
+    expect(diagnostic.conflictCount).toBe(0)
+  })
+
+  it('formats uncovered diagnostic with missing questions, gap count, and conflicts', () => {
+    const diagnostic = formatCoverageDiagnostic({
+      is_covered: false,
+      total_requested: 10,
+      total_eligible: 7,
+      gaps: [
+        { topic_id: 1, difficulty: 'easy', question_type: 'single_choice', missing: 2 },
+        { topic_id: 2, difficulty: 'hard', question_type: 'short_answer', missing: 1 },
+      ],
+      conflicts: [
+        { topic_id: 1, difficulty: 'medium', competing_types: ['single_choice', 'multiple_choice'] },
+      ],
+      summary: { total_missing: 3, has_conflicts: true, gap_types: ['single_choice', 'short_answer'] },
+    })
+
+    expect(diagnostic.isCovered).toBe(false)
+    expect(diagnostic.indicator).toBe('Blueprint coverage: 3 questions missing')
+    expect(diagnostic.totalMissing).toBe(3)
+    expect(diagnostic.gapCount).toBe(2)
+    expect(diagnostic.conflictCount).toBe(1)
+    expect(diagnostic.summaryText).toBe('Total missing: 3 • Definitive gaps: 2 • Conflicts: 1')
+  })
+
+  it('formats singular missing question count correctly without conflict text when conflicts are empty', () => {
+    const diagnostic = formatCoverageDiagnostic({
+      is_covered: false,
+      total_requested: 5,
+      total_eligible: 4,
+      gaps: [{ topic_id: 1, difficulty: 'easy', question_type: 'single_choice', missing: 1 }],
+      conflicts: [],
+      summary: { total_missing: 1, has_conflicts: false, gap_types: ['single_choice'] },
+    })
+
+    expect(diagnostic.isCovered).toBe(false)
+    expect(diagnostic.indicator).toBe('Blueprint coverage: 1 question missing')
+    expect(diagnostic.totalMissing).toBe(1)
+    expect(diagnostic.gapCount).toBe(1)
+    expect(diagnostic.conflictCount).toBe(0)
+    expect(diagnostic.summaryText).toBe('Total missing: 1 • Definitive gaps: 1')
+  })
+})
+
+describe('Backend AssessmentCoverageService integration (Phase 2d Step 2)', () => {
+  it('resolves ready to assemble when backend coverage reports is_covered: true', () => {
+    const coverage = {
+      is_covered: true,
+      gaps: [],
+      summary: { total_missing: 0 },
+    }
+    const state = resolveReadinessState(coverage, { hasBlueprint: true })
+    expect(state).toEqual({
+      ready: true,
+      blocked: false,
+      issueCount: 0,
+      label: 'Ready to assemble',
+    })
+  })
+
+  it('resolves not ready with exact issue count when backend coverage reports joint gaps', () => {
+    const coverage = {
+      is_covered: false,
+      gaps: [
+        {
+          topic_id: '1',
+          topic_name: 'Module 1',
+          difficulty: 'easy',
+          question_type: 'short_answer',
+          requested: 2,
+          available: 1,
+          missing: 1,
+          reason: 'missing_combination',
+        },
+      ],
+      summary: { total_missing: 1 },
+    }
+    const state = resolveReadinessState(coverage, { hasBlueprint: true })
+    expect(state).toEqual({
+      ready: false,
+      blocked: false,
+      issueCount: 1,
+      label: '1 issue to fix',
+    })
+
+    const rows = combinedGapRows(coverage)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      kind: 'joint',
+      topicName: 'Module 1',
+      difficulty: 'easy',
+      questionType: 'short_answer',
+      requested: 2,
+      available: 1,
+      missing: 1,
+    })
+    expect(describeGapRow(rows[0])).toBe('1 more approved Easy Short Answer question is required for Module 1.')
+  })
+
+  it('maps multi-group/multi-form multiplied requirements directly from backend coverage', () => {
+    const multiFormCoverage = {
+      is_covered: false,
+      total_requested: 6,
+      total_eligible: 3,
+      gaps: [
+        {
+          topic_id: '1',
+          topic_name: 'Module 1',
+          difficulty: 'easy',
+          question_type: 'single_choice',
+          requested: 6,
+          available: 3,
+          missing: 3,
+        },
+      ],
+      summary: {
+        total_missing: 3,
+        assigned_groups_count: 3,
+        form_count: 3,
+      },
+    }
+    const state = resolveReadinessState(multiFormCoverage, { hasBlueprint: true })
+    expect(state).toEqual({
+      ready: false,
+      blocked: false,
+      issueCount: 3,
+      label: '3 issues to fix',
+    })
+    const rows = combinedGapRows(multiFormCoverage)
+    expect(rows[0].requested).toBe(6)
+    expect(rows[0].available).toBe(3)
+    expect(rows[0].missing).toBe(3)
+  })
+
+  it('blocks readiness and provides clear labels during loading and error states', () => {
+    expect(resolveReadinessState(null, { hasBlueprint: true, loading: true })).toEqual({
+      ready: false,
+      blocked: true,
+      issueCount: null,
+      label: 'Checking coverage…',
+    })
+
+    expect(resolveReadinessState(null, { hasBlueprint: true, error: true })).toEqual({
+      ready: false,
+      blocked: true,
+      issueCount: null,
+      label: 'Coverage check failed',
+    })
+  })
+
+  it('attaches pending AI cells to joint gaps and formats awaiting review note', () => {
+    const coverage = {
+      is_covered: false,
+      gaps: [
+        {
+          topic_id: '1',
+          topic_name: 'Module 1',
+          difficulty: 'easy',
+          question_type: 'short_answer',
+          requested: 2,
+          available: 1,
+          missing: 1,
+        },
+      ],
+      summary: { total_missing: 1 },
+    }
+    const pendingAiCells = [
+      {
+        topic_id: 1,
+        topic_name: 'Module 1',
+        difficulty: 'easy',
+        question_type: 'short_answer',
+        draft_count: 1,
+        in_review_count: 1,
+      },
+    ]
+    const rows = combinedGapRows(coverage, { pendingAiCells })
+    expect(rows[0].awaitingReview).toEqual({ draft: 1, inReview: 1 })
+    expect(describeAwaitingReview(rows[0])).toBe(
+      '1 generated Easy Short Answer question for Module 1 is still a draft, and 1 is already in Question Review.',
+    )
+  })
+
+  it('does NOT allow pending AI readiness to override coverage.is_covered === false', () => {
+    const coverage = {
+      is_covered: false,
+      gaps: [
+        {
+          topic_id: '1',
+          topic_name: 'Module 1',
+          difficulty: 'hard',
+          question_type: 'code',
+          requested: 1,
+          available: 0,
+          missing: 1,
+        },
+      ],
+      summary: { total_missing: 1 },
+    }
+    // Even if there are 10 pending AI questions, readiness remains NOT ready because is_covered is false
+    const state = resolveReadinessState(coverage, { hasBlueprint: true })
+    expect(state.ready).toBe(false)
+    expect(state.label).toBe('1 issue to fix')
+  })
+})
+

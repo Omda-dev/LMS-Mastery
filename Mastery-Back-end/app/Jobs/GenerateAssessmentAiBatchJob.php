@@ -16,8 +16,8 @@ use App\Services\AI\QuestionBankClient;
 use App\Services\AI\QuestionBankGenerationRequestBuilder;
 use App\Services\AI\QuestionBankImporter;
 use App\Services\AI\QuestionBankUserSync;
+use App\Services\Assessment\AssessmentCoverageService;
 use App\Services\Assessment\AssessmentGenerationBatchPlanner;
-use App\Services\Assessment\AssessmentGenerationGapService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -75,7 +75,7 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
     }
 
     public function handle(
-        AssessmentGenerationGapService $gapService,
+        AssessmentCoverageService $coverageService,
         AssessmentGenerationBatchPlanner $planner,
         QuestionBankGenerationRequestBuilder $builder,
         QuestionBankUserSync $userSync,
@@ -104,15 +104,58 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
             $task->update(['status' => AssessmentAiGenerationTaskStatus::RUNNING, 'started_at' => $task->started_at ?? now()]);
         }
 
-        // Always the LATEST saved blueprint, never anything captured at task
-        // start (§17) — and always freshly recomputed against the live bank
-        // state, which another generation source may have already filled
-        // some of since the last batch (§6/§16).
-        $gap = $gapService->compute($assessment);
-        if ($gap->isCovered() && $task->generated_count >= $task->initial_required) {
+        $remainingNeeded = max(0, (int) $task->initial_required - (int) $task->generated_count);
+        if ($remainingNeeded <= 0) {
             $this->complete($task);
 
             return;
+        }
+
+        // Always evaluate live joint coverage using AssessmentCoverageService —
+        // freshly recomputed against the live bank state (which manual authoring,
+        // another assessment, or an earlier batch may have already filled).
+        $coverage = $coverageService->compute($assessment);
+        if ($coverage['is_covered']) {
+            $this->complete($task);
+
+            return;
+        }
+
+        // On the first batch, if blueprint scaling (e.g. form_count or group scope) indicates
+        // a higher total requirement than initially recorded, align initial_required.
+        if ($task->generated_count === 0 && ! empty($coverage['summary']['total_missing']) && (int) $coverage['summary']['total_missing'] > (int) $task->initial_required) {
+            $task->update(['initial_required' => (int) $coverage['summary']['total_missing']]);
+            $task->initial_required = (int) $coverage['summary']['total_missing'];
+            $remainingNeeded = (int) $coverage['summary']['total_missing'];
+        }
+
+        // For multi-batch tasks where earlier batches imported questions as IN_REVIEW,
+        // AssessmentCoverageService (which only counts APPROVED questions) will still report
+        // those slots as missing. Adjust coverage gaps by offsetting the already-generated count
+        // so subsequent batches do not re-generate the same slots.
+        $adjustedCoverage = $coverage;
+        if ($task->generated_count > 0 && ! empty($adjustedCoverage['gaps'])) {
+            $toSkip = (int) $task->generated_count;
+            $adjustedGaps = [];
+            foreach ($adjustedCoverage['gaps'] as $gap) {
+                $gapMissing = (int) ($gap['missing'] ?? 0);
+                if ($toSkip >= $gapMissing) {
+                    $toSkip -= $gapMissing;
+                    continue;
+                }
+                if ($toSkip > 0) {
+                    $gap['missing'] = $gapMissing - $toSkip;
+                    $toSkip = 0;
+                }
+                $adjustedGaps[] = $gap;
+            }
+            $adjustedCoverage['gaps'] = $adjustedGaps;
+
+            if (empty($adjustedGaps)) {
+                $this->complete($task);
+
+                return;
+            }
         }
 
         $userId = (int) $task->user_id;
@@ -123,21 +166,16 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
             return;
         }
 
-        $remainingNeeded = max(0, $task->initial_required - $task->generated_count);
-        $plan = $planner->plan($gap, $quotaStatus['remaining'], 5, $remainingNeeded);
+        $plan = $planner->planFromCoverage($adjustedCoverage, min($quotaStatus['remaining'], $remainingNeeded), 5);
         if ($plan->isEmpty()) {
-            // Planner-fix audit note: given !isCovered() (checked above,
-            // guarantees max(topicTotal, typeTotal) > 0) and quotaRemaining
-            // > 0 (checked above) and maxPerBatch's constant default of 5,
-            // AssessmentGenerationBatchPlanner::plan() can no longer return
-            // an empty plan from this call site — batchSize is always
-            // min(three positive numbers). This branch is kept only as a
-            // defensive fallback for a genuinely unresolvable future case
-            // (e.g. a caller passing maxPerBatch=0), never expected to fire
-            // in normal operation; if it ever does, it is never retried.
+            $hasConflicts = ! empty($coverage['conflicts'] ?? []);
+            $errorMessage = $hasConflicts
+                ? 'Remaining blueprint coverage has an unresolved combinatorial conflict between question types and difficulty/topic slots that cannot currently be translated into deterministic AI generation requirements. Adjust the blueprint distribution or add matching questions manually.'
+                : 'Remaining blueprint coverage could not be resolved by AI generation alone. Add matching questions manually or adjust the blueprint distribution.';
+
             $task->update([
                 'status' => AssessmentAiGenerationTaskStatus::FAILED,
-                'last_error' => 'Remaining blueprint coverage could not be resolved by AI generation alone. Add matching questions manually or adjust the blueprint distribution.',
+                'last_error' => $errorMessage,
                 'next_batch_at' => null,
             ]);
 
@@ -206,7 +244,7 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
             return;
         }
 
-        $result = $importer->import($aiResponse, $genPlan, $user, QuestionStatus::APPROVED);
+        $result = $importer->import($aiResponse, $genPlan, $user, QuestionStatus::IN_REVIEW);
 
         // Only what the AI actually generated is ever "spent" — release
         // whatever it fell short of the reservation by (§11/§13). Uses
@@ -220,7 +258,7 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
             $quota->release($userId, $shortfall, $reservation['reset_at']);
         }
 
-        if ($result->isEmpty()) {
+        if ($result->isEmpty() || $result->importedCount() <= 0) {
             // AI produced content but none of it was importable (unsupported
             // type / mapping failure / etc.) — not fatal on its own (§13),
             // but must not loop unboundedly; reuses the same bounded
@@ -230,13 +268,24 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
             return;
         }
 
+        $newGeneratedCount = (int) $task->generated_count + $result->importedCount();
         $task->update([
-            'generated_count' => $task->generated_count + $result->importedCount(),
+            'generated_count' => $newGeneratedCount,
             'consecutive_failures' => 0,
         ]);
 
-        $nextGap = $gapService->compute($assessment->fresh());
-        if ($nextGap->isCovered() && $task->fresh()->generated_count >= $task->initial_required) {
+        // Generated questions are imported as IN_REVIEW to preserve human review.
+        // Once the required number of questions has been generated and imported,
+        // the background generation task is complete. It does NOT wait for reviewer approval
+        // or for AssessmentCoverageService to report is_covered.
+        if ($newGeneratedCount >= (int) $task->initial_required) {
+            $this->complete($task);
+
+            return;
+        }
+
+        $nextCoverage = $coverageService->compute($assessment->fresh());
+        if ($nextCoverage['is_covered']) {
             $this->complete($task);
 
             return;

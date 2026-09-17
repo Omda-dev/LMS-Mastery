@@ -1,6 +1,6 @@
 import { BookOpen, Boxes, ChevronDown, ChevronRight, ClipboardList, Database, Play, RefreshCw, TriangleAlert, Users } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { assembleForms, getBankReadiness, getBlueprint, getGroupForms, listForms, listManagedAssessments, updateFormMarks, updateGroupForms, updateManagedAssessment } from '../api/assessmentCore'
+import { assembleForms, getAssessmentCoverage, getBankReadiness, getBlueprint, getGroupForms, listForms, listManagedAssessments, updateFormMarks, updateGroupForms, updateManagedAssessment } from '../api/assessmentCore'
 import { QuestionAnswerKey } from '../components/question-bank'
 import { DetailSkeleton, EmptyState, PageIntro, Panel, Pill, SectionHeader } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
@@ -9,7 +9,6 @@ import { useUser } from '../context/UserContext'
 import { applyOptionOrder, DIFFICULTY_LABELS, QUESTION_TYPE_LABELS } from '../domain/assessment'
 import {
   combinedGapRows,
-  computePoolCoverage,
   describeAssemblyFailure,
   describeAwaitingReview,
   describeCombinatorialExhaustionMessage,
@@ -356,6 +355,10 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const canReachReview = isPageAllowed(activeRole, 'question-review')
   const [assessments, setAssessments] = useState([])
   const [selectedId, setSelectedId] = useState(pageParams?.assessmentId || pageParams?.assessment_id || '')
+  useEffect(() => {
+    const nextId = pageParams?.assessmentId || pageParams?.assessment_id
+    if (nextId) setSelectedId(nextId)
+  }, [pageParams?.assessmentId, pageParams?.assessment_id])
   const [forms, setForms] = useState([])
   const [blueprint, setBlueprint] = useState(null)
   const [readiness, setReadiness] = useState([])
@@ -406,6 +409,9 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const [editValues, setEditValues] = useState({})
   const [savingMarks, setSavingMarks] = useState(false)
   const [marksError, setMarksError] = useState('')
+  const [coverage, setCoverage] = useState(null)
+  const [coverageLoading, setCoverageLoading] = useState(false)
+  const [coverageError, setCoverageError] = useState('')
 
   const loadBase = useCallback(async () => {
     setLoading(true)
@@ -442,6 +448,27 @@ export default function FormAssembly({ onNavigate, pageParams }) {
     } catch (failure) { setGroupFormsError(failure.message) }
   }, [])
 
+  const loadCoverage = useCallback(async (id) => {
+    if (!id) {
+      setCoverage(null)
+      setCoverageError('')
+      setCoverageLoading(false)
+      return
+    }
+    setCoverageLoading(true)
+    setCoverageError('')
+    try {
+      const data = await getAssessmentCoverage(id)
+      setCoverage(data)
+      setCoverageError('')
+    } catch (failure) {
+      setCoverage(null)
+      setCoverageError(failure.message || 'Failed to load assessment coverage')
+    } finally {
+      setCoverageLoading(false)
+    }
+  }, [])
+
   const refreshReadiness = useCallback(async () => {
     try {
       const data = await getBankReadiness()
@@ -451,18 +478,58 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   }, [])
 
   useEffect(() => {
-    if (!selectedId) { setForms([]); setBlueprint(null); setGroupForms({ groups: [], mappings: [] }); setPendingMappings({}); return }
-    setGap(null); setChecks(null); setMessage('')
+    if (!selectedId) {
+      setForms([])
+      setBlueprint(null)
+      setGroupForms({ groups: [], mappings: [] })
+      setPendingMappings({})
+      setCoverage(null)
+      setCoverageError('')
+      setCoverageLoading(false)
+      return
+    }
+    setGap(null)
+    setChecks(null)
+    setMessage('')
+    setCoverage(null)
+    setCoverageError('')
+
     loadForms(selectedId)
     loadGroupForms(selectedId)
     getBlueprint(selectedId).then((data) => setBlueprint(data && Array.isArray(data.rows) && data.rows.length ? data : null)).catch(() => setBlueprint(null))
+
+    let active = true
+    setCoverageLoading(true)
+    getAssessmentCoverage(selectedId)
+      .then((data) => {
+        if (!active) return
+        setCoverage(data)
+        setCoverageError('')
+      })
+      .catch((failure) => {
+        if (!active) return
+        setCoverage(null)
+        setCoverageError(failure.message || 'Failed to load assessment coverage')
+      })
+      .finally(() => {
+        if (active) {
+          setCoverageLoading(false)
+        }
+      })
+
+    return () => {
+      active = false
+    }
   }, [selectedId, loadForms, loadGroupForms])
 
   useEffect(() => {
-    const onFocus = () => refreshReadiness()
+    const onFocus = () => {
+      refreshReadiness()
+      if (selectedId) loadCoverage(selectedId)
+    }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [refreshReadiness])
+  }, [refreshReadiness, selectedId, loadCoverage])
 
   const selected = useMemo(() => assessments.find((item) => String(item.id) === String(selectedId)), [assessments, selectedId])
 
@@ -478,14 +545,24 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const assignedGroupCount = selected?.groups?.length || 0
   const requiredFormCount = assignedGroupCount > 0 ? assignedGroupCount : (selected?.form_count || 1)
 
-  const resolveTopicName = useCallback((topicId) => (blueprint?.rows || []).find((r) => String(r.topic_id) === String(topicId))?.topic_name, [blueprint])
-  const coverage = useMemo(() => computePoolCoverage(blueprint, readiness, { resolveTopicName, pendingAiCells: pendingAi }), [blueprint, readiness, pendingAi, resolveTopicName])
-  const gapRows = useMemo(() => combinedGapRows(coverage), [coverage])
-  const readinessState = useMemo(() => resolveReadinessState(coverage, { hasBlueprint: Boolean(blueprint) }), [coverage, blueprint])
+  const coverageWithTotalMarks = useMemo(() => {
+    if (!coverage) return null
+    return { ...coverage, totalMarks: blueprint?.total_marks }
+  }, [coverage, blueprint])
+
+  const gapRows = useMemo(() => combinedGapRows(coverage, { pendingAiCells: pendingAi }), [coverage, pendingAi])
+  const readinessState = useMemo(
+    () => resolveReadinessState(coverage, {
+      hasBlueprint: Boolean(blueprint),
+      loading: coverageLoading,
+      error: Boolean(coverageError),
+    }),
+    [coverage, blueprint, coverageLoading, coverageError],
+  )
   // Section C: the ONE place a failed assemble() call is interpreted — see
   // describeAssemblyFailure()'s docblock for why this can never again
   // disagree with the Blueprint Coverage table below.
-  const assemblyFailure = useMemo(() => (gap ? describeAssemblyFailure(coverage, gap) : null), [gap, coverage])
+  const assemblyFailure = useMemo(() => (gap ? describeAssemblyFailure(coverageWithTotalMarks, gap) : null), [gap, coverageWithTotalMarks])
 
   const set = (key) => (event) => setOptions((current) => ({ ...current, [key]: event.target.type === 'checkbox' ? event.target.checked : event.target.value }))
 
@@ -534,6 +611,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
         loadGroupForms(selectedId)
       }
       refreshReadiness()
+      if (selectedId) loadCoverage(selectedId)
     } catch (failure) {
       // Section C: store the raw details untouched — `assemblyFailure`
       // (derived above via describeAssemblyFailure) is the only place this
@@ -675,15 +753,22 @@ export default function FormAssembly({ onNavigate, pageParams }) {
               <div className="space-y-3 p-5 sm:p-6">
                 {!blueprint ? (
                   <EmptyState icon={Database} title="No saved blueprint" description="Save a complete blueprint for this assessment in Assessment Builder to check approved pool coverage." />
-                ) : !coverage ? (
+                ) : coverageLoading ? (
+                  <p className="text-[11px] font-semibold text-slate-400">Checking blueprint coverage…</p>
+                ) : coverageError ? (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                    <div className="flex items-center gap-1.5 font-bold"><TriangleAlert size={13} /> Coverage check failed</div>
+                    <p className="mt-1">{coverageError}</p>
+                  </div>
+                ) : !coverage || (coverage.total_requested === 0 && (!coverage.gaps || coverage.gaps.length === 0)) ? (
                   <p className="text-[11px] font-semibold text-slate-400">Blueprint has no rows yet.</p>
                 ) : (
                   <>
                     <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                      <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">Requested: {coverage.totalRequested}</span>
-                      <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">Approved coverage: {coverage.totalCovered}</span>
-                      <span className={`rounded-lg border px-2 py-1 font-bold ${coverage.covered ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
-                        {coverage.covered ? 'Approved pool covers every blueprint requirement' : `${coverage.gapCount} coverage gap${coverage.gapCount === 1 ? '' : 's'}`}
+                      <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">Requested: {coverage.total_requested ?? coverage.totalRequested ?? 0}</span>
+                      <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">Approved coverage: {coverage.total_eligible ?? coverage.totalCovered ?? 0}</span>
+                      <span className={`rounded-lg border px-2 py-1 font-bold ${(coverage.is_covered ?? coverage.covered) ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
+                        {(coverage.is_covered ?? coverage.covered) ? 'Approved pool covers every blueprint requirement' : `${gapRows.length} coverage gap${gapRows.length === 1 ? '' : 's'}`}
                       </span>
                     </div>
 
@@ -765,7 +850,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                   <>
                     <button
                       onClick={assemble}
-                      disabled={busy || !selectedId || !readinessState.ready}
+                      disabled={busy || !selectedId || !readinessState.ready || coverageLoading || Boolean(coverageError)}
                       title={!readinessState.ready ? readinessState.label : undefined}
                       // Section E: branded disabled state (muted burgundy),
                       // never a generic gray — same pattern as the Submit

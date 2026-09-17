@@ -8,6 +8,7 @@ use App\Models\AssemblyRun;
 use App\Models\Assessment;
 use App\Models\AssessmentDeliveryScope;
 use App\Models\AssessmentForm;
+use App\Models\AssessmentFormQuestion;
 use App\Models\Attempt;
 use App\Models\ItemExposure;
 use App\Models\Question;
@@ -144,12 +145,35 @@ class DeterministicAssemblyService
                 // property value on null" rather than being passed over.
                 // difficulty and topic_id were already excluded here; type was
                 // not.
-                $questions = Question::query()
+                $questionsQuery = Question::query()
                     ->where('status', QuestionStatus::APPROVED->value)
                     ->whereNotNull('type')
                     ->whereNotNull('difficulty')
-                    ->whereNotNull('topic_id')
-                    ->get();
+                    ->whereNotNull('topic_id');
+
+                // Group-scoped question reuse exclusion: when an assessment is
+                // assigned to one or more groups, exclude any question that has
+                // already been used in ANY previous assessment belonging to the
+                // same group(s). The current assessment itself is ignored so
+                // re-assembly does not lock out its own questions.
+                $assignedGroupIds = $assessment->groups()->pluck('groups.id');
+                if ($assignedGroupIds->isNotEmpty()) {
+                    $usedQuestionIds = AssessmentFormQuestion::query()
+                        ->whereHas('form', function ($formQuery) use ($assessment, $assignedGroupIds) {
+                            $formQuery->where('assessment_id', '!=', $assessment->id)
+                                ->whereHas('assessment.groups', function ($groupQuery) use ($assignedGroupIds) {
+                                    $groupQuery->whereIn('groups.id', $assignedGroupIds);
+                                });
+                        })
+                        ->distinct()
+                        ->pluck('question_id');
+
+                    if ($usedQuestionIds->isNotEmpty()) {
+                        $questionsQuery->whereNotIn('id', $usedQuestionIds);
+                    }
+                }
+
+                $questions = $questionsQuery->get();
                 $exposure = ItemExposure::query()
                     ->where('delivery_scope_id', $scope->id)
                     ->selectRaw('question_id, count(*) as aggregate')

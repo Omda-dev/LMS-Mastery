@@ -169,6 +169,9 @@ export const fetchAssessmentAiGeneration = async (assessmentId) =>
 export const cancelAssessmentAiGeneration = async (assessmentId) =>
   withMessage(await apiRequest(`/api/assessments/${assessmentId}/ai-generation/cancel`, { method: 'POST' }))
 
+export const getAssessmentCoverage = async (assessmentId) =>
+  unwrapData(await apiRequest(`/api/assessments/${assessmentId}/coverage`))
+
 // Integration-audit Step 6: proxies the AI Question Bank's own deterministic
 // mark-allocation algorithm (POST /api/questions/allocate-marks -> AI's
 // POST /api/question-bank/allocate-marks). Laravel/frontend never

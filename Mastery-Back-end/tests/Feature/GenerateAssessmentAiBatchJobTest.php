@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\QuestionStatus;
 use App\Enums\RoleEnum;
 use App\Exceptions\AiGenerationQuotaExceededException;
 use App\Jobs\GenerateAssessmentAiBatchJob;
@@ -10,10 +11,13 @@ use App\Models\AcademicScopeAssignment;
 use App\Models\Assessment;
 use App\Models\AssessmentAiGenerationTask;
 use App\Models\AssessmentBlueprint;
+use App\Models\AssessmentForm;
+use App\Models\Group;
 use App\Models\Question;
 use App\Models\Topic;
 use App\Models\User;
 use App\Services\AI\AiGenerationQuotaService;
+use App\Services\Assessment\AssessmentCoverageService;
 use App\Services\Assessment\AssessmentGenerationGapService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
@@ -430,5 +434,408 @@ class GenerateAssessmentAiBatchJobTest extends TestCase
         $this->assertSame(1, $task->generated_count);
         $this->assertSame(0, app(AssessmentGenerationGapService::class)->compute($task->assessment)->displayRemaining());
         Http::assertSent(fn ($request) => $request->data()['question_type_counts'] === ['true_false' => 1]);
+    }
+
+    // --- Phase 2b Coverage-driven Job Tests ---
+
+    // A. Exact joint gap
+    public function test_job_requests_only_exact_missing_joint_requirements(): void
+    {
+        $user = $this->instructor();
+
+        // 2 Easy Single Choice
+        for ($i = 0; $i < 2; $i++) {
+            Question::create([
+                'created_by' => $user->id, 'topic_id' => $this->topic->id, 'type' => 'single_choice',
+                'difficulty' => 'easy', 'language' => 'en', 'source' => 'human', 'content' => "Easy SC {$i}",
+                'options' => ['A', 'B'], 'correct_answer' => ['correct' => 'A'], 'mark' => 1, 'default_points' => 1,
+                'status' => 'approved',
+            ]);
+        }
+        // 1 Easy Short Answer
+        Question::create([
+            'created_by' => $user->id, 'topic_id' => $this->topic->id, 'type' => 'short_answer',
+            'difficulty' => 'easy', 'language' => 'en', 'source' => 'human', 'content' => 'Easy SA',
+            'options' => null, 'correct_answer' => ['model_answer' => 'Answer'], 'mark' => 1, 'default_points' => 1,
+            'status' => 'approved',
+        ]);
+        // 1 Hard Open Response
+        Question::create([
+            'created_by' => $user->id, 'topic_id' => $this->topic->id, 'type' => 'open_response',
+            'difficulty' => 'hard', 'language' => 'en', 'source' => 'human', 'content' => 'Hard OR',
+            'options' => null, 'correct_answer' => ['model_answer' => 'Answer'], 'mark' => 1, 'default_points' => 1,
+            'status' => 'approved',
+        ]);
+
+        // Blueprint: 4 Easy, 1 Hard on Topic. Types: 2 Single Choice, 2 Short Answer, 1 Open Response
+        $task = $this->taskFor(
+            $user,
+            required: 5,
+            rowOverrides: ['easy_count' => 4, 'medium_count' => 0, 'hard_count' => 1],
+            typeCounts: ['single_choice' => 2, 'short_answer' => 2, 'open_response' => 1],
+        );
+
+        $this->fakeQbSequence([1]);
+        $this->runBatch($task);
+
+        // Assert payload sent to Question Bank requests ONLY:
+        // Easy = 1, short_answer = 1, affected topic only.
+        Http::assertSent(function ($request) {
+            $data = $request->data();
+            $modules = $data['modules'];
+            $types = $data['question_type_counts'];
+
+            $mod1 = collect($modules)->firstWhere('module_id', '1');
+            $this->assertNotNull($mod1);
+            $this->assertSame(1, $mod1['easy']);
+            $this->assertSame(0, $mod1['normal']);
+            $this->assertSame(0, $mod1['hard']);
+
+            $this->assertSame(['short_answer' => 1], $types);
+
+            return true;
+        });
+    }
+
+    // B. Group-scoped reuse: reused question is excluded, driving AI generation for missing slot
+    public function test_group_scoped_reuse_triggers_generation_for_uncovered_group(): void
+    {
+        $user = $this->instructor();
+        $groupA = Group::query()->create(['name' => 'Cohort A', 'status' => 'active']);
+
+        $q = Question::create([
+            'created_by' => $user->id, 'topic_id' => $this->topic->id, 'type' => 'single_choice',
+            'difficulty' => 'easy', 'language' => 'en', 'source' => 'human', 'content' => 'Used Q in Group A',
+            'options' => ['A', 'B'], 'correct_answer' => ['correct' => 'A'], 'mark' => 1, 'default_points' => 1,
+            'status' => 'approved',
+        ]);
+
+        // Assessment 1 for Group A used Q in an AssessmentForm
+        $prevAssessment = $this->taskFor($user, required: 1)->assessment;
+        $prevAssessment->groups()->sync([$groupA->id]);
+        $form = AssessmentForm::create([
+            'assessment_id' => $prevAssessment->id, 'form_index' => 1, 'version' => 'A', 'status' => 'ready',
+        ]);
+        $form->formQuestions()->create([
+            'question_id' => $q->id, 'position' => 1, 'points' => 1,
+            'question_snapshot' => ['type' => 'single_choice', 'difficulty' => 'easy'],
+        ]);
+
+        // New Assessment for Group A requires 1 easy single_choice
+        $task = $this->taskFor($user, required: 1);
+        $task->assessment->groups()->sync([$groupA->id]);
+
+        $this->fakeQbSequence([1]);
+        $this->runBatch($task);
+
+        // Generation must be dispatched because Q was excluded for Group A
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->data()['question_type_counts'] === ['single_choice' => 1]);
+    }
+
+    // C. Different group: question remains eligible for Group B so coverage is complete and no-ops
+    public function test_different_group_remains_covered_and_job_completes_without_generating(): void
+    {
+        $user = $this->instructor();
+        $groupA = Group::query()->create(['name' => 'Cohort A', 'status' => 'active']);
+        $groupB = Group::query()->create(['name' => 'Cohort B', 'status' => 'active']);
+
+        $q = Question::create([
+            'created_by' => $user->id, 'topic_id' => $this->topic->id, 'type' => 'single_choice',
+            'difficulty' => 'easy', 'language' => 'en', 'source' => 'human', 'content' => 'Used in A, free for B',
+            'options' => ['A', 'B'], 'correct_answer' => ['correct' => 'A'], 'mark' => 1, 'default_points' => 1,
+            'status' => 'approved',
+        ]);
+
+        // Assessment 1 for Group A used Q
+        $prevAssessment = $this->taskFor($user, required: 1)->assessment;
+        $prevAssessment->groups()->sync([$groupA->id]);
+        $form = AssessmentForm::create([
+            'assessment_id' => $prevAssessment->id, 'form_index' => 1, 'version' => 'A', 'status' => 'ready',
+        ]);
+        $form->formQuestions()->create([
+            'question_id' => $q->id, 'position' => 1, 'points' => 1,
+            'question_snapshot' => ['type' => 'single_choice', 'difficulty' => 'easy'],
+        ]);
+
+        // Assessment 2 for Group B needs 1 easy single_choice -> Q is eligible -> already covered!
+        $task = $this->taskFor($user, required: 1);
+        $task->assessment->groups()->sync([$groupB->id]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status->value);
+        Http::assertNothingSent();
+        Queue::assertNothingPushed();
+    }
+
+    // D. form_count: coverage deficit scales with form_count
+    public function test_form_count_scales_generation_request_accurately(): void
+    {
+        $user = $this->instructor();
+
+        // 1 existing approved question
+        Question::create([
+            'created_by' => $user->id, 'topic_id' => $this->topic->id, 'type' => 'single_choice',
+            'difficulty' => 'easy', 'language' => 'en', 'source' => 'human', 'content' => 'Existing Q',
+            'options' => ['A', 'B'], 'correct_answer' => ['correct' => 'A'], 'mark' => 1, 'default_points' => 1,
+            'status' => 'approved',
+        ]);
+
+        // Blueprint needs 1 Easy Single Choice per form. form_count = 3 -> total needed = 3.
+        // 1 exists -> missing = 2.
+        $task = $this->taskFor($user, required: 1);
+        $task->assessment->update(['form_count' => 3]);
+
+        $this->fakeQbSequence([2]);
+        $this->runBatch($task);
+
+        Http::assertSent(fn ($request) => $request->data()['question_type_counts'] === ['single_choice' => 2]);
+    }
+
+    // E. Completion after import: task completes when generated questions satisfy coverage, without extra dispatch
+    public function test_completion_after_import_does_not_dispatch_unnecessary_second_batch(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 2);
+        // Generates 2 questions in 1 batch, which completely satisfies the 2 required
+        $this->fakeQbSequence([2]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status->value);
+        $this->assertNotNull($task->completed_at);
+        $this->assertSame(2, $task->generated_count);
+        Queue::assertNothingPushed();
+    }
+
+    // F. Conflicts only: fails cleanly with diagnostic message when gaps=[] and conflicts exist
+    public function test_conflicts_only_fails_cleanly_without_inventing_requests(): void
+    {
+        $user = $this->instructor();
+
+        // Topic B in same diploma
+        $topicB = Topic::query()->create([
+            'name' => 'Topic B', 'diploma_node_id' => $this->diploma->id,
+            'kind' => 'topic', 'status' => 'active', 'display_order' => 2,
+        ]);
+        DB::table('modules')->insert(['diploma_id' => 'ai', 'module_id' => 2, 'module_name' => 'Topic B', 'updated_at' => now()]);
+        DB::table('sessions_chatbot')->insert(['diploma_id' => 'ai', 'module_id' => 2, 'session_id' => '2_0', 'session_name' => 'B', 'updated_at' => now()]);
+
+        // Assessment with 2 topics: Topic 1 (Easy 1), Topic 2 (Easy 1).
+        // Types: Single Choice = 1, True False = 1.
+        // Bank: 0 questions.
+        // Bipartite Max-Flow has 2 active slots and 2 active types with 0 available -> arbitrary pairing / conflict!
+        $assessment = Assessment::query()->create([
+            'title' => 'Conflict Assessment', 'type' => 'course_exam', 'form_count' => 1,
+            'created_by' => $user->id, 'is_graded' => true, 'status' => 'draft',
+        ]);
+        $blueprint = AssessmentBlueprint::query()->create(['assessment_id' => $assessment->id, 'total_marks' => 20]);
+        $blueprint->rows()->create(['topic_id' => $this->topic->id, 'easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0, 'session_ids' => []]);
+        $blueprint->rows()->create(['topic_id' => $topicB->id, 'easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0, 'session_ids' => []]);
+        $blueprint->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 1]);
+        $blueprint->typeCounts()->create(['question_type' => 'true_false', 'item_count' => 1]);
+
+        $task = AssessmentAiGenerationTask::query()->create([
+            'assessment_id' => $assessment->id,
+            'user_id' => $user->id,
+            'status' => 'queued',
+            'initial_required' => 2,
+            'generated_count' => 0,
+            'consecutive_failures' => 0,
+        ]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('failed', $task->status->value);
+        $this->assertNull($task->next_batch_at);
+        $this->assertStringContainsString('unresolved combinatorial conflict', $task->last_error);
+
+        Http::assertNothingSent();
+        Queue::assertNothingPushed();
+    }
+
+    // --- Phase 2e Step 1: Import as IN_REVIEW Tests ---
+
+    // Test A: imports as IN_REVIEW (not APPROVED)
+    public function test_imports_as_in_review_and_not_approved(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor(
+            $user,
+            required: 1,
+            rowOverrides: ['easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0],
+            typeCounts: ['open_response' => 1],
+        );
+
+        $this->fakeQbSequence([1]);
+        $this->runBatch($task);
+
+        $question = Question::query()->where('source', 'ai')->first();
+        $this->assertNotNull($question);
+        $this->assertSame(QuestionStatus::IN_REVIEW, $question->status);
+        $this->assertNotSame(QuestionStatus::APPROVED, $question->status);
+    }
+
+    // Test B: task completes after generation without waiting for coverage.is_covered
+    public function test_task_completes_after_generation_without_waiting_for_coverage(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 1);
+        $this->fakeQbSequence([1]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame(1, $task->generated_count);
+        $this->assertSame('completed', $task->status->value);
+        $this->assertNotNull($task->completed_at);
+    }
+
+    // Test C: coverage remains false without causing another generation or dispatch
+    public function test_coverage_remains_false_without_causing_another_generation(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 1);
+        $this->fakeQbSequence([1]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status->value);
+
+        // Coverage is still false because the generated question is IN_REVIEW, not APPROVED
+        $coverage = app(AssessmentCoverageService::class)->compute($task->assessment);
+        $this->assertFalse($coverage['is_covered']);
+
+        // Verifies no self-dispatch occurred and no second AI request occurred
+        Queue::assertNothingPushed();
+        Http::assertSentCount(1);
+    }
+
+    // Test D: multi-batch generation generates exact remainder and completes with no third batch
+    public function test_multi_batch_generation_generates_exact_remainder_and_completes(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 7);
+        $this->fakeQbSequence([5, 2]);
+
+        // Batch 1: generates 5, quota depleted for this window -> waiting_for_quota
+        $this->runBatch($task);
+        $task->refresh();
+        $this->assertSame(5, $task->generated_count);
+        $this->assertSame('waiting_for_quota', $task->status->value);
+
+        // Fast-forward quota reset window
+        Carbon::setTestNow(Carbon::now()->addSeconds(61));
+
+        // Batch 2: remaining needed is 2 (7 - 5), generates only 2
+        $this->runBatch($task);
+        $task->refresh();
+        $this->assertSame(7, $task->generated_count);
+        $this->assertSame('completed', $task->status->value);
+        $this->assertNotNull($task->completed_at);
+
+        // Only the batch 1 quota-wait job was pushed; no third batch was dispatched
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 1);
+        $this->assertNull($task->next_batch_at);
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($request) => ($request->data()['question_type_counts']['single_choice'] ?? 0) === 2);
+    }
+
+    // Test E: partial import increases generated_count by imported amount only
+    public function test_partial_import_increases_generated_count_by_imported_amount_only(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 3);
+
+        // AI generated 2 questions, both imported
+        Http::fake(['*/api/question-bank/generate' => Http::response([
+            'status' => 'success', 'total_generated' => 2, 'questions' => $this->qbQuestions(2),
+        ], 201)]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        // Generated count increases by 2 only, remaining is 1
+        $this->assertSame(2, $task->generated_count);
+        $this->assertNotSame('completed', $task->status->value);
+        $this->assertSame(1, $task->initial_required - $task->generated_count);
+
+        // Dispatches next batch for remaining work (quota had 5 - 2 = 3 remaining)
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, fn ($job) => $job->taskId === $task->id && $job->delay === null);
+    }
+
+    // Test F: zero progress does not self-dispatch forever
+    public function test_zero_progress_does_not_self_dispatch_forever(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 2);
+
+        // AI returns questions that fail to import (unsupported type)
+        Http::fake(['*/api/question-bank/generate' => Http::response([
+            'status' => 'success', 'total_generated' => 2,
+            'questions' => [
+                ['id' => 'x-1', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'unsupported_poll', 'difficulty' => 'easy', 'mark' => 1, 'question_text' => 'Q1?', 'status' => 'draft'],
+                ['id' => 'x-2', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'unsupported_poll', 'difficulty' => 'easy', 'mark' => 1, 'question_text' => 'Q2?', 'status' => 'draft'],
+            ],
+        ], 201)]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame(0, $task->generated_count);
+        $this->assertSame(1, $task->consecutive_failures);
+        $this->assertSame('waiting_for_quota', $task->status->value);
+
+        // Exhaust remaining retry attempts
+        Carbon::setTestNow(Carbon::now()->addSeconds(46));
+        $this->runBatch($task);
+        Carbon::setTestNow(Carbon::now()->addSeconds(46));
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('failed', $task->status->value);
+        $this->assertSame(3, $task->consecutive_failures);
+        $this->assertNull($task->next_batch_at);
+        $this->assertStringContainsString('could not be completed after multiple attempts', $task->last_error);
+    }
+
+    // Test G: exact joint requirement preserved without fallback to single_choice
+    public function test_exact_joint_requirement_preserved_without_fallback(): void
+    {
+        $user = $this->instructor();
+
+        // Blueprint missing: 1 Easy Open Response
+        $task = $this->taskFor(
+            $user,
+            required: 1,
+            rowOverrides: ['easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0],
+            typeCounts: ['open_response' => 1],
+        );
+
+        $this->fakeQbSequence([1]);
+        $this->runBatch($task);
+
+        Http::assertSent(function ($request) {
+            $data = $request->data();
+            $modules = $data['modules'];
+            $types = $data['question_type_counts'];
+
+            $mod1 = collect($modules)->firstWhere('module_id', '1');
+            $this->assertNotNull($mod1);
+            $this->assertSame(1, $mod1['easy']);
+            $this->assertSame(0, $mod1['normal']);
+            $this->assertSame(0, $mod1['hard']);
+
+            // Must request open_response and NOT fall back to single_choice
+            $this->assertSame(['open_response' => 1], $types);
+            $this->assertArrayNotHasKey('single_choice', $types);
+
+            return true;
+        });
     }
 }

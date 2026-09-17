@@ -3,12 +3,16 @@
 namespace App\Http\Controllers\Api;
 
 use App\Enums\AssessmentAiGenerationTaskStatus;
+use App\Enums\QuestionSource;
+use App\Enums\QuestionStatus;
 use App\Exceptions\QuestionBankGenerationException;
 use App\Http\Controllers\Controller;
 use App\Jobs\GenerateAssessmentAiBatchJob;
 use App\Models\Assessment;
 use App\Models\AssessmentAiGenerationTask;
+use App\Models\Question;
 use App\Services\AI\AiGenerationQuotaService;
+use App\Services\Assessment\AssessmentCoverageService;
 use App\Services\Assessment\AssessmentGenerationGap;
 use App\Services\Assessment\AssessmentGenerationGapService;
 use App\Services\Assessment\BlueprintInspector;
@@ -33,6 +37,7 @@ class AssessmentAiGenerationController extends Controller
 {
     public function __construct(
         private readonly AssessmentGenerationGapService $gapService,
+        private readonly AssessmentCoverageService $coverageService,
         private readonly BlueprintInspector $inspector,
         private readonly AiGenerationQuotaService $quota,
     ) {
@@ -46,7 +51,7 @@ class AssessmentAiGenerationController extends Controller
         // frontend's own button-disabled logic alone.
         Gate::authorize('update', $assessment);
 
-        $assessment->loadMissing('blueprint.rows.topic', 'blueprint.typeCounts');
+        $assessment->loadMissing('blueprint.rows.topic', 'blueprint.typeCounts', 'groups');
 
         if (! $assessment->isGraded()) {
             $exception = QuestionBankGenerationException::notGraded();
@@ -84,8 +89,8 @@ class AssessmentAiGenerationController extends Controller
                 );
             }
 
-            $gap = $this->gapService->compute($assessment);
-            if ($gap->isCovered() && ! $force) {
+            $coverage = $this->coverageService->compute($assessment);
+            if ($coverage['is_covered'] && ! $force) {
                 return $this->success(
                     ['task' => null, 'covered' => true],
                     'Every blueprint slot is already covered by approved questions in the Question Bank.',
@@ -93,7 +98,72 @@ class AssessmentAiGenerationController extends Controller
                 );
             }
 
-            $initialRequired = $gap->displayRemaining();
+            $hasGaps = ! empty($coverage['gaps']) && is_array($coverage['gaps']);
+            $uncoveredMissing = null;
+
+            if ($hasGaps && ! $force) {
+                $blueprintTopicIds = $assessment->blueprint?->rows?->pluck('topic_id')->unique()->filter()->values()->all() ?? [];
+
+                $inReviewQuestions = Question::query()
+                    ->whereIn('source', [QuestionSource::AI->value, QuestionSource::AI_GENERATED->value])
+                    ->where('status', QuestionStatus::IN_REVIEW->value)
+                    ->whereIn('topic_id', $blueprintTopicIds)
+                    ->get(['id', 'topic_id', 'difficulty', 'type']);
+
+                $inReviewCounts = [];
+                foreach ($inReviewQuestions as $q) {
+                    $qTopic = (string) $q->topic_id;
+                    $qDiff = $q->difficulty instanceof \BackedEnum ? $q->difficulty->value : (string) $q->difficulty;
+                    $qType = $q->type instanceof \BackedEnum ? $q->type->value : (string) $q->type;
+                    $key = "{$qTopic}|{$qDiff}|{$qType}";
+                    $inReviewCounts[$key] = ($inReviewCounts[$key] ?? 0) + 1;
+                }
+
+                $totalMissingInGaps = 0;
+                $runningUncovered = 0;
+
+                foreach ($coverage['gaps'] as $gapItem) {
+                    $missing = (int) ($gapItem['missing'] ?? 0);
+                    if ($missing <= 0) {
+                        continue;
+                    }
+                    $totalMissingInGaps += $missing;
+                    $gapTopic = (string) $gapItem['topic_id'];
+                    $gapDiff = (string) $gapItem['difficulty'];
+                    $gapType = (string) $gapItem['question_type'];
+                    $key = "{$gapTopic}|{$gapDiff}|{$gapType}";
+
+                    $availableInReview = $inReviewCounts[$key] ?? 0;
+                    $coveredByInReview = min($missing, $availableInReview);
+                    if ($coveredByInReview > 0) {
+                        $inReviewCounts[$key] -= $coveredByInReview;
+                    }
+
+                    $runningUncovered += ($missing - $coveredByInReview);
+                }
+
+                if ($totalMissingInGaps > 0 && $runningUncovered === 0 && empty($coverage['conflicts'] ?? [])) {
+                    return $this->success(
+                        [
+                            'task' => null,
+                            'covered' => false,
+                            'awaiting_review' => true,
+                        ],
+                        'All missing requirements have already been generated and are awaiting review in the Question Review queue.',
+                        200,
+                    );
+                }
+
+                if ($totalMissingInGaps > 0) {
+                    $uncoveredMissing = $runningUncovered;
+                }
+            }
+
+            $gap = $this->gapService->compute($assessment);
+            $initialRequired = $uncoveredMissing !== null ? $uncoveredMissing : ($coverage['summary']['total_missing'] ?? 0);
+            if ($initialRequired <= 0) {
+                $initialRequired = $gap->displayRemaining();
+            }
             if ($force && $initialRequired <= 0) {
                 $initialRequired = (int) ($assessment->blueprint?->typeCounts?->sum('item_count') ?: 5);
             }

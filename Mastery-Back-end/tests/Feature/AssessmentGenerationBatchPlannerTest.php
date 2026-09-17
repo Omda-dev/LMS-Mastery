@@ -159,4 +159,223 @@ class AssessmentGenerationBatchPlannerTest extends TestCase
             );
         }
     }
+
+    // --- planFromCoverage Tests ---
+
+    // A. Exact joint gap
+    public function test_plan_from_coverage_generates_only_exact_missing_joint_requirements(): void
+    {
+        // Scenario: Blueprint requires:
+        // Easy Single Choice = 2, Easy Short Answer = 2, Hard Open Response = 1
+        // Bank has: 2 Easy SC, 1 Easy SA, 1 Hard OR
+        // Coverage gaps reports only: Easy Short Answer = 1
+        $coverage = [
+            'is_covered' => false,
+            'gaps' => [
+                [
+                    'topic_id' => 'topic-1',
+                    'topic_name' => 'Generative AI',
+                    'difficulty' => 'easy',
+                    'question_type' => 'short_answer',
+                    'requested' => 2,
+                    'available' => 1,
+                    'missing' => 1,
+                    'reason' => 'missing_combination',
+                ],
+            ],
+            'conflicts' => [],
+        ];
+
+        $planner = new AssessmentGenerationBatchPlanner();
+        $plan = $planner->planFromCoverage($coverage, quotaRemaining: 10, maxPerBatch: 5);
+
+        $this->assertFalse($plan->isEmpty());
+        $this->assertSame(1, $plan->batchSize);
+
+        // Assert topicDifficultyAllocations contains ONLY easy = 1 for topic-1
+        $this->assertCount(1, $plan->topicDifficultyAllocations);
+        $this->assertSame('topic-1', $plan->topicDifficultyAllocations[0]['topic_id']);
+        $this->assertSame('easy', $plan->topicDifficultyAllocations[0]['difficulty']);
+        $this->assertSame(1, $plan->topicDifficultyAllocations[0]['take']);
+
+        // Assert typeAllocations contains ONLY short_answer = 1
+        $this->assertCount(1, $plan->typeAllocations);
+        $this->assertSame('short_answer', $plan->typeAllocations[0]['question_type']);
+        $this->assertSame(1, $plan->typeAllocations[0]['take']);
+
+        // Assert zero unrelated types or difficulties
+        $allocatedTypes = array_column($plan->typeAllocations, 'question_type');
+        $this->assertNotContains('single_choice', $allocatedTypes);
+        $this->assertNotContains('open_response', $allocatedTypes);
+
+        $allocatedDiffs = array_column($plan->topicDifficultyAllocations, 'difficulty');
+        $this->assertNotContains('hard', $allocatedDiffs);
+        $this->assertNotContains('medium', $allocatedDiffs);
+
+        // Joint allocations property
+        $this->assertCount(1, $plan->jointAllocations);
+        $this->assertSame('short_answer', $plan->jointAllocations[0]['question_type']);
+        $this->assertSame('easy', $plan->jointAllocations[0]['difficulty']);
+        $this->assertSame('topic-1', $plan->jointAllocations[0]['topic_id']);
+        $this->assertSame(1, $plan->jointAllocations[0]['take']);
+    }
+
+    // B. Multiple joint gaps preserve pairing
+    public function test_plan_from_coverage_preserves_multiple_joint_gap_pairings(): void
+    {
+        // Gap 1: Topic A / easy / short_answer / missing 2
+        // Gap 2: Topic B / hard / single_choice / missing 1
+        $coverage = [
+            'is_covered' => false,
+            'gaps' => [
+                [
+                    'topic_id' => 'topic-A',
+                    'topic_name' => 'Topic A',
+                    'difficulty' => 'easy',
+                    'question_type' => 'short_answer',
+                    'requested' => 2,
+                    'available' => 0,
+                    'missing' => 2,
+                ],
+                [
+                    'topic_id' => 'topic-B',
+                    'topic_name' => 'Topic B',
+                    'difficulty' => 'hard',
+                    'question_type' => 'single_choice',
+                    'requested' => 1,
+                    'available' => 0,
+                    'missing' => 1,
+                ],
+            ],
+            'conflicts' => [],
+        ];
+
+        $planner = new AssessmentGenerationBatchPlanner();
+        $plan = $planner->planFromCoverage($coverage, quotaRemaining: 10, maxPerBatch: 5);
+
+        $this->assertSame(3, $plan->batchSize);
+        $this->assertSame(3, array_sum(array_column($plan->topicDifficultyAllocations, 'take')));
+        $this->assertSame(3, array_sum(array_column($plan->typeAllocations, 'take')));
+
+        // Topic A -> easy 2
+        $topicA = collect($plan->topicDifficultyAllocations)->firstWhere('topic_id', 'topic-A');
+        $this->assertNotNull($topicA);
+        $this->assertSame('easy', $topicA['difficulty']);
+        $this->assertSame(2, $topicA['take']);
+
+        // Topic B -> hard 1
+        $topicB = collect($plan->topicDifficultyAllocations)->firstWhere('topic_id', 'topic-B');
+        $this->assertNotNull($topicB);
+        $this->assertSame('hard', $topicB['difficulty']);
+        $this->assertSame(1, $topicB['take']);
+
+        // Types: short_answer 2, single_choice 1
+        $typeSA = collect($plan->typeAllocations)->firstWhere('question_type', 'short_answer');
+        $this->assertNotNull($typeSA);
+        $this->assertSame(2, $typeSA['take']);
+
+        $typeSC = collect($plan->typeAllocations)->firstWhere('question_type', 'single_choice');
+        $this->assertNotNull($typeSC);
+        $this->assertSame(1, $typeSC['take']);
+
+        // Joint allocations verification
+        $this->assertCount(2, $plan->jointAllocations);
+        $this->assertSame('topic-A', $plan->jointAllocations[0]['topic_id']);
+        $this->assertSame('easy', $plan->jointAllocations[0]['difficulty']);
+        $this->assertSame('short_answer', $plan->jointAllocations[0]['question_type']);
+        $this->assertSame(2, $plan->jointAllocations[0]['take']);
+
+        $this->assertSame('topic-B', $plan->jointAllocations[1]['topic_id']);
+        $this->assertSame('hard', $plan->jointAllocations[1]['difficulty']);
+        $this->assertSame('single_choice', $plan->jointAllocations[1]['question_type']);
+        $this->assertSame(1, $plan->jointAllocations[1]['take']);
+    }
+
+    // C. Batch limit: total missing > maxPerBatch respects maxPerBatch and quota
+    public function test_plan_from_coverage_respects_max_batch_size_and_quota(): void
+    {
+        $coverage = [
+            'is_covered' => false,
+            'gaps' => [
+                [
+                    'topic_id' => 'topic-1',
+                    'difficulty' => 'easy',
+                    'question_type' => 'short_answer',
+                    'missing' => 8,
+                ],
+            ],
+            'conflicts' => [],
+        ];
+
+        $planner = new AssessmentGenerationBatchPlanner();
+
+        // Capped by maxPerBatch = 5
+        $plan = $planner->planFromCoverage($coverage, quotaRemaining: 10, maxPerBatch: 5);
+        $this->assertSame(5, $plan->batchSize);
+        $this->assertSame(5, $plan->topicDifficultyAllocations[0]['take']);
+        $this->assertSame(5, $plan->typeAllocations[0]['take']);
+
+        // Capped by quotaRemaining = 3
+        $plan2 = $planner->planFromCoverage($coverage, quotaRemaining: 3, maxPerBatch: 5);
+        $this->assertSame(3, $plan2->batchSize);
+        $this->assertSame(3, $plan2->topicDifficultyAllocations[0]['take']);
+        $this->assertSame(3, $plan2->typeAllocations[0]['take']);
+    }
+
+    // D. Zero/empty gaps produces an empty plan
+    public function test_plan_from_coverage_returns_empty_plan_when_gaps_are_empty(): void
+    {
+        $coverage = [
+            'is_covered' => true,
+            'gaps' => [],
+            'conflicts' => [],
+        ];
+
+        $planner = new AssessmentGenerationBatchPlanner();
+        $plan = $planner->planFromCoverage($coverage, quotaRemaining: 10);
+
+        $this->assertTrue($plan->isEmpty());
+        $this->assertSame(0, $plan->batchSize);
+        $this->assertSame([], $plan->topicDifficultyAllocations);
+        $this->assertSame([], $plan->typeAllocations);
+        $this->assertSame([], $plan->jointAllocations);
+
+        // Also when gaps have missing <= 0
+        $coverageWithZeroMissing = [
+            'is_covered' => true,
+            'gaps' => [
+                ['topic_id' => 'topic-1', 'difficulty' => 'easy', 'question_type' => 'short_answer', 'missing' => 0],
+            ],
+            'conflicts' => [],
+        ];
+        $plan2 = $planner->planFromCoverage($coverageWithZeroMissing, quotaRemaining: 10);
+        $this->assertTrue($plan2->isEmpty());
+    }
+
+    // E. Conflicts only: if gaps=[] and conflicts exist, do not invent a generation request
+    public function test_plan_from_coverage_does_not_invent_request_when_only_conflicts_exist(): void
+    {
+        $coverage = [
+            'is_covered' => false,
+            'gaps' => [],
+            'conflicts' => [
+                [
+                    'reason' => 'global_type_distribution',
+                    'question_type' => 'code',
+                    'missing' => 2,
+                    'affected_topics' => ['Topic A', 'Topic B'],
+                    'message' => "Question type 'code' has an unmet quota of 2 item(s)",
+                ],
+            ],
+        ];
+
+        $planner = new AssessmentGenerationBatchPlanner();
+        $plan = $planner->planFromCoverage($coverage, quotaRemaining: 10);
+
+        $this->assertTrue($plan->isEmpty());
+        $this->assertSame(0, $plan->batchSize);
+        $this->assertSame([], $plan->topicDifficultyAllocations);
+        $this->assertSame([], $plan->typeAllocations);
+        $this->assertSame([], $plan->jointAllocations);
+    }
 }
