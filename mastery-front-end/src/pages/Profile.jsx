@@ -1,4 +1,4 @@
-import { Bell, BookOpen, Camera, Check, GraduationCap, Mail, MapPin, Phone, Save, ShieldCheck, UserRound, Users } from 'lucide-react'
+import { Bell, BookOpen, Camera, Check, GraduationCap, Mail, MapPin, Phone, Save, UserRound, Users } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { getNotificationPreferences, updateNotificationPreferences } from '../api/portal'
 import { COUNTRY_CODES } from '../auth/register/countryCodes.js'
@@ -10,7 +10,7 @@ import { normalizeRoleId, ROLE_IDS } from '../context/roles'
 const PROFILE_NAME_PATTERN = /^[A-Z][A-Za-z]*(?: [A-Z][A-Za-z]*)*$/
 const LOCATIONS = ['Maadi', 'Nasr City']
 
-const PROFILE_EDITORS = [ROLE_IDS.ACADEMIC_ADMINISTRATOR, ROLE_IDS.SYSTEM_ADMINISTRATOR]
+const PROFILE_EDITORS = [ROLE_IDS.SYSTEM_ADMINISTRATOR]
 const SCOPE_ROLES = [ROLE_IDS.STUDENT, ROLE_IDS.INSTRUCTOR]
 
 export default function Profile({ onNavigate }) {
@@ -117,7 +117,6 @@ export default function Profile({ onNavigate }) {
   return (
     <div className="animate-in">
       <PageIntro eyebrow={roleId === ROLE_IDS.ACADEMIC_ADMINISTRATOR ? undefined : 'Account and preferences'} title="My Profile" description="Manage your personal information, learning preferences, and notification settings." />
-      {!canEditProfile && <p className="mb-4 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-600"><ShieldCheck size={15} className="text-mint-500" />Profile details are managed by the academic and system administrators. You can still change your photo and notification preferences.</p>}
       {saved && <div className="fixed right-5 top-20 z-50 flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-3 text-xs font-bold text-white shadow-xl"><Check size={15} className="text-mint-400" />Changes saved</div>}
       {saveError && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{saveError}</p>}
       <div className="grid gap-6 xl:grid-cols-[300px_1fr]">

@@ -8,6 +8,7 @@ import {
   learningPathPath,
 } from '../../api/learningPath'
 import { EmptyState, ListSkeleton, Panel, Pill, ProgressBar, SectionHeader } from '../ui'
+import { useUser } from '../../context/UserContext'
 import { SessionPlayerModal } from './SessionPlayerModal'
 
 // The backend decides every one of these states. Nothing here is computed from a
@@ -96,8 +97,9 @@ const SessionRow = memo(function SessionRow({ session, onOpen, onTakeCheckpoint 
  * group id — including the cache key.
  */
 export function LearningPathPanel({ onNavigate }) {
+  const { profile } = useUser() || {}
   const [groups, setGroups] = useState([])
-  const [groupId, setGroupId] = useState('')
+  const [groupId, setGroupId] = useState(() => profile?.groupId || '')
   const [groupsError, setGroupsError] = useState('')
   const [loadingGroups, setLoadingGroups] = useState(true)
 
@@ -107,18 +109,19 @@ export function LearningPathPanel({ onNavigate }) {
       .then((items) => {
         if (cancelled) return
         setGroups(items)
-        setGroupId((current) => current || items[0]?.id || '')
+        const matched = items.find((g) => String(g.id) === String(profile?.groupId))
+          || items.find((g) => profile?.group && (g.name === profile.group || g.title === profile.group))
+          || items[0]
+        setGroupId(matched?.id || profile?.groupId || '')
       })
       .catch((failure) => { if (!cancelled) setGroupsError(learningPathErrorMessage(failure)) })
       .finally(() => { if (!cancelled) setLoadingGroups(false) })
     return () => { cancelled = true }
-  }, [])
+  }, [profile?.groupId, profile?.group])
 
   const [openSession, setOpenSession] = useState(null)
 
-  // Keyed on the group-scoped URL. Changing group changes the key, so the
-  // previous group's sessions live in a separate cache entry and can never be
-  // rendered under the new group's name.
+  // Keyed on the group-scoped URL.
   const { data: path, error, isLoading, mutate } = useSWR(
     learningPathPath(groupId),
     () => getLearningPath(groupId),
@@ -135,22 +138,16 @@ export function LearningPathPanel({ onNavigate }) {
   const sessions = path?.sessions || []
   const problem = groupsError || (error ? learningPathErrorMessage(error) : '')
   const loading = loadingGroups || isLoading
+  const activeGroup = groups.find((g) => String(g.id) === String(groupId)) || (groups.length ? groups[0] : null)
+  const groupLabel = activeGroup?.name || activeGroup?.title || profile?.group || profile?.cohort || ''
 
   return (
     <Panel>
       <SectionHeader
         title="My learning path"
         subtitle="Sessions open as your instructor releases them for your group."
-        action={groups.length > 1 ? (
-          <select
-            value={groupId}
-            onChange={(event) => setGroupId(event.target.value)}
-            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-bold text-slate-600 outline-none focus:border-slate-400"
-          >
-            {groups.map((group) => (
-              <option key={group.id} value={group.id}>{group.name || group.title}</option>
-            ))}
-          </select>
+        action={groupLabel ? (
+          <Pill tone="slate">{groupLabel}</Pill>
         ) : null}
       />
 
