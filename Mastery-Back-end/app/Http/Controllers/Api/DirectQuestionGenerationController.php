@@ -120,24 +120,34 @@ class DirectQuestionGenerationController extends Controller
         // 4. Call the service (shared client, no retry).
         try {
             $aiResponse = $this->client->generate($plan->payload, $userId);
+            $result = $this->importer->import($aiResponse, $plan, $request->user(), QuestionStatus::DRAFT);
         } catch (QuestionBankServiceException $e) {
             // The reservation must not survive a failed call — quota is only
             // ever spent for a successful generation.
             $this->quota->release($userId, $requested, $reservation['reset_at']);
 
             return $this->error($e->getMessage(), $e->status, ['reason' => $e->reason]);
+        } catch (\Throwable $e) {
+            $this->quota->release($userId, $requested, $reservation['reset_at']);
+            Log::error('[QuestionBank] unexpected direct generation failure', ['error' => $e->getMessage()]);
+
+            return $this->error('Failed to generate questions. Please try again.', 500, ['reason' => 'unexpected_error']);
         }
 
-        // 5. Import inline (shared importer, shared mapper) — DRAFT, not the
-        //    importer's IN_REVIEW default, so this batch starts in the
-        //    generation-acceptance workflow (see class docblock).
-        $result = $this->importer->import($aiResponse, $plan, $request->user(), QuestionStatus::DRAFT);
-
-        // 6. Hand back whatever the AI service did not actually generate —
-        //    `used` must reflect the real generated count, not the request.
-        $shortfall = $requested - $result->generated;
-        if ($shortfall > 0) {
-            $this->quota->release($userId, $shortfall, $reservation['reset_at']);
+        // If no questions were actually generated or imported, release the entire reservation
+        // so the user is never locked out on a blank or failed generation.
+        if ($result->generated <= 0) {
+            $this->quota->release($userId, $requested, $reservation['reset_at']);
+        } else {
+            // Hand back whatever the AI service did not actually generate —
+            // `used` must reflect the real generated count, not the request.
+            $shortfall = $requested - $result->generated;
+            if ($shortfall > 0) {
+                $this->quota->release($userId, $shortfall, $reservation['reset_at']);
+            }
+            // Cooldown starts NOW: from the moment generation successfully finishes
+            // and questions appear to the user.
+            $this->quota->startCooldown($userId, $reservation['reset_at']);
         }
 
         return $this->respondWithGeneratedQuestions($result, $request, $this->quota->status($userId));
@@ -235,11 +245,20 @@ class DirectQuestionGenerationController extends Controller
                         // direct generation must stay aligned.
                         $result = $importer->import($event, $plan, $user, QuestionStatus::DRAFT);
 
-                        // Hand back whatever the AI did not actually generate
-                        // — `used` must reflect the real generated count.
-                        $shortfall = $requested - $result->generated;
-                        if ($shortfall > 0) {
-                            $quota->release($userId, $shortfall, $resetAt);
+                        // If no questions were actually generated or imported, release the entire reservation
+                        // so the user is never locked out on a blank or failed generation.
+                        if ($result->generated <= 0) {
+                            $quota->release($userId, $requested, $resetAt);
+                        } else {
+                            // Hand back whatever the AI did not actually generate
+                            // — `used` must reflect the real generated count.
+                            $shortfall = $requested - $result->generated;
+                            if ($shortfall > 0) {
+                                $quota->release($userId, $shortfall, $resetAt);
+                            }
+                            // Cooldown starts NOW: from the moment generation successfully finishes
+                            // and questions appear to the user.
+                            $quota->startCooldown($userId, $resetAt);
                         }
 
                         $emit($this->completedEventPayload($result, $quota->status($userId)));

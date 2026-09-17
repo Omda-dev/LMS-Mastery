@@ -1,7 +1,7 @@
 import { AlertTriangle, Loader2, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { listAcademicModules } from '../../api/assessmentCore'
-import { generateQuestionsWithAi, streamQuestionsWithAi } from '../../api/questionBank'
+import { fetchAiGenerationQuota, generateQuestionsWithAi, streamQuestionsWithAi } from '../../api/questionBank'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, nestedFieldError } from '../../domain/formErrors'
 import { FieldError, Modal } from '../ui'
 import {
@@ -370,6 +370,8 @@ export function GenerateWithAiModal({ diplomas = [], topics = [], onClose, onNav
         // immediately instead of waiting on a separate refetch.
         if (failure.status === 429 && failure.errors?.quota) {
           onQuotaChange?.(failure.errors.quota)
+        } else {
+          fetchAiGenerationQuota().then((q) => onQuotaChange?.(q)).catch(() => {})
         }
         // http.js / streamQuestionsWithAi() already reduce server payloads to
         // a safe, truncated message, so no traceback or SQL text can reach
