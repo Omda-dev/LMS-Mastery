@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   BLUEPRINT_REQUIREMENT_MESSAGES,
+  blueprintItemsLabel,
   combinedGapRows,
   computePoolCoverage,
+  coverageBreakdownLabel,
   describeAssemblyFailure,
   describeAwaitingReview,
   describeBlueprintRequirement,
@@ -53,6 +55,42 @@ describe('computePoolCoverage', () => {
       { questionType: 'multiple_response', requested: 1, available: 0, missing: 1, awaitingReview: { draft: 0, inReview: 0 } },
     ])
     expect(coverage.topicDifficultyGaps).toEqual([])
+  })
+
+  it('caps available questions per type by topic difficulty slot capacity', () => {
+    const singleSlotBlueprint = {
+      total_marks: 10,
+      rows: [
+        { topic_id: 1, topic_name: 'Module 1', easy_count: 0, medium_count: 0, hard_count: 1 },
+      ],
+      type_counts: [
+        { question_type: 'true_false', item_count: 2 },
+      ],
+    }
+    const readiness = [
+      { topic_id: 1, topic_name: 'Module 1', difficulty: 'hard', question_type: 'true_false', approved_count: 2 },
+    ]
+    const coverage = computePoolCoverage(singleSlotBlueprint, readiness)
+    expect(coverage.covered).toBe(false)
+    expect(coverage.typeGaps).toEqual([
+      { questionType: 'true_false', requested: 2, available: 1, missing: 1, awaitingReview: { draft: 0, inReview: 0 } },
+    ])
+  })
+})
+
+describe('Assessment Builder coverage labels', () => {
+  it('labels the configured blueprint total without implying an AI request', () => {
+    expect(blueprintItemsLabel(7)).toBe('Blueprint items: 7')
+  })
+
+  it('describes diagnostic gaps as coverage breakdown rows, not missing questions', () => {
+    expect(coverageBreakdownLabel({ covered: false, gapCount: 7 }))
+      .toBe('7 shortage rows across coverage dimensions')
+  })
+
+  it('keeps the approved-pool message once every diagnostic row is covered', () => {
+    expect(coverageBreakdownLabel({ covered: true, gapCount: 0 }))
+      .toBe('Approved pool covers every blueprint requirement')
   })
 })
 
@@ -298,8 +336,8 @@ describe('describeGapRow', () => {
 describe('describeCombinatorialExhaustionMessage', () => {
   it('includes the exact total marks when known', () => {
     expect(describeCombinatorialExhaustionMessage(20)).toBe(
-      'Enough approved questions exist overall, but no valid combination of their assigned marks adds up to exactly 20. '
-      + 'Review the question mark values or adjust the blueprint total/distribution, then assemble again.',
+      'Approved questions exist in the bank, but no valid combination simultaneously satisfies the blueprint\'s difficulty distribution, question types, and exact total marks (20). '
+      + 'Review question types, difficulty levels, or generate additional questions with AI, then assemble again.',
     )
   })
 

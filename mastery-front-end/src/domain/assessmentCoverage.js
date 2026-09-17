@@ -82,13 +82,25 @@ export function computePoolCoverage(blueprint, readinessCells, { resolveTopicNam
     }
   }
 
+  const slotCaps = new Map()
+  for (const row of blueprint.rows) {
+    for (const [countKey, difficulty] of COVERAGE_DIFFICULTY_KEYS) {
+      const key = `${row.topic_id}|${difficulty}`
+      slotCaps.set(key, (slotCaps.get(key) || 0) + num(row[countKey]))
+    }
+  }
+
   const byType = []
   for (const tc of (blueprint.type_counts || [])) {
     const requested = num(tc.item_count)
     if (requested <= 0) continue
     const available = cells
       .filter((c) => c.question_type === tc.question_type)
-      .reduce((sum, c) => sum + num(c.approved_count), 0)
+      .reduce((sum, c) => {
+        const key = `${c.topic_id}|${c.difficulty}`
+        const cap = slotCaps.has(key) ? slotCaps.get(key) : Infinity
+        return sum + Math.min(num(c.approved_count), cap)
+      }, 0)
     byType.push({
       questionType: tc.question_type,
       requested,
@@ -127,6 +139,16 @@ export function computePoolCoverage(blueprint, readinessCells, { resolveTopicNam
     // copy (§9 of the audit) — never part of the coverage/gap math itself.
     totalMarks: num(blueprint.total_marks),
   }
+}
+
+export function blueprintItemsLabel(totalRequested) {
+  return `Blueprint items: ${num(totalRequested)}`
+}
+
+export function coverageBreakdownLabel(coverage) {
+  if (!coverage || coverage.covered) return 'Approved pool covers every blueprint requirement'
+  const plural = coverage.gapCount === 1 ? '' : 's'
+  return `${coverage.gapCount} shortage row${plural} across coverage dimensions`
 }
 
 /**
@@ -261,9 +283,9 @@ export function describeBlueprintRequirement(code) {
  * @param {?number} totalMarks
  */
 export function describeCombinatorialExhaustionMessage(totalMarks) {
-  const target = totalMarks ? `exactly ${totalMarks}` : 'this blueprint\'s exact total marks'
-  return `Enough approved questions exist overall, but no valid combination of their assigned marks adds up to ${target}. `
-    + 'Review the question mark values or adjust the blueprint total/distribution, then assemble again.'
+  const target = totalMarks ? `exact total marks (${totalMarks})` : 'this blueprint\'s exact total marks'
+  return `Approved questions exist in the bank, but no valid combination simultaneously satisfies the blueprint's difficulty distribution, question types, and ${target}. `
+    + 'Review question types, difficulty levels, or generate additional questions with AI, then assemble again.'
 }
 
 /**
