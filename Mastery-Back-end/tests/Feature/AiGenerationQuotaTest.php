@@ -347,4 +347,48 @@ class AiGenerationQuotaTest extends TestCase
         // Requested 5, AI only actually generated 2.
         $this->generate(5)->assertStatus(201)->assertJsonPath('data.quota.used', 2)->assertJsonPath('data.quota.remaining', 3);
     }
+
+    // Cooldown starts from the moment generation completes (not from request start)
+    public function test_cooldown_starts_from_generation_completion(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+
+        // Simulate that AI generation took 40 seconds
+        Http::fake(['*/api/question-bank/generate' => function () {
+            Carbon::setTestNow(Carbon::now()->addSeconds(40));
+
+            return Http::response([
+                'status' => 'success', 'total_generated' => 5, 'questions' => $this->qbQuestions(5),
+            ], 201);
+        }]);
+
+        $response = $this->generate(5)->assertStatus(201);
+        // The reset_in_seconds must be a fresh 60 seconds starting from completion, NOT 20 seconds!
+        $response->assertJsonPath('data.quota.reset_in_seconds', 60);
+
+        // Advance 59 seconds: quota is still active
+        Carbon::setTestNow(Carbon::now()->addSeconds(59));
+        $this->quotaStatus()->assertJsonPath('data.remaining', 0)->assertJsonPath('data.reset_in_seconds', 1);
+
+        // Advance 1 more second: full 60 seconds passed from completion, now reset!
+        Carbon::setTestNow(Carbon::now()->addSeconds(1));
+        $this->quotaStatus()->assertJsonPath('data.remaining', 5)->assertJsonPath('data.reset_in_seconds', 0);
+    }
+
+    // If 0 questions are generated, the quota is released completely so the button is never locked
+    public function test_zero_questions_generated_releases_quota_completely(): void
+    {
+        Sanctum::actingAs($this->instructor(), ['*']);
+        Http::fake(['*/api/question-bank/generate' => Http::response([
+            'status' => 'success', 'total_generated' => 0, 'questions' => [],
+        ], 201)]);
+
+        $this->generate(5)->assertStatus(422);
+
+        $this->quotaStatus()->assertOk()
+            ->assertJsonPath('data.used', 0)
+            ->assertJsonPath('data.remaining', 5)
+            ->assertJsonPath('data.reset_in_seconds', 0);
+    }
 }
+

@@ -104,17 +104,49 @@ class AiGenerationQuotaService
         Cache::lock($this->lockKey($userId), 10)->block(5, function () use ($userId, $count, $reservedResetAt) {
             $now = now()->getTimestamp();
             $raw = Cache::get($this->key($userId));
-            if (! is_array($raw) || (int) ($raw['reset_at'] ?? 0) !== $reservedResetAt || $now >= $reservedResetAt) {
+            if (! is_array($raw)) {
                 return;
             }
 
-            $used = max(0, (int) $raw['used'] - $count);
-            if ($used === 0) {
+            $used = max(0, (int) ($raw['used'] ?? 0) - $count);
+            if ($used === 0 || $now >= (int) ($raw['reset_at'] ?? 0)) {
                 Cache::forget($this->key($userId));
+
                 return;
             }
 
-            $this->store($userId, $used, $reservedResetAt, $now);
+            $this->store($userId, $used, (int) $raw['reset_at'], $now);
+        });
+    }
+
+    /**
+     * Starts a fresh 60-second cooldown window starting from NOW (the moment
+     * generation actually completed and questions are ready for the user),
+     * rather than ticking down while the slow AI call was in flight.
+     *
+     * @return array{limit: int, used: int, remaining: int, reset_in_seconds: int, reset_at: int}
+     */
+    public function startCooldown(int $userId, int $reservedResetAt): array
+    {
+        return Cache::lock($this->lockKey($userId), 10)->block(5, function () use ($userId, $reservedResetAt) {
+            $now = now()->getTimestamp();
+            $raw = Cache::get($this->key($userId));
+
+            if (! is_array($raw)) {
+                return $this->present($this->activeOrFreshWindow($userId, $now), $now);
+            }
+
+            $used = (int) ($raw['used'] ?? 0);
+            if ($used <= 0) {
+                Cache::forget($this->key($userId));
+
+                return $this->present(['used' => 0, 'reset_at' => $now + $this->windowSeconds(), 'active' => false], $now);
+            }
+
+            $newResetAt = $now + $this->windowSeconds();
+            $this->store($userId, $used, $newResetAt, $now);
+
+            return $this->present(['used' => $used, 'reset_at' => $newResetAt, 'active' => true], $now);
         });
     }
 
