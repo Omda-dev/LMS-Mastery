@@ -44,6 +44,44 @@ class AttemptAnswerResource extends JsonResource
             }
         }
 
+        if (! $isStudent) {
+            $prompt = $this->assessmentFormQuestion?->question_snapshot['prompt']
+                ?? $this->assessmentFormQuestion?->question?->prompt
+                ?? $this->questionVersion?->prompt
+                ?? $this->formItem?->questionVersion?->prompt;
+
+            $title = $this->assessmentFormQuestion?->question_snapshot['title']
+                ?? $this->assessmentFormQuestion?->question?->title
+                ?? $this->questionVersion?->title
+                ?? $this->formItem?->questionVersion?->title;
+
+            $qType = $this->deliveredQuestionType();
+            $aiQuestionId = $this->assessmentFormQuestion?->question?->ai_question_id;
+
+            $payload['prompt'] = $prompt;
+            $payload['question_title'] = $title;
+            $payload['question_type'] = $qType?->value;
+            $payload['max_mark'] = $this->authoritativeMaxMark();
+            $payload['is_ai_eligible'] = ! empty($aiQuestionId) && in_array($qType?->value, ['short_answer', 'open_response'], true);
+
+            $pendingProposal = $this->relationLoaded('gradeProposals')
+                ? $this->gradeProposals->first(fn ($p) => ($p->status?->value ?? $p->status) === 'pending')
+                : $this->gradeProposals()->where('status', \App\Enums\GradeProposalStatus::PENDING->value)->latest()->first();
+
+            if ($pendingProposal) {
+                $payload['pending_proposal'] = [
+                    'id' => $pendingProposal->id,
+                    'proposed_marks' => $pendingProposal->proposed_marks,
+                    'confidence' => $pendingProposal->confidence,
+                    'why' => $pendingProposal->justification,
+                    'model_version' => $pendingProposal->model_version,
+                    'created_at' => $pendingProposal->created_at?->toISOString(),
+                ];
+            } else {
+                $payload['pending_proposal'] = null;
+            }
+        }
+
         return $payload;
     }
 

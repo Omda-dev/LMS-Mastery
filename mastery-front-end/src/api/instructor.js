@@ -30,6 +30,11 @@ export const rejectGradeProposal = async (proposalId, { reason, manual_marks }) 
     body: { reason, manual_marks },
   }))
 
+export const requestAiGradeProposal = async (answerId) =>
+  unwrapRecord(await apiRequest(`/api/instructor/attempt-answers/${answerId}/request-ai-proposal`, {
+    method: 'POST',
+  }))
+
 export const getWeaknessMap = async (threshold = 60) =>
   unwrapItems(await apiRequest(`/api/instructor/mastery/weakness-map${queryString({ threshold })}`))
 

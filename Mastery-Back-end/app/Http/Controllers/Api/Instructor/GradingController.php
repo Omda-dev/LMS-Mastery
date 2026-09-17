@@ -31,7 +31,14 @@ class GradingController extends Controller
         $this->authorize('viewAny', \App\Models\GradeProposal::class);
 
         $query = AttemptAnswer::query()
-            ->with(['attempt.student.user', 'attempt.assessment', 'formItem.questionVersion'])
+            ->with([
+                'attempt.student.user',
+                'attempt.assessment',
+                'formItem.questionVersion',
+                'assessmentFormQuestion.question',
+                'questionVersion',
+                'gradeProposals' => fn ($q) => $q->where('status', \App\Enums\GradeProposalStatus::PENDING->value)->latest(),
+            ])
             ->whereIn('grading_status', [
                 GradingStatus::PENDING->value,
                 GradingStatus::REVIEW_REQUIRED->value,
@@ -145,5 +152,32 @@ class GradingController extends Controller
         );
 
         return new AttemptAnswerResource($updated);
+    }
+
+    public function requestAiProposal(
+        Request $request,
+        AttemptAnswer $answer,
+        \App\Actions\Grading\CreateGradeProposal $action,
+    ): JsonResponse {
+        $this->authorize('grade', $answer);
+
+        if (! in_array($answer->grading_status, [GradingStatus::PENDING, GradingStatus::REVIEW_REQUIRED], true)) {
+            return response()->json([
+                'message' => 'Answer is already graded or not pending review.',
+            ], 422);
+        }
+
+        $proposal = $action->handle($answer);
+
+        if (! $proposal) {
+            return response()->json([
+                'message' => 'Unable to generate AI proposal for this question (question may not be eligible, has no ai_question_id, or AI service declined).',
+            ], 422);
+        }
+
+        return $this->success(
+            new \App\Http\Resources\GradeProposalResource($proposal),
+            'AI grade proposal created successfully'
+        );
     }
 }
