@@ -32,7 +32,7 @@ import {
   remainingSummaryLabel,
   taskStatusLabel,
 } from '../domain/assessmentAiGenerationProgress'
-import { computePoolCoverage, describeAwaitingReview } from '../domain/assessmentCoverage'
+import { blueprintItemsLabel, computePoolCoverage, coverageBreakdownLabel, describeAwaitingReview } from '../domain/assessmentCoverage'
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, rowFieldError, typeCountFieldError } from '../domain/formErrors'
 import { isTopicSelectDisabled, topicSelectionState, TOPIC_SELECT_STATE } from '../components/question-bank/topicSelection'
 
@@ -1489,9 +1489,9 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
             ) : poolCoverage && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">Requested: {poolCoverage.totalRequested}</span>
+                  <span className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-slate-600">{blueprintItemsLabel(poolCoverage.totalRequested)}</span>
                   <span className={`rounded-lg border px-2 py-1 font-bold ${poolCoverage.covered ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
-                    {poolCoverage.covered ? 'Approved pool covers every blueprint requirement' : `${poolCoverage.gapCount} coverage gap${poolCoverage.gapCount === 1 ? '' : 's'}`}
+                    {coverageBreakdownLabel(poolCoverage)}
                   </span>
                 </div>
 

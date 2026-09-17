@@ -153,8 +153,11 @@ const withMessage = (payload) => ({
 // the blueprint already fully covered (a safe no-op, not an error) or when
 // no task exists yet for show(). Default axios timeout is fine here (no
 // AI_GENERATION_TIMEOUT_MS override needed — nothing here waits on the AI).
-export const startAssessmentAiGeneration = async (assessmentId) =>
-  withMessage(await apiRequest(`/api/assessments/${assessmentId}/ai-generation`, { method: 'POST' }))
+export const startAssessmentAiGeneration = async (assessmentId, payload = {}) =>
+  withMessage(await apiRequest(`/api/assessments/${assessmentId}/ai-generation`, {
+    method: 'POST',
+    body: payload,
+  }))
 
 // `{ message, task: {...} | null, quota: {...} }` — `task.remaining` is
 // always the server's live recompute (never `initial_required - generated`),
