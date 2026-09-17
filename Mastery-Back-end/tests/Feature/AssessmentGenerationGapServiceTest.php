@@ -227,4 +227,23 @@ class AssessmentGenerationGapServiceTest extends TestCase
         $this->assertTrue($gap->isCovered());
         $this->assertSame(0, $gap->displayRemaining());
     }
+
+    public function test_type_coverage_is_capped_by_slot_difficulty_capacity(): void
+    {
+        $assessment = $this->assessmentWith(
+            [['topic_id' => $this->topicA->id, 'easy_count' => 0, 'medium_count' => 0, 'hard_count' => 1, 'session_ids' => []]],
+            ['true_false' => 2],
+        );
+
+        $this->makeQuestion(['type' => 'true_false', 'difficulty' => 'hard', 'status' => 'approved']);
+        $this->makeQuestion(['type' => 'true_false', 'difficulty' => 'hard', 'status' => 'approved']);
+
+        $gap = $this->gapService()->compute($assessment);
+
+        $byType = collect($gap->typeGaps)->keyBy('question_type');
+        $this->assertSame(1, $byType['true_false']['approved']);
+        $this->assertSame(1, $byType['true_false']['missing']);
+        $this->assertFalse($gap->isCovered());
+    }
 }
+

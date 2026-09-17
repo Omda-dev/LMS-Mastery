@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\RoleEnum;
+use App\Exceptions\AiGenerationQuotaExceededException;
 use App\Jobs\GenerateAssessmentAiBatchJob;
 use App\Models\AcademicNode;
 use App\Models\AcademicScopeAssignment;
@@ -83,7 +84,9 @@ class GenerateAssessmentAiBatchJobTest extends TestCase
         $blueprint->rows()->create(array_merge([
             'topic_id' => $this->topic->id, 'easy_count' => $required, 'medium_count' => 0, 'hard_count' => 0, 'session_ids' => [],
         ], $rowOverrides));
-        $blueprint->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => $typeCounts['single_choice'] ?? $required]);
+        foreach ($typeCounts ?? ['single_choice' => $required] as $questionType => $itemCount) {
+            $blueprint->typeCounts()->create(['question_type' => $questionType, 'item_count' => $itemCount]);
+        }
 
         return AssessmentAiGenerationTask::query()->create([
             'assessment_id' => $assessment->id,
@@ -95,13 +98,13 @@ class GenerateAssessmentAiBatchJobTest extends TestCase
         ]);
     }
 
-    private function qbQuestions(int $count): array
+    private function qbQuestions(int $count, string $type = 'mcq'): array
     {
         return array_map(fn ($i) => [
             'id' => 'q-'.uniqid('', true).'-'.$i,
             'module_id' => '1', 'session_id' => '1_0',
-            'type' => 'mcq', 'difficulty' => 'easy', 'mark' => 1,
-            'question_text' => "Q{$i}?", 'answer' => 'Alpha', 'options' => ['Alpha', 'Beta'],
+            'type' => $type, 'difficulty' => 'easy', 'mark' => 1,
+            'question_text' => "Q{$i}?", 'answer' => $type === 'true_false' ? 'true' : 'Alpha', 'options' => ['Alpha', 'Beta'],
             'explanation' => 'x', 'status' => 'draft',
         ], range(1, $count));
     }
@@ -198,6 +201,29 @@ class GenerateAssessmentAiBatchJobTest extends TestCase
         Queue::assertPushed(GenerateAssessmentAiBatchJob::class, fn ($job) => $job->taskId === $task->id && $job->delay !== null);
     }
 
+    public function test_quota_reservation_race_waits_without_calling_the_ai_service(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 1);
+        $quota = \Mockery::mock(AiGenerationQuotaService::class);
+        $quota->shouldReceive('status')->once()->with((int) $user->id)->andReturn([
+            'limit' => 5, 'used' => 0, 'remaining' => 5, 'reset_in_seconds' => 0, 'reset_at' => null,
+        ]);
+        $quota->shouldReceive('reserve')->once()->with((int) $user->id, 1)
+            ->andThrow(new AiGenerationQuotaExceededException(5, 5, 0, 30));
+        $this->instance(AiGenerationQuotaService::class, $quota);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('waiting_for_quota', $task->status->value);
+        $this->assertNotNull($task->next_batch_at);
+        $this->assertSame(0, $task->generated_count);
+        $this->assertNotSame('failed', $task->status->value);
+        Http::assertNothingSent();
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, fn ($job) => $job->taskId === $task->id && $job->delay !== null);
+    }
+
     // 6 + 25 (implementation brief §11/§25). AI failure releases the reservation.
     public function test_ai_failure_releases_the_quota_reservation(): void
     {
@@ -212,6 +238,7 @@ class GenerateAssessmentAiBatchJobTest extends TestCase
         $this->assertSame('waiting_for_quota', $task->status->value);
         $this->assertSame(1, $task->consecutive_failures);
         $this->assertNotNull($task->last_error);
+        $this->assertStringContainsString('This will be retried automatically.', $task->last_error);
 
         $status = app(AiGenerationQuotaService::class)->status((int) $user->id);
         $this->assertSame(5, $status['remaining'], 'the reservation must be fully released after a transient failure');
@@ -362,5 +389,46 @@ class GenerateAssessmentAiBatchJobTest extends TestCase
         $this->assertSame('failed', $task->status->value);
         $this->assertSame(3, $task->consecutive_failures);
         $this->assertNull($task->next_batch_at);
+    }
+
+    public function test_final_transient_failure_uses_terminal_message_without_scheduling_another_retry(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 1);
+        $task->update(['consecutive_failures' => 2]);
+        Http::fake(fn () => throw new ConnectionException('cURL error 7: Failed to connect'));
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('failed', $task->status->value);
+        $this->assertSame(3, $task->consecutive_failures);
+        $this->assertNull($task->next_batch_at);
+        $this->assertStringNotContainsString('This will be retried automatically.', $task->last_error);
+        $this->assertStringContainsString('Generation could not be completed after multiple attempts.', $task->last_error);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_type_only_shortage_is_covered_after_a_successful_top_up_batch(): void
+    {
+        $user = $this->instructor();
+        $task = $this->taskFor($user, required: 1, typeCounts: ['true_false' => 1]);
+        Question::query()->create([
+            'created_by' => $user->id, 'topic_id' => $this->topic->id, 'type' => 'single_choice',
+            'difficulty' => 'easy', 'language' => 'en', 'source' => 'human', 'content' => 'Existing question',
+            'options' => ['A', 'B'], 'correct_answer' => ['correct' => 'A'], 'mark' => 1, 'default_points' => 1,
+            'status' => 'approved',
+        ]);
+        Http::fake(['*/api/question-bank/generate' => Http::response([
+            'status' => 'success', 'total_generated' => 1, 'questions' => $this->qbQuestions(1, 'true_false'),
+        ], 201)]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status->value);
+        $this->assertSame(1, $task->generated_count);
+        $this->assertSame(0, app(AssessmentGenerationGapService::class)->compute($task->assessment)->displayRemaining());
+        Http::assertSent(fn ($request) => $request->data()['question_type_counts'] === ['true_false' => 1]);
     }
 }
