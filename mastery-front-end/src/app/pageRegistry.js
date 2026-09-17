@@ -30,6 +30,7 @@ const TopicTaxonomy = lazyDefault(() => import('../pages/TopicTaxonomy'))
 const WorkPlacement = lazyDefault(() => import('../pages/WorkPlacement'))
 const GradeProposals = lazyDefault(() => import('../pages/GradeProposals'))
 const GradingQueue = lazyDefault(() => import('../pages/GradingQueue'))
+const Grading = lazyDefault(() => import('../pages/Grading'))
 const SmartGroups = lazyDefault(() => import('../pages/SmartGroups'))
 const WeaknessMap = lazyDefault(() => import('../pages/WeaknessMap'))
 const AcademicOverview = lazyNamed(() => import('../pages/workspaces/AcademicWorkspace'), 'AcademicOverview')
@@ -73,8 +74,8 @@ export const PAGE_REGISTRY = {
   'instructor-home': InstructorHome,
   'instructor-scope': InstructorScope,
   'instructor-materials': MaterialManagement,
-  'instructor-grading': GradingQueue,
-  'instructor-proposals': GradeProposals,
+  'instructor-grading': Grading,
+  'instructor-proposals': Grading,
   'instructor-mastery': WeaknessMap,
   'instructor-groups': SmartGroups,
   'instructor-session-release': SessionRelease,

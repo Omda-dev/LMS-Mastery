@@ -197,6 +197,7 @@ Route::middleware('auth:sanctum')
 
         Route::post('attempt-answers/{answer}/grade', [GradingController::class, 'grade']);
         Route::post('attempt-answers/{answer}/correct', [GradingController::class, 'correct']);
+        Route::post('attempt-answers/{answer}/request-ai-proposal', [GradingController::class, 'requestAiProposal']);
 
         Route::post('assessments/{assessment}/release-results', [AssessmentReleaseController::class, 'release']);
         Route::post('assessments/{assessment}/schedule-release', [AssessmentReleaseController::class, 'schedule']);
