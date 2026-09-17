@@ -476,7 +476,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   // never overrides or validates anything, only explains what will happen
   // the next time Assemble forms runs.
   const assignedGroupCount = selected?.groups?.length || 0
-  const requiredFormCount = assignedGroupCount > 0 ? assignedGroupCount : 1
+  const requiredFormCount = assignedGroupCount > 0 ? assignedGroupCount : (selected?.form_count || 1)
 
   const resolveTopicName = useCallback((topicId) => (blueprint?.rows || []).find((r) => String(r.topic_id) === String(topicId))?.topic_name, [blueprint])
   const coverage = useMemo(() => computePoolCoverage(blueprint, readiness, { resolveTopicName, pendingAiCells: pendingAi }), [blueprint, readiness, pendingAi, resolveTopicName])
@@ -746,7 +746,9 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                 <p className="text-[11px] font-semibold text-slate-500">
                   {assignedGroupCount > 0
                     ? `${requiredFormCount} form${requiredFormCount === 1 ? '' : 's'} will be assembled — one per assigned group.`
-                    : 'No groups are assigned — a single default form will be assembled.'}
+                    : requiredFormCount > 1
+                      ? `${requiredFormCount} equivalent forms will be assembled as configured in Assessment Settings.`
+                      : 'No groups are assigned — a single default form will be assembled.'}
                 </p>
                 <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs font-semibold text-slate-700">
                   <label className="flex items-start gap-2">

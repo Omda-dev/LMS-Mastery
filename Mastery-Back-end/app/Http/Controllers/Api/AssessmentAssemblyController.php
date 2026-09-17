@@ -117,16 +117,17 @@ class AssessmentAssemblyController extends Controller
     ): JsonResponse {
         Gate::authorize('assemble', $assessment);
 
-        // Group-specific exam versions redesign: form_count is no longer a
-        // client-editable choice — the backend is authoritative. N assigned
-        // groups -> exactly N forms (one per group, see assessment_group_forms);
-        // zero assigned groups -> 1 form, preserving the historical open/
-        // unscoped-assessment behavior exactly. Whatever form_count the
-        // request happened to send (old clients, backward compatibility) is
-        // always overridden here, never merely validated against.
+        // Group-specific exam versions: when an assessment has assigned
+        // groups, exactly N forms are assembled (one per group, matching
+        // the 1-to-1 requirement enforced by assessment_group_forms and
+        // publish()). When zero groups are assigned, the assessment uses
+        // the user-configured form count — either explicitly requested
+        // in the request payload or persisted on the assessment model.
         $options = $request->validated();
         $groupCount = $assessment->groups()->count();
-        $options['form_count'] = $groupCount > 0 ? $groupCount : 1;
+        $options['form_count'] = $groupCount > 0
+            ? $groupCount
+            : (int) ($options['form_count'] ?? $assessment->form_count ?? 1);
 
         // Phase S-1: seed is backend-owned. The normal Academic request omits
         // it entirely; the resolver reuses the persisted base seed for this

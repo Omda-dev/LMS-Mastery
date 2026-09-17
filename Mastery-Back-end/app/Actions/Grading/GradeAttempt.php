@@ -11,8 +11,8 @@ use Illuminate\Support\Facades\DB;
 
 class GradeAttempt
 {
-    /** Question types the AI grading integration is scoped to for this initial version — see RequestAiGradeProposal/CreateGradeProposal. */
-    private const AI_ELIGIBLE_TYPES = [QuestionType::SHORT_ANSWER, QuestionType::OPEN_RESPONSE];
+    /** Question types the AI grading integration is scoped to — see RequestAiGradeProposal/CreateGradeProposal. */
+    private const AI_ELIGIBLE_TYPES = [QuestionType::SHORT_ANSWER, QuestionType::OPEN_RESPONSE, QuestionType::CODE];
 
     public function __construct(
         private readonly GradingService $gradingService,
@@ -46,11 +46,11 @@ class GradeAttempt
      * AI-assisted grading integration: queue a background proposal request
      * for every answer the deterministic pass just left REVIEW_REQUIRED
      * whose delivered question type is AI-eligible (short_answer,
-     * open_response only — never single/multiple_response, true_false,
-     * numeric, or code, which already have working deterministic graders —
-     * see the approved integration contract). Dispatched AFTER both the
-     * grading transaction and finalization commit, so a slow/unavailable AI
-     * service can never block or delay the student's submit response.
+     * open_response, code — never single/multiple_response, true_false,
+     * or numeric, which have working deterministic graders). Dispatched
+     * AFTER both the grading transaction and finalization commit, so a
+     * slow/unavailable AI service can never block or delay the student's
+     * submit response.
      */
     private function dispatchAiGradingJobs(Attempt $attempt): void
     {

@@ -182,13 +182,13 @@ class AiGradingEligibilityAndJobTest extends TestCase
         Queue::assertNotPushed(RequestAiGradeProposal::class);
     }
 
-    public function test_code_review_required_does_not_dispatch_an_ai_job(): void
+    public function test_code_review_required_dispatches_an_ai_job(): void
     {
         Queue::fake();
         // code_execution is disabled by default in this test environment
         // (see config/code_execution.php), so this question always resolves
-        // to REVIEW_REQUIRED — proving code is excluded from AI eligibility
-        // even though it lands in the same grading_status as open_response.
+        // to REVIEW_REQUIRED — confirming code answers in REVIEW_REQUIRED
+        // now dispatch an AI grading proposal job just like open_response.
         [$assessment, $formQuestionId] = $this->assessmentWithSingleQuestion('code', [
             'coding_config' => [
                 'language' => 'python',
@@ -200,7 +200,7 @@ class AiGradingEligibilityAndJobTest extends TestCase
 
         $answer = AttemptAnswer::query()->where('assessment_form_question_id', $formQuestionId)->firstOrFail();
         $this->assertSame(GradingStatus::REVIEW_REQUIRED, $answer->grading_status);
-        Queue::assertNotPushed(RequestAiGradeProposal::class);
+        Queue::assertPushed(RequestAiGradeProposal::class, fn ($job) => $job->attemptAnswerId === $answer->id);
     }
 
     // --- Job-level behavior -------------------------------------------------

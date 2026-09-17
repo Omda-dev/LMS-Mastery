@@ -43,6 +43,8 @@ class GradingService
         foreach ($attempt->answers as $answer) {
             $this->gradeAnswer($answer);
         }
+
+        $this->finalizeAttempt($attempt);
     }
 
     private function gradeAnswer(AttemptAnswer $answer): void
@@ -323,5 +325,25 @@ class GradingService
             ?? $answer->assessmentFormQuestion?->question_snapshot['marks']
             ?? 0
         );
+    }
+
+    private function finalizeAttempt(Attempt $attempt): void
+    {
+        $attempt->loadMissing('answers');
+
+        $allGraded = $attempt->answers->every(function (AttemptAnswer $answer) {
+            return in_array($answer->grading_status, [
+                GradingStatus::AUTO_GRADED,
+                GradingStatus::MANUALLY_GRADED,
+            ], true);
+        });
+
+        if (! $allGraded) {
+            return;
+        }
+
+        $attempt->update([
+            'score' => $attempt->answers->sum(fn (AttemptAnswer $answer) => (float) ($answer->marks_awarded ?? 0)),
+        ]);
     }
 }
