@@ -17,7 +17,7 @@ const TopicRow = ({ topic, canManage, onEdit, onDelete, onToggleStatus, onMove, 
           <Pill tone={retired ? 'slate' : 'mint'}>{retired ? 'Retired' : 'Active'}</Pill>
           {!retired && Number(topic.approved_questions_count || 0) === 0 && <Pill tone="amber">Bank gap</Pill>}
         </div>
-        <p className="mt-1 text-[11px] text-slate-500">{topic.approved_questions_count || 0} approved · {topic.questions_count || 0} total questions · {topic.mastery_records_count || 0} mastery records</p>
+        <p className="mt-1 text-[11px] text-slate-500">{topic.approved_questions_count || 0} approved · {topic.questions_count || 0} total questions · {topic.mastery_records_count || 0} mastery records · {topic.plan_items_count || 0} plan items</p>
       </div>
       {canManage && (
         <div className="flex shrink-0 gap-1.5">

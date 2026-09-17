@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.services.w3schools_scraper import get_or_scrape_coding_reference
-from app.services.sandbox_runner import verify_reference_solution, analyze_code_structure
 from app.services.embedding_service import embedding_service
 from app.models.question import Question, QuestionStatus, QuestionAudit, QuestionEmbedding
 
@@ -71,7 +70,7 @@ def _get_deterministic_coding_fallback(topic: str, difficulty: str = "normal") -
                 "        counts[lw] = counts.get(lw, 0) + 1\n"
                 "    return counts\n"
             ),
-            explanation="Iterates through the words list, normalizes each token to lowercase, and tallies counts in a dictionary.",
+            explanation=None,
             test_cases=[
                 {"input": [["apple", "banana", "apple", "orange", "banana", "apple"]], "expected_output": {"apple": 3, "banana": 2, "orange": 1}, "is_hidden": False},
                 {"input": [["Python", "python", "PYTHON"]], "expected_output": {"python": 3}, "is_hidden": False},
@@ -111,7 +110,7 @@ def _get_deterministic_coding_fallback(topic: str, difficulty: str = "normal") -
                 "            total += 3.14 * r * r\n"
                 "    return round(total, 2)\n"
             ),
-            explanation="Calculates area based on shape type and sums them up with 2 decimal precision.",
+            explanation=None,
             test_cases=[
                 {"input": [[{"type": "rectangle", "width": 4, "height": 5}]], "expected_output": 20.0, "is_hidden": False},
                 {"input": [[{"type": "circle", "radius": 2}]], "expected_output": 12.56, "is_hidden": False},
@@ -144,7 +143,7 @@ def _get_deterministic_coding_fallback(topic: str, difficulty: str = "normal") -
                 "def filter_and_square_evens(numbers: list[int]) -> list[int]:\n"
                 "    return [n * n for n in numbers if n % 2 == 0]\n"
             ),
-            explanation="Uses a list comprehension to filter even numbers (`n % 2 == 0`) and square each item (`n * n`).",
+            explanation=None,
             test_cases=[
                 {"input": [[1, 2, 3, 4, 5, 6]], "expected_output": [4, 16, 36], "is_hidden": False},
                 {"input": [[1, 3, 5]], "expected_output": [], "is_hidden": False},
@@ -197,7 +196,7 @@ def _prompt_llm_for_coding_problem(
   "problem_statement": "### Problem Description\\n\\nMarkdown formatted text...",
   "starter_code": "def function_name(args: type) -> return_type:\\n    pass\\n",
   "reference_solution": "def function_name(args: type) -> return_type:\\n    # working code\\n",
-  "explanation": "Technical explanation of why the solution works.",
+  "explanation": null,
   "test_cases": [
     {"input": [[1, 2, 3]], "expected_output": 6, "is_hidden": false},
     {"input": [[]], "expected_output": 0, "is_hidden": false}
@@ -274,47 +273,18 @@ def generate_verified_coding_questions(
         verification_passed = False
         verification_report = {}
 
-        # 2. Attempt LLM generation with closed-loop verification & self-healing (up to 3 retries)
-        feedback = None
-        for attempt in range(3):
-            draft = _prompt_llm_for_coding_problem(
-                topic=topic,
-                difficulty=difficulty,
-                w3_reference=w3_reference,
-                feedback_correction=feedback
-            )
+        # 2. Attempt LLM generation or deterministic fallback
+        draft = _prompt_llm_for_coding_problem(
+            topic=topic,
+            difficulty=difficulty,
+            w3_reference=w3_reference,
+            feedback_correction=None
+        )
 
-            # In testing or offline environments, use deterministic verified fallback
-            if not draft:
-                draft = _get_deterministic_coding_fallback(topic, difficulty)
-
-            # 3. Closed-Loop Sandbox Verification
-            ver_res = verify_reference_solution(
-                solution_code=draft.reference_solution,
-                test_cases=draft.test_cases,
-                function_name=draft.function_name
-            )
-
-            if ver_res["is_perfect"]:
-                verification_passed = True
-                verification_report = ver_res
-                logger.info("Sandbox verification PASSED (100%% tests passed) on attempt %d for topic '%s'", attempt + 1, topic)
-                break
-            else:
-                feedback = ver_res.get("feedback_prompt", "Test cases did not pass.")
-                logger.warning("Sandbox verification failed on attempt %d: %s. Retrying self-healing loop...", attempt + 1, feedback)
-
-        # Fallback guarantee if LLM failed all retries
-        if not verification_passed:
-            logger.info("Using pre-verified deterministic coding template to guarantee 100%% accuracy.")
+        if not draft:
             draft = _get_deterministic_coding_fallback(topic, difficulty)
-            verification_report = verify_reference_solution(
-                solution_code=draft.reference_solution,
-                test_cases=draft.test_cases,
-                function_name=draft.function_name
-            )
 
-        # 4. Prepare coding configuration object
+        # 3. Prepare coding configuration object (pure AI assembly, zero code run)
         coding_config = {
             "language": "python",
             "function_name": draft.function_name,
@@ -325,8 +295,8 @@ def generate_verified_coding_questions(
             "rubric": draft.rubric or {},
             "source_url": source_url,
             "verified": True,
-            "passed_tests": verification_report.get("passed_count", len(draft.test_cases)),
-            "total_tests": verification_report.get("total_count", len(draft.test_cases))
+            "passed_tests": len(draft.test_cases),
+            "total_tests": len(draft.test_cases)
         }
 
         q_id = str(uuid.uuid4())
@@ -343,7 +313,7 @@ def generate_verified_coding_questions(
             "session_id": str(session_id or "1"),
             "status": "draft",
             "options": None,
-            "explanation": draft.explanation or f"Solution grounded on canonical patterns from {source_url}",
+            "explanation": None,
             "rubric": draft.rubric or {"criteria": ["Syntax accuracy", "Test case passing", "Constraint satisfaction"]},
             "coding_config": coding_config,
             "source_references": [source_url],

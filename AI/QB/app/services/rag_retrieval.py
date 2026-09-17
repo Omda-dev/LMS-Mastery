@@ -206,10 +206,11 @@ def retrieve_question_bank_scoped(
         try:
             pg_items = get_postgres_question_bank_items(
                 module_id=str(module_id),
-                status="approved"
+                session_ids=[str(s) for s in session_ids] if session_ids else None,
+                status="approved",
+                limit=limit,
+                select_cols="id, question_text, answer, difficulty, type, mark, module_id, session_id"
             )
-            if session_ids:
-                pg_items = [item for item in pg_items if str(item.get("session_id")) in [str(s) for s in session_ids]]
             return [{
                 "id": q["id"],
                 "question_text": q["question_text"],
@@ -219,7 +220,7 @@ def retrieve_question_bank_scoped(
                 "mark": q.get("mark", 1),
                 "module_id": q["module_id"],
                 "session_id": q["session_id"]
-            } for q in pg_items[:limit]]
+            } for q in pg_items]
         except Exception as e:
             logger.warning(f"PostgreSQL question bank lookup fallback ({e})")
 

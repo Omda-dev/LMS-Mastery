@@ -167,43 +167,65 @@ def fetch_w3schools_page(slug: str, category: str = "python") -> Dict[str, Any]:
         logger.error("Error scraping W3Schools URL %s: %s", url, e)
         return {"error": str(e), "url": url, "examples": []}
 
+_MEM_CODING_CACHE: Dict[str, Dict[str, Any]] = {
+    slug_key: {
+        "source": "curated_cache",
+        "topic_slug": slug_key,
+        "title": slug_key.replace("_", " ").title(),
+        "source_url": f"https://www.w3schools.com/python/{slug_key}.asp",
+        "examples": ex_list
+    }
+    for slug_key, ex_list in FALLBACK_EXAMPLES.items()
+}
+
 def get_or_scrape_coding_reference(
     topic: str,
     db: Optional[Session] = None
 ) -> Dict[str, Any]:
     """
-    Primary entrypoint for retrieving coding reference patterns.
-    1. Checks local database cache (`coding_topic_cache`). If present -> returns in < 5ms.
-    2. If not cached -> performs zero-API direct scrape from W3Schools, saves to DB, and returns.
-    3. If scrape fails -> falls back gracefully to curated patterns.
+    Retrieves canonical coding examples and reference patterns for a topic:
+    1. First checks in-memory cache (0ms).
+    2. Then checks local database cache table (if db is provided).
+    3. If cache miss, scrapes the canonical tutorial page directly from W3Schools via httpx + BeautifulSoup.
+    4. Caches the result in-memory and in DB.
     """
     resolved = resolve_topic_slug(topic)
     slug = resolved["slug"]
     category = resolved["category"]
     title = resolved["title"]
 
-    # 1. Check local cache
+    # 1. In-memory cache
+    if slug in _MEM_CODING_CACHE:
+        return _MEM_CODING_CACHE[slug]
+
+    # 2. Check local DB cache
     if db:
         try:
             cached = db.query(CodingTopicCache).filter(CodingTopicCache.topic_slug == slug).first()
             if cached and cached.examples:
                 logger.info("Retrieved coding reference for '%s' from local DB cache.", slug)
-                return {
+                result = {
                     "source": "cache",
                     "topic_slug": slug,
                     "title": cached.title,
                     "source_url": cached.source_url,
                     "examples": cached.examples
                 }
+                _MEM_CODING_CACHE[slug] = result
+                return result
         except Exception as e:
+            try:
+                db.rollback()
+            except Exception:
+                pass
             logger.warning("Cache lookup notice: %s", e)
 
-    # 2. Scrape from W3Schools directly
+    # 3. Scrape from W3Schools directly
     scrape_res = fetch_w3schools_page(slug, category)
     examples = scrape_res.get("examples", [])
     source_url = scrape_res.get("url", f"https://www.w3schools.com/{category}/{slug}.asp")
 
-    # 3. Fallback to curated examples if scraping was empty
+    # 4. Fallback to curated examples if scraping was empty
     if not examples:
         for fallback_key, fb_examples in FALLBACK_EXAMPLES.items():
             if fallback_key in slug or slug in fallback_key:
@@ -212,7 +234,7 @@ def get_or_scrape_coding_reference(
         if not examples:
             examples = FALLBACK_EXAMPLES.get("python_functions", [])
 
-    # 4. Save to cache in DB
+    # 5. Save to cache in DB
     if db and examples:
         try:
             new_cache = CodingTopicCache(
@@ -223,7 +245,7 @@ def get_or_scrape_coding_reference(
                 examples=examples
             )
             db.merge(new_cache)
-            db.commit()
+            db.flush()
             logger.info("Saved coding reference for '%s' to local DB cache.", slug)
         except Exception as e:
             logger.warning("Could not persist to coding cache: %s", e)
@@ -232,10 +254,12 @@ def get_or_scrape_coding_reference(
             except Exception:
                 pass
 
-    return {
+    result = {
         "source": "w3schools_scraped",
         "topic_slug": slug,
         "title": title,
         "source_url": source_url,
         "examples": examples
     }
+    _MEM_CODING_CACHE[slug] = result
+    return result

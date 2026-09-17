@@ -91,6 +91,21 @@ class Topic extends Model
         return $this->hasMany(SessionTopic::class);
     }
 
+    public function blueprintTopicRules(): HasMany
+    {
+        return $this->hasMany(BlueprintTopicRule::class);
+    }
+
+    public function assessmentBlueprintRows(): HasMany
+    {
+        return $this->hasMany(AssessmentBlueprintRow::class, 'topic_id');
+    }
+
+    public function focusedSmartGroups(): HasMany
+    {
+        return $this->hasMany(MasteryGroup::class, 'focus_topic_id');
+    }
+
     public function scopeActive(Builder $query): Builder
     {
         return $query->where(function (Builder $inner) {

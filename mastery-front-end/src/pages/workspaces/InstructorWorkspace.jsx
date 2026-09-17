@@ -8,7 +8,7 @@ import { Can } from '../../components/auth'
 import { CAPABILITY } from '../../context/permissions'
 import { useUser } from '../../context/UserContext'
 import { useCollection } from '../../hooks/useCollection'
-import { sessionOptions } from '../../utils/academicOptions'
+import { instructorCanUploadMaterials, sessionOptions } from '../../utils/academicOptions'
 
 export const InstructorHome = ({ onNavigate }) => {
   const remote = useCollection(portalPaths.instructorMaterials)
@@ -24,6 +24,7 @@ export const InstructorHome = ({ onNavigate }) => {
   const [uploadOpen, setUploadOpen] = useState(false)
   const indexed = items.filter((item) => String(item.status || '').toLowerCase() === 'indexed').length
   const processing = items.filter((item) => String(item.status || '').toLowerCase() === 'processing').length
+  const canUploadMaterials = instructorCanUploadMaterials('instructor', structures) && !structureRemote.loading
 
   const allLoading = remote.loading || structureRemote.loading
   
@@ -33,7 +34,7 @@ export const InstructorHome = ({ onNavigate }) => {
         eyebrow="Instructor"
         title="Instructor workspace"
         description="Manage assigned learning materials and verify what students can retrieve through Mastery AI."
-        action={<Can permission={CAPABILITY.MATERIAL_UPLOAD}><button type="button" onClick={() => setUploadOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Upload material</button></Can>}
+        action={canUploadMaterials ? <Can permission={CAPABILITY.MATERIAL_UPLOAD}><button type="button" onClick={() => setUploadOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Upload material</button></Can> : null}
       />
       {allLoading ? <StatGridSkeleton className="mb-6" /> : <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard icon={BookOpen} label="Assigned courses" value={String(items.length ? new Set(items.map((item) => item.course || item.diploma)).size : 0)} hint="From your scope" />
@@ -65,7 +66,9 @@ export const InstructorHome = ({ onNavigate }) => {
           <p className="mt-2 text-sm text-slate-500">Only Indexed materials become retrievable by the student Diploma Assistant. Processing stays hidden from student AI scope.</p>
         </Panel>
       </div>
-      <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={add} diplomas={structures} sessions={sessionOptions(structures)} />
+      {canUploadMaterials && (
+        <UploadMaterialForm open={uploadOpen} onClose={() => setUploadOpen(false)} onCreated={add} diplomas={structures} sessions={sessionOptions(structures)} />
+      )}
     </div>
   )
 }

@@ -20,11 +20,14 @@ class LearningMaterialPolicy
 
     public function create(User $user): bool
     {
-        if ($user->hasAnyRole([
-            RoleEnum::INSTRUCTOR->value,
-            RoleEnum::ACADEMIC_ADMINISTRATOR->value,
-        ])) {
+        if ($user->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value)) {
             return true;
+        }
+
+        if ($user->hasRole(RoleEnum::INSTRUCTOR->value)) {
+            return $user->academicScopeAssignments()
+                ->whereNotNull('diploma_node_id')
+                ->exists();
         }
 
         return $user->can('material.upload');

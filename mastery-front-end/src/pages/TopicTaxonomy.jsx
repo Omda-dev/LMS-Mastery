@@ -16,17 +16,31 @@ import { CAPABILITY } from '../context/permissions'
 import { useUser } from '../context/UserContext'
 import { useCollection } from '../hooks/useCollection'
 
-const referenceText = (references = {}) => Object.entries(references)
-  .filter(([, count]) => Number(count) > 0)
-  .map(([name, count]) => `${String(name).replaceAll('_', ' ')}: ${count}`)
-  .join(' · ')
+const referenceLabel = (name) => String(name).replaceAll('_', ' ')
 
-export default function TopicTaxonomy() {
+const deletionErrorMessage = (error) => {
+  const references = error?.references
+  if (error?.code !== 'topic_in_use' || !references || typeof references !== 'object') {
+    return error?.message || 'The action could not be completed.'
+  }
+
+  const kind = error.payload?.data?.kind === 'group' ? 'topic group' : 'topic'
+  const name = error.payload?.data?.name
+  const parts = Object.entries(references)
+    .filter(([, count]) => Number(count) > 0)
+    .map(([key, count]) => `${count} ${referenceLabel(key)}`)
+
+  const headline = name ? `Cannot delete ${kind} "${name}".` : (error.message || `Cannot delete this ${kind}.`)
+  if (!parts.length) return `${headline} Retire the topic instead.`
+  return `${headline} This ${kind} is referenced by: ${parts.join(', ')}. Retire the topic instead.`
+}
+
+export default function TopicTaxonomy({ pageParams }) {
   const { can } = useUser()
   const canManage = can(CAPABILITY.TAXONOMY_MANAGE)
   const structure = useCollection(portalPaths.academicStructure)
   const diplomas = structure.items.filter((item) => item.type === 'diploma' || item.kind === 'diploma')
-  const [diplomaId, setDiplomaId] = useState('')
+  const [diplomaId, setDiplomaId] = useState(() => String(pageParams?.diploma_node_id || pageParams?.diplomaId || ''))
   const [taxonomy, setTaxonomy] = useState(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -35,8 +49,16 @@ export default function TopicTaxonomy() {
   const [editor, setEditor] = useState(null)
 
   useEffect(() => {
-    if (!diplomaId && diplomas.length) setDiplomaId(diplomas[0].id)
-  }, [diplomaId, diplomas])
+    if (!diplomas.length) return
+    const ids = new Set(diplomas.map((item) => String(item.id)))
+    if (diplomaId && ids.has(String(diplomaId))) return
+    const requested = String(pageParams?.diploma_node_id || pageParams?.diplomaId || '')
+    if (requested && ids.has(requested)) {
+      setDiplomaId(requested)
+      return
+    }
+    setDiplomaId(diplomas[0].id)
+  }, [diplomaId, diplomas, pageParams])
 
   const loadTaxonomy = useCallback(async () => {
     if (!diplomaId) {
@@ -71,8 +93,7 @@ export default function TopicTaxonomy() {
       setNotice(successMessage)
       await loadTaxonomy()
     } catch (requestError) {
-      const references = referenceText(requestError.references)
-      setError(`${requestError.message || 'The action could not be completed.'}${references ? ` ${references}.` : ''}`)
+      setError(deletionErrorMessage(requestError))
       throw requestError
     } finally {
       setBusy(false)
@@ -105,7 +126,7 @@ export default function TopicTaxonomy() {
   }
 
   const removeItem = async (item) => {
-    if (!window.confirm(`Delete “${item.name}” permanently? Referenced items cannot be deleted.`)) return
+    if (!window.confirm(`Delete “${item.name}” permanently? Referenced topics cannot be deleted and should be retired instead.`)) return
     try {
       await runAction(() => deleteTaxonomyItem(item.id), `${item.kind === 'group' ? 'Topic group' : 'Topic'} deleted.`)
     } catch {
@@ -115,6 +136,8 @@ export default function TopicTaxonomy() {
 
   const toggleStatus = async (item) => {
     const retired = item.status === 'retired'
+    if (!retired && !window.confirm(`Retire “${item.name}”? Historical questions, mastery records, and plan items stay linked. It will no longer appear in new topic selection.`)) return
+    if (retired && !window.confirm(`Reactivate “${item.name}”?`)) return
     try {
       await runAction(
         () => retired ? reactivateTaxonomyItem(item.id) : retireTaxonomyItem(item.id),

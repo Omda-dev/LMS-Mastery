@@ -49,6 +49,7 @@ export const ROLE_MENUS = {
     { id: 'topic-taxonomy', label: 'Topic Taxonomy' },
     { id: 'academic-materials', label: 'Materials' },
     { id: 'academic-users', label: 'User Assign' },
+    { id: 'user-import', label: 'CSV Import' },
     { id: 'academic-smart-groups', label: 'Smart Group' },
     { id: 'question-bank', label: 'Question Bank' },
     { id: 'question-review', label: 'Question review' },
@@ -58,7 +59,9 @@ export const ROLE_MENUS = {
   ],
   system_administrator: [
     { id: 'system-overview', label: 'Overview' },
+    { id: 'topic-taxonomy', label: 'Topic Taxonomy' },
     { id: 'system-users', label: 'User Management' },
+    { id: 'user-import', label: 'CSV Import' },
     { id: 'system-health', label: 'System Health' },
     { id: 'system-security', label: 'Security & Audit' },
     { id: 'system-settings', label: 'Platform settings' },

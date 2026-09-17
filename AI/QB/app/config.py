@@ -45,7 +45,10 @@ class Settings(BaseSettings):
 
     model_config = {
         "case_sensitive": False,
-        "env_file": ".env",
+        "env_file": (
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env"),
+            ".env"
+        ),
         "extra": "ignore"
     }
 

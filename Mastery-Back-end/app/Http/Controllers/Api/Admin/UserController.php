@@ -103,18 +103,27 @@ class UserController extends Controller
 
     public function import(ImportAdminUsersRequest $request, UserCsvImportService $importer, AuditService $audit): JsonResponse
     {
-        $result = $importer->import($request->uploadedCsv(), $request->user());
+        $defaultPassword = trim((string) $request->input('password', ''));
+        $result = $importer->import(
+            $request->uploadedCsv(),
+            $request->user(),
+            $defaultPassword !== '' ? $defaultPassword : null,
+        );
 
         $audit->record($request, 'administrative_action', 'users_imported', 'success', $request->user(), [
             'imported_count' => $result['imported_count'],
+            'updated_count' => $result['updated_count'] ?? 0,
             'skipped_count' => $result['skipped_count'],
+            'failed_count' => $result['failed_count'] ?? 0,
+            'duplicate_count' => $result['duplicate_count'] ?? 0,
         ]);
 
-        $message = $result['imported_count'] === 0
-            ? 'No users were imported. Check the skipped rows.'
-            : $result['imported_count'].' user'.($result['imported_count'] === 1 ? '' : 's').' imported successfully';
+        $changed = ($result['imported_count'] ?? 0) + ($result['updated_count'] ?? 0);
+        $message = $changed === 0
+            ? 'No users were imported. Check the row details.'
+            : $result['imported_count'].' imported, '.($result['updated_count'] ?? 0).' updated.';
 
-        return $this->success($result, $message, $result['imported_count'] > 0 ? 201 : 200);
+        return $this->success($result, $message, $changed > 0 ? 201 : 200);
     }
 
     public function updateRole(UpdateUserRoleRequest $request, User $user, AuditService $audit): JsonResponse

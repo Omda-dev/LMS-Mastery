@@ -18,6 +18,7 @@ class ImportAdminUsersRequest extends FormRequest
         return [
             'file' => ['nullable', 'file', 'max:2048'],
             'csv' => ['nullable', 'file', 'max:2048'],
+            'password' => ['nullable', 'string', 'max:15'],
         ];
     }
 
@@ -32,8 +33,57 @@ class ImportAdminUsersRequest extends FormRequest
             }
 
             $extension = strtolower((string) $upload->getClientOriginalExtension());
-            if (! in_array($extension, ['csv', 'txt'], true)) {
-                $validator->errors()->add('file', 'Only .csv files are accepted.');
+            if (! in_array($extension, ['csv', 'xlsx'], true)) {
+                $validator->errors()->add('file', 'Only .csv and .xlsx files are accepted.');
+
+                return;
+            }
+
+            if ($upload->getSize() <= 0) {
+                $validator->errors()->add('file', 'The import file is empty.');
+
+                return;
+            }
+
+            $mime = strtolower((string) ($upload->getMimeType() ?: $upload->getClientMimeType()));
+            $sample = (string) file_get_contents($upload->getRealPath(), false, null, 0, 8);
+
+            if ($extension === 'xlsx') {
+                $allowedMimes = [
+                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    'application/zip',
+                    'application/octet-stream',
+                    'application/vnd.ms-excel',
+                ];
+                if ($mime !== '' && ! in_array($mime, $allowedMimes, true)) {
+                    $validator->errors()->add('file', 'Only CSV and Excel (.xlsx) files are accepted.');
+
+                    return;
+                }
+                if (! str_starts_with($sample, 'PK')) {
+                    $validator->errors()->add('file', 'Only CSV and Excel (.xlsx) files are accepted.');
+                }
+
+                return;
+            }
+
+            $allowedMimes = [
+                'text/csv',
+                'text/plain',
+                'application/csv',
+                'text/x-csv',
+                'application/vnd.ms-excel',
+                'application/octet-stream',
+            ];
+            if ($mime !== '' && ! in_array($mime, $allowedMimes, true)) {
+                $validator->errors()->add('file', 'Only CSV and Excel (.xlsx) files are accepted.');
+
+                return;
+            }
+
+            $body = (string) file_get_contents($upload->getRealPath(), false, null, 0, 2048);
+            if ($body === '' || str_starts_with($body, 'PK') || str_contains($body, "\0")) {
+                $validator->errors()->add('file', 'Only CSV and Excel (.xlsx) files are accepted.');
             }
         });
     }

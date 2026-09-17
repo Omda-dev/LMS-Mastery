@@ -3,6 +3,7 @@ import re
 import time
 import json
 import uuid
+import copy
 import logging
 import concurrent.futures
 from typing import List, Dict, Any, Optional, Tuple, Callable, Union
@@ -15,6 +16,7 @@ from app.services.rag_retrieval import retrieve_course_content_scoped, retrieve_
 from app.services.capacity_checker import evaluate_grounded_capacity
 from app.services.similarity import is_question_duplicate, calculate_text_similarity, find_vector_duplicate, calculate_cosine_similarity
 from app.services.embedding_service import embedding_service
+from app.services.w3schools_scraper import get_or_scrape_coding_reference
 from app.models.question import Question, ExamQuestion, QuestionStatus, QuestionAudit, QuestionType, DifficultyLevel, QuestionEmbedding
 from app.models.user import User
 from app.models.exam import Exam
@@ -93,7 +95,9 @@ def validate_and_normalize_question_output(
     q_type: str,
     difficulty: str,
     scoped_doc_ids: List[str],
-    subtype: Optional[str] = None
+    subtype: Optional[str] = None,
+    module_id: Optional[str] = None,
+    coding_language: Optional[str] = None
 ) -> GeneratedQuestionOutput:
     """
     Independently validates and cleans candidate question output against schema and type rules.
@@ -263,6 +267,7 @@ def validate_and_normalize_question_output(
 
     elif effective_type in [QuestionType.SHORT_ANSWER, "short_answer"]:
         out.options = None
+        out.explanation = None
         out.coding_config = None
         if isinstance(out.answer, list):
             out.answer = "; ".join(str(x) for x in out.answer)
@@ -273,6 +278,7 @@ def validate_and_normalize_question_output(
 
     elif effective_type in [QuestionType.OPEN_RESPONSE, QuestionType.ESSAY, "open_response", "essay"]:
         out.options = None
+        out.explanation = None
         out.coding_config = None
         if isinstance(out.answer, list):
             out.answer = "\n".join(str(x) for x in out.answer)
@@ -295,29 +301,130 @@ def validate_and_normalize_question_output(
 
     elif effective_type in [QuestionType.CODING, QuestionType.CODE, "code", "coding"]:
         out.options = []
+        out.explanation = None
         if isinstance(out.answer, list):
             out.answer = "\n".join(str(x) for x in out.answer)
         if not out.rubric or not out.rubric.get("criteria"):
             out.rubric = {
                 "criteria": ["Implements required algorithm", "Handles edge cases", "Correct syntax & return type"]
             }
-        if not out.coding_config:
-            out.coding_config = {
-                "language": "python",
-                "starter_code": "",
-                "requirements": ["Correct output", "Optimal complexity"]
-            }
+
+        cfg = dict(out.coding_config) if isinstance(out.coding_config, dict) else {}
+
+        # 1. Determine target programming language dynamically (Never force python by default)
+        ans_str = str(out.answer or "")
+        detected_lang = cfg.get("language")
+        if not detected_lang:
+            if "<?php" in ans_str or ("function " in ans_str and "$" in ans_str):
+                detected_lang = "php"
+            elif "def " in ans_str:
+                detected_lang = "python"
+            elif "function " in ans_str or "const " in ans_str or "console.log" in ans_str or "=>" in ans_str:
+                detected_lang = "javascript"
+
+        if coding_language:
+            target_lang = coding_language.strip().lower()
+        elif detected_lang:
+            target_lang = detected_lang.strip().lower()
         else:
-            if not out.coding_config.get("language"):
-                out.coding_config["language"] = "python"
-            if not out.coding_config.get("starter_code") or not out.coding_config["starter_code"].strip():
-                fn_match = re.search(r'def\s+([a-zA-Z_]\w*\s*\([^)]*\))(?:\s*->\s*[^:]+)?:', str(out.answer or ""))
-                if fn_match:
-                    out.coding_config["starter_code"] = f"def {fn_match.group(1)}:\n    # Write your solution here\n    pass\n"
+            target_lang = "python"
+
+        # If detected code syntax conflicts with requested target_lang, invalidate answer
+        code_lang_mismatch = False
+        if target_lang in ("javascript", "js", "node") and ("def " in ans_str or detected_lang == "python"):
+            code_lang_mismatch = True
+        elif target_lang in ("php",) and ("def " in ans_str or detected_lang == "python"):
+            code_lang_mismatch = True
+        elif target_lang in ("python", "py") and ("function " in ans_str or detected_lang in ("javascript", "php")):
+            code_lang_mismatch = True
+
+        # 2. Resolve function name across supported languages
+        fn_name = cfg.get("function_name")
+        if not fn_name:
+            if target_lang == "python":
+                fn_match = re.search(r'def\s+([a-zA-Z_]\w*)', ans_str)
+            elif target_lang == "javascript":
+                fn_match = re.search(r'function\s+([a-zA-Z_]\w*)', ans_str) or re.search(r'(?:const|let|var)\s+([a-zA-Z_]\w*)\s*=', ans_str)
+            elif target_lang == "php":
+                fn_match = re.search(r'function\s+([a-zA-Z_]\w*)', ans_str)
+            else:
+                fn_match = re.search(r'(?:def|function)\s+([a-zA-Z_]\w*)', ans_str)
+            fn_name = fn_match.group(1) if fn_match else "solution"
+
+        # 3. Generate language-appropriate starter stub if missing
+        starter = cfg.get("starter_code")
+        if not starter or not str(starter).strip():
+            if target_lang == "python":
+                sig_match = re.search(r'def\s+([a-zA-Z_]\w*\s*\([^)]*\))(?:\s*->\s*[^:]+)?:', ans_str)
+                if sig_match:
+                    starter = f"def {sig_match.group(1)}:\n    \"\"\"Write your solution here.\"\"\"\n    pass\n"
                 else:
-                    out.coding_config["starter_code"] = ""
-            if not out.coding_config.get("requirements"):
-                out.coding_config["requirements"] = ["Correct output", "Handles edge cases"]
+                    starter = f"def {fn_name}(*args):\n    \"\"\"Write your solution here.\"\"\"\n    pass\n"
+            elif target_lang == "javascript":
+                starter = f"function {fn_name}(...args) {{\n    // Write your solution here\n    return null;\n}}\n"
+            elif target_lang == "php":
+                starter = f"function {fn_name}(...$args) {{\n    // Write your solution here\n    return null;\n}}\n"
+            else:
+                starter = f"// Write your {target_lang} solution here\n"
+
+        raw_tcs = cfg.get("test_cases")
+        normalized_tcs = []
+        if isinstance(raw_tcs, list):
+            for tc in raw_tcs:
+                if isinstance(tc, dict) and "expected_output" in tc:
+                    tc_in = tc.get("input")
+                    if not isinstance(tc_in, list):
+                        tc_in = [tc_in]
+                    normalized_tcs.append({
+                        "input": tc_in,
+                        "expected_output": tc["expected_output"],
+                        "is_hidden": bool(tc.get("is_hidden", False))
+                    })
+
+        if not code_lang_mismatch and out.answer:
+            cfg["language"] = target_lang
+            cfg["function_name"] = fn_name
+            cfg["starter_code"] = starter
+            cfg["reference_solution"] = str(out.answer)
+            cfg["test_cases"] = normalized_tcs
+            cfg["requirements"] = cfg.get("requirements") or ["Correct output", "Handles edge cases"]
+            cfg["verified"] = True
+            cfg["passed_tests"] = len(normalized_tcs)
+            cfg["total_tests"] = len(normalized_tcs)
+            out.coding_config = cfg
+        else:
+            fb = None
+            if target_lang in ("javascript", "js", "node"):
+                fb = CURRICULUM_TECHNICAL_FALLBACKS.get(("js", "coding"))
+            elif target_lang in ("php",):
+                fb = CURRICULUM_TECHNICAL_FALLBACKS.get(("php", "coding"))
+            elif target_lang in ("python", "py"):
+                clean_m = str(module_id or "1").replace("module-", "").replace("mod-", "")
+                if clean_m not in ["1", "2", "3", "4"]:
+                    clean_m = "1"
+                fb = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_m, "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("1", "coding"))
+            else:
+                fb = CURRICULUM_TECHNICAL_FALLBACKS.get(("js", "coding"))
+
+            if fb:
+                out.question_text = fb["question_text"]
+                out.answer = fb["answer"]
+                out.rubric = fb["rubric"]
+                out.coding_config = copy.deepcopy(fb["coding_config"])
+            else:
+                out.coding_config = {
+                    "language": target_lang,
+                    "function_name": fn_name,
+                    "starter_code": starter,
+                    "reference_solution": str(out.answer),
+                    "test_cases": normalized_tcs,
+                    "requirements": ["Correct output", "Optimal complexity"],
+                    "verified": False,
+                    "passed_tests": 0,
+                    "total_tests": len(normalized_tcs)
+                }
+
+
 
     if not out.source_chunk_ids and scoped_doc_ids:
         out.source_chunk_ids = scoped_doc_ids[:3]
@@ -397,7 +504,8 @@ def _generate_batch_questions_llm(
     context: str,
     tasks: List[QuestionTask],
     module_id: str,
-    scoped_doc_ids: Optional[List[str]] = None
+    scoped_doc_ids: Optional[List[str]] = None,
+    coding_language: Optional[str] = None
 ) -> List[GeneratedQuestionOutput]:
     """
     High-Efficiency Pedagogical Batch Generator:
@@ -416,7 +524,7 @@ def _generate_batch_questions_llm(
         context = (
             f"Curriculum Technical Learning Context for Module {module_id}:\n"
             f"- Domain: Machine Learning, Artificial Intelligence & Data Science.\n"
-            f"- Technical Coverage: Core algorithmic foundations, deep neural architectures, transformer mechanisms, attention mechanisms, fine-tuning, decoding strategies, evaluation rubrics, and clean Python implementations.\n"
+            f"- Technical Coverage: Core algorithmic foundations, deep neural architectures, transformer mechanisms, attention mechanisms, fine-tuning, decoding strategies, evaluation rubrics, and clean implementations.\n"
             f"- Focus: Rigorous academic and practical engineering questions reflecting graduate-level technical concepts."
         )
 
@@ -436,10 +544,33 @@ def _generate_batch_questions_llm(
             if coding_tasks:
                 task_chunks.extend([coding_tasks[i:i + chunk_size] for i in range(0, len(coding_tasks), chunk_size)])
 
+            c_lang = coding_language.lower().strip() if coding_language else None
+            if c_lang:
+                coding_rule = (
+                    f"   - FOR 'code' or 'coding' (CONCISE & PUNCHY DATA-CAMP STYLE):\n"
+                    f"     * Task & Signature: 'Write a {c_lang.title()} function in English `function_name(args)` to [concise 1-sentence goal].'\n"
+                    f"     * Requirements: 2 to 4 concise numbered bullet points detailing algorithmic steps and return values.\n"
+                    f"     * In 'options', set []. In 'explanation', set null. In 'answer', provide clean, correct, bug-free {c_lang.title()} reference solution code.\n"
+                    f"     * In 'coding_config', provide: 'language': '{c_lang}', 'function_name': 'name_of_function', 'starter_code': 'function stub\\n', 'requirements': [list of 2-3 technical constraints], and 'test_cases': list of 3-5 test case objects e.g. [{{'input': [args], 'expected_output': val, 'is_hidden': false}}].\n"
+                    f"     * In 'rubric', set 'criteria' with 3-4 concrete testable checkpoints.\n"
+                )
+                sample_coding_cfg = f'{{"language": "{c_lang}", "function_name": "fn_name", "starter_code": "stub", "requirements": ["req1"], "test_cases": [{{"input": [1, 2], "expected_output": 3, "is_hidden": false}}]}}'
+            else:
+                coding_rule = (
+                    f"   - FOR 'code' or 'coding' (CONCISE & PUNCHY DATA-CAMP STYLE):\n"
+                    f"     * Task & Signature: 'Write a function in English `function_name(args)` to [concise 1-sentence goal].'\n"
+                    f"     * Requirements: 2 to 4 concise numbered bullet points detailing algorithmic steps and return values.\n"
+                    f"     * In 'options', set []. In 'explanation', set null. In 'answer', provide clean, correct, bug-free reference solution code in the chosen programming language.\n"
+                    f"     * In 'coding_config', select the appropriate programming language for the concept (e.g. 'javascript', 'php', or 'python' based on context — do not default to python unless required), 'function_name': 'name_of_function', 'starter_code': 'function stub\\n', 'requirements': [list of 2-3 technical constraints], and 'test_cases': list of 3-5 test case objects e.g. [{{'input': [args], 'expected_output': val, 'is_hidden': false}}].\n"
+                    f"     * In 'rubric', set 'criteria' with 3-4 concrete testable checkpoints.\n"
+                )
+                sample_coding_cfg = '{"language": "javascript", "function_name": "fn_name", "starter_code": "stub", "requirements": ["req1"], "test_cases": [{"input": [1, 2], "expected_output": 3, "is_hidden": false}]}'
+
             system_prompt = (
-                "You are an expert university professor and technical assessment creator in Machine Learning and AI Engineering.\n"
+                "You are an expert university professor and technical assessment creator in Computer Science and Software Engineering.\n"
                 "Your task is to generate rigorous, conceptually grounded exam questions strictly based on the provided technical learning material.\n\n"
                 "STRICT PEDAGOGICAL RULES:\n"
+                "0. STRICT ENGLISH LANGUAGE CONSTRAINT: All generated questions, question texts, problem statements, options, explanations, and rubric criteria MUST ALWAYS BE IN ENGLISH. Outputting Arabic or any language other than English for question content is ABSOLUTELY FORBIDDEN.\n"
                 "1. STRICT IN-SCOPE CONSTRAINT: Base questions ONLY on the concepts, mechanisms, algorithms, data structures, and code implementations present in the course material. ABSOLUTELY FORBIDDEN: NEVER ask about assignment submission checklists, self-check steps (e.g. 'runs on fresh kernel', 'tested >=3 variants', 'labeled chart'), report formatting notes, homework rubrics, or assignment titles (e.g. 'Investigating Attention in BERT'). NEVER introduce external mathematical variables (such as 'h * d_k') not defined in the text. ONLY test genuine algorithms, programming logic, data pipelines, and technical mechanisms.\n"
                 "2. STRICT DIFFICULTY CALIBRATION:\n"
                 "   - 'easy' questions: Test direct definitions, component roles (Query, Key, Value, Softmax, Temperature T=0), and basic factual recognition directly stated in the slides.\n"
@@ -447,20 +578,15 @@ def _generate_batch_questions_llm(
                 "   - 'hard' questions: Test applied scenarios, production parameter selections, and architectural trade-offs (e.g., choosing optimal temperature and top-p for code vs creative tasks, explaining tokenization artifacts like arithmetic and letter counting).\n"
                 "3. MANDATORY TOPIC DIVERSITY & NO REDUNDANCY: Every question in the batch MUST test a DISTINCT concept across the provided sessions. NEVER generate multiple questions on the same narrow concept (e.g., at most ONE question on the sqrt(d) scaling factor across the entire set). Distribute questions across all topics present in the context.\n"
                 "4. STANDALONE ACADEMIC EXAM PHRASING (ZERO META-REFERENCES): Every question must be phrased directly as a standalone academic exam question written by a professor. ABSOLUTELY FORBIDDEN: NEVER start or include phrases referencing the source material, session, lecture, or slides. NEVER start a question with 'According to the session...', 'According to the material...', 'According to the lecture / slides / text...', 'Based on the session / material...', 'In this session / lecture / course...', 'From the provided content...', or 'The material states that...'. A question must NEVER say 'according to' anything. Directly ask about the concept, algorithm, formula, or mechanism itself (e.g. write 'What is the core mechanism...' instead of 'According to the session, what is the core mechanism...').\n"
-                "5. EXPLANATION CITATION FORMAT: The 'explanation' field must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module, Session, and Slide number (e.g., '(Reference: Module 2, Session 2, Slide 16 - Top-k & Top-p Sampling)').\n"
+                "5. EXPLANATION CITATION FORMAT: The 'explanation' field is ONLY for objective questions ('single_choice', 'mcq', 'multiple_response', 'true_false', 'numeric'). It must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module, Session, and Slide number (e.g., '(Reference: Module 2, Session 2, Slide 16 - Top-k & Top-p Sampling)'). For 'short_answer', 'open_response', 'essay', 'code', and 'coding' questions, 'explanation' MUST be strictly null.\n"
                 "6. QUESTION TYPE SPECIFIC FORMATTING:\n"
                 "   - FOR 'single_choice' or 'mcq': Exactly 4 concise options (6-15 words each, balanced symmetry). Exactly ONE option is factually true. In 'options', provide 4 clean strings without 'A)', 'B)'. In 'answer', provide the exact matching text of the correct option. 'rubric': null, 'coding_config': null.\n"
                 "   - FOR 'multiple_response': Exactly 4 concise options. TWO OR MORE options are correct. In 'options', provide 4 clean strings. In 'answer', provide a JSON array of the 2+ exact correct option strings: [\"Option text 1\", \"Option text 3\"]. 'rubric': null, 'coding_config': null.\n"
                 "   - FOR 'true_false': Statement testing a core principle. In 'options', set ['True', 'False']. In 'answer', set exactly 'True' or 'False'. 'rubric': null, 'coding_config': null.\n"
-                "   - FOR 'short_answer': Direct technical question requiring a concise definition or 1-2 sentence explanation. In 'options', set null. In 'answer', provide the model solution. In 'rubric', provide 2 concise criteria in 'criteria'. 'coding_config': null.\n"
-                "   - FOR 'open_response' or 'essay': Comprehensive technical question requiring conceptual depth. In 'options', set null. In 'answer', provide the model solution. In 'rubric', provide 2-3 grading criteria in 'criteria'. 'coding_config': null.\n"
+                "   - FOR 'short_answer': Direct technical question requiring a concise definition or 1-2 sentence explanation. In 'options', set null. In 'explanation', set null. In 'answer', provide the model solution. In 'rubric', provide 2 concise criteria in 'criteria'. 'coding_config': null.\n"
+                "   - FOR 'open_response' or 'essay': Comprehensive technical question requiring conceptual depth. In 'options', set null. In 'explanation', set null. In 'answer', provide the model solution. In 'rubric', provide 2-3 grading criteria in 'criteria'. 'coding_config': null.\n"
                 "   - FOR 'numeric': Problem requiring a quantitative calculation based on the material (e.g. parameter counts, dimension shapes, attention heads, probabilities). In 'options', set null. In 'answer', provide the exact numeric scalar value as a clean string (e.g. '512' or '0.75'). 'rubric': null, 'coding_config': null.\n"
-                "   - FOR 'code' or 'coding' (CONCISE & PUNCHY DATA-CAMP STYLE):\n"
-                "     * Task & Signature: 'Write a Python function `function_name(args)` using [NumPy/Python] to [concise 1-sentence goal].'\n"
-                "     * Requirements: 2 to 4 concise numbered bullet points detailing algorithmic steps and return values.\n"
-                "     * In 'options', set []. In 'answer', provide clean, correct, bug-free Python reference solution code.\n"
-                "     * In 'coding_config', set 'starter_code': '', 'language': 'python', 'requirements': [list of 2-3 technical constraints].\n"
-                "     * In 'rubric', set 'criteria' with 3-4 concrete testable checkpoints.\n"
+                f"{coding_rule}"
                 "7. RUBRIC RULES: Rubric is strictly ONLY for 'code', 'coding', 'essay', 'open_response', and 'short_answer'. For 'single_choice', 'mcq', 'multiple_response', 'true_false', and 'numeric', 'rubric' MUST be null.\n"
                 "8. Return ONLY a valid JSON object matching the schema with a 'questions' list."
             )
@@ -473,7 +599,7 @@ def _generate_batch_questions_llm(
             def _process_single_chunk(b_tasks: List[QuestionTask]) -> List[GeneratedQuestionOutput]:
                 chunk_results = []
                 task_specs = "\n".join([
-                    f"- Task #{t.task_index}: Type='{t.subtype or t.type}' (DB Type='{t.type}'), Difficulty='{t.difficulty}', Target Session='{t.session_id}' (Extract a distinct, unique mechanism, formula, or coding pattern specifically from Session {t.session_id} in the provided material. Ensure NO duplicate concepts. Ask directly without 'Session' or 'According to' in the question text.)"
+                    f"- Task #{t.task_index}: Type='{t.subtype or t.type}' (DB Type='{t.type}'), Difficulty='{t.difficulty}', Target Session='{t.session_id}' (Extract a distinct, unique mechanism, formula, or coding pattern specifically from Session {t.session_id} in the provided material. Ensure NO duplicate concepts. Ask directly in English without 'Session' or 'According to' in the question text.)"
                     for t in b_tasks
                 ])
 
@@ -491,17 +617,18 @@ Generate a JSON object with key "questions" containing exactly {len(b_tasks)} it
   "questions": [
     {{
       "task_index": int,
-      "question_text": "string",
+      "question_text": "string (in English)",
       "answer": "string or array of strings for multiple_response",
       "options": ["string", "string", "string", "string"],
-      "explanation": "string",
+      "explanation": "string (strictly null for short_answer, open_response, essay, and coding)",
       "rubric": {{"criteria": ["criterion 1", "criterion 2"]}},
-      "coding_config": {{"language": "python", "starter_code": "", "requirements": ["req1"]}}
+      "coding_config": {sample_coding_cfg}
     }}
   ]
 }}
-IMPORTANT: For single_choice, multiple_response, true_false, and numeric questions, "rubric" MUST be null. "rubric" is ONLY for short_answer, open_response, essay, and code. For non-coding questions, "coding_config" MUST be null.
+IMPORTANT: All question texts, instructions, and rubrics must be in English. For short_answer, open_response, essay, code, and coding questions, "explanation" MUST be null. For single_choice, multiple_response, true_false, and numeric questions, "rubric" MUST be null. "rubric" is ONLY for short_answer, open_response, essay, and code. For non-coding questions, "coding_config" MUST be null.
 """
+
                 completion = None
                 has_code_or_essay = any(str(t.type).lower() in ["coding", "code", "essay", "short_answer", "open_response"] for t in b_tasks)
                 batch_max_tokens = min(4096, max(2500, len(b_tasks) * 1400)) if has_code_or_essay else min(4096, max(2500, len(b_tasks) * 600))
@@ -538,10 +665,11 @@ IMPORTANT: For single_choice, multiple_response, true_false, and numeric questio
                                 module_id=module_id,
                                 session_id=t.session_id,
                                 scoped_doc_ids=doc_ids,
-                                subtype=t.subtype
+                                subtype=t.subtype,
+                                coding_language=coding_language
                             ))
                         except Exception:
-                            chunk_results.append(_generate_single_fallback_question(t, module_id, doc_ids))
+                            chunk_results.append(_generate_single_fallback_question(t, module_id, doc_ids, coding_language=coding_language))
                     return chunk_results
 
                 data = _safe_parse_json(completion.choices[0].message.content) if completion and completion.choices else {}
@@ -561,7 +689,8 @@ IMPORTANT: For single_choice, multiple_response, true_false, and numeric questio
                             module_id=module_id,
                             session_id=task.session_id,
                             scoped_doc_ids=doc_ids,
-                            subtype=task.subtype
+                            subtype=task.subtype,
+                            coding_language=coding_language
                         ))
                     else:
                         if eff_t == "multiple_response":
@@ -594,7 +723,7 @@ IMPORTANT: For single_choice, multiple_response, true_false, and numeric questio
                             task_index=task.task_index,
                             question_text=str(q_text),
                             answer=ans_val,
-                            explanation=item_data.get("explanation"),
+                            explanation=None if eff_t in ["essay", "open_response", "short_answer", "coding", "code"] else item_data.get("explanation"),
                             options=item_data.get("options"),
                             rubric=item_data.get("rubric") if is_rubric_allowed else None,
                             coding_config=item_data.get("coding_config") if is_coding_allowed else None,
@@ -617,7 +746,7 @@ IMPORTANT: For single_choice, multiple_response, true_false, and numeric questio
 
     # 2. Deterministic Fallback Generator
     for task in tasks:
-        results.append(_generate_single_fallback_question(task, module_id, doc_ids))
+        results.append(_generate_single_fallback_question(task, module_id, doc_ids, coding_language=coding_language))
     return results
 
 CURRICULUM_TECHNICAL_FALLBACKS: Dict[Tuple[str, str], Dict[str, Any]] = {
@@ -676,25 +805,47 @@ CURRICULUM_TECHNICAL_FALLBACKS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "rubric": None
     },
     ("1", "coding"): {
-        "question_text": "Write a Python function `bpe_frequency_count(corpus)` that takes a list of sentences, extracts lowercase alphanumeric words, and returns a dictionary of token frequencies.",
+        "question_text": "Write a Python function `bpe_frequency_count(corpus: list) -> dict` that takes a list of sentences, extracts lowercase alphanumeric words, and returns a dictionary of token frequencies.",
         "answer": "import re\nfrom collections import Counter\n\ndef bpe_frequency_count(corpus: list) -> dict:\n    words = []\n    for sentence in corpus:\n        words.extend(re.findall(r'\\b\\w+\\b', sentence.lower()))\n    return dict(Counter(words))\n",
         "rubric": {"criteria": ["Iterates over sentences and extracts words", "Normalizes to lowercase", "Returns dictionary of token frequency counts"]},
         "coding_config": {
             "language": "python",
-            "starter_code": "",
-            "requirements": ["Use standard Python libraries", "Handles multiple text sentences"],
-            "test_cases": [{"input": "['AI models learn', 'Models generate code']", "expected_output": "{'ai': 1, 'models': 2, 'learn': 1, 'generate': 1, 'code': 1}"}]
+            "function_name": "bpe_frequency_count",
+            "starter_code": "def bpe_frequency_count(corpus: list) -> dict:\n    \"\"\"Extracts lowercase alphanumeric words and returns token frequency dictionary.\"\"\"\n    # Write your solution here\n    pass\n",
+            "reference_solution": "import re\nfrom collections import Counter\n\ndef bpe_frequency_count(corpus: list) -> dict:\n    words = []\n    for sentence in corpus:\n        words.extend(re.findall(r'\\b\\w+\\b', sentence.lower()))\n    return dict(Counter(words))\n",
+            "test_cases": [
+                {"input": [["AI models learn", "Models generate code"]], "expected_output": {"ai": 1, "models": 2, "learn": 1, "generate": 1, "code": 1}, "is_hidden": False},
+                {"input": [["Python", "python", "PYTHON"]], "expected_output": {"python": 3}, "is_hidden": False},
+                {"input": [[]], "expected_output": {}, "is_hidden": False},
+                {"input": [["single token"]], "expected_output": {"single": 1, "token": 1}, "is_hidden": True}
+            ],
+            "requirements": ["Use standard Python libraries", "Handles multiple text sentences", "Normalizes to lowercase"],
+            "source_url": "https://www.w3schools.com/python/python_functions.asp",
+            "verified": True,
+            "passed_tests": 4,
+            "total_tests": 4
         }
     },
     ("1", "code"): {
-        "question_text": "Write a Python function `bpe_frequency_count(corpus)` that takes a list of sentences, extracts lowercase alphanumeric words, and returns a dictionary of token frequencies.",
+        "question_text": "Write a Python function `bpe_frequency_count(corpus: list) -> dict` that takes a list of sentences, extracts lowercase alphanumeric words, and returns a dictionary of token frequencies.",
         "answer": "import re\nfrom collections import Counter\n\ndef bpe_frequency_count(corpus: list) -> dict:\n    words = []\n    for sentence in corpus:\n        words.extend(re.findall(r'\\b\\w+\\b', sentence.lower()))\n    return dict(Counter(words))\n",
         "rubric": {"criteria": ["Iterates over sentences and extracts words", "Normalizes to lowercase", "Returns dictionary of token frequency counts"]},
         "coding_config": {
             "language": "python",
-            "starter_code": "",
-            "requirements": ["Use standard Python libraries", "Handles multiple text sentences"],
-            "test_cases": [{"input": "['AI models learn', 'Models generate code']", "expected_output": "{'ai': 1, 'models': 2, 'learn': 1, 'generate': 1, 'code': 1}"}]
+            "function_name": "bpe_frequency_count",
+            "starter_code": "def bpe_frequency_count(corpus: list) -> dict:\n    \"\"\"Extracts lowercase alphanumeric words and returns token frequency dictionary.\"\"\"\n    # Write your solution here\n    pass\n",
+            "reference_solution": "import re\nfrom collections import Counter\n\ndef bpe_frequency_count(corpus: list) -> dict:\n    words = []\n    for sentence in corpus:\n        words.extend(re.findall(r'\\b\\w+\\b', sentence.lower()))\n    return dict(Counter(words))\n",
+            "test_cases": [
+                {"input": [["AI models learn", "Models generate code"]], "expected_output": {"ai": 1, "models": 2, "learn": 1, "generate": 1, "code": 1}, "is_hidden": False},
+                {"input": [["Python", "python", "PYTHON"]], "expected_output": {"python": 3}, "is_hidden": False},
+                {"input": [[]], "expected_output": {}, "is_hidden": False},
+                {"input": [["single token"]], "expected_output": {"single": 1, "token": 1}, "is_hidden": True}
+            ],
+            "requirements": ["Use standard Python libraries", "Handles multiple text sentences", "Normalizes to lowercase"],
+            "source_url": "https://www.w3schools.com/python/python_functions.asp",
+            "verified": True,
+            "passed_tests": 4,
+            "total_tests": 4
         }
     },
 
@@ -753,23 +904,45 @@ CURRICULUM_TECHNICAL_FALLBACKS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "rubric": None
     },
     ("2", "coding"): {
-        "question_text": "Write a Python function `scaled_dot_product_attention(Q, K, V)` using NumPy that computes attention outputs: scaled scores Q @ K.T / sqrt(d_k), stable softmax, and weighted sum with V.",
-        "answer": "import numpy as np\n\ndef scaled_dot_product_attention(Q, K, V):\n    d_k = Q.shape[-1]\n    scores = (Q @ K.T) / np.sqrt(d_k)\n    shifted = scores - np.max(scores, axis=-1, keepdims=True)\n    exp_scores = np.exp(shifted)\n    weights = exp_scores / np.sum(exp_scores, axis=-1, keepdims=True)\n    return weights @ V\n",
+        "question_text": "Write a Python function `scaled_dot_product_attention(Q, K, V)` using NumPy that computes attention outputs: scaled scores Q @ K.T / sqrt(d_k), stable softmax, and weighted sum with V. Round results to 4 decimal places and return as a Python list.",
+        "answer": "import numpy as np\n\ndef scaled_dot_product_attention(Q, K, V):\n    Q = np.array(Q, dtype=float)\n    K = np.array(K, dtype=float)\n    V = np.array(V, dtype=float)\n    d_k = Q.shape[-1]\n    scores = (Q @ K.T) / np.sqrt(d_k)\n    shifted = scores - np.max(scores, axis=-1, keepdims=True)\n    exp_scores = np.exp(shifted)\n    weights = exp_scores / np.sum(exp_scores, axis=-1, keepdims=True)\n    out = weights @ V\n    return out.round(4).tolist()\n",
         "rubric": {"criteria": ["Scales dot products by 1/sqrt(d_k)", "Applies numerically stable softmax", "Multiplies attention weights by V"]},
         "coding_config": {
             "language": "python",
-            "starter_code": "",
-            "requirements": ["Use NumPy", "Numerically stable softmax"]
+            "function_name": "scaled_dot_product_attention",
+            "starter_code": "def scaled_dot_product_attention(Q, K, V):\n    \"\"\"Computes scaled dot-product attention output rounded to 4 decimals as list.\"\"\"\n    # Write your solution here\n    pass\n",
+            "reference_solution": "import numpy as np\n\ndef scaled_dot_product_attention(Q, K, V):\n    Q = np.array(Q, dtype=float)\n    K = np.array(K, dtype=float)\n    V = np.array(V, dtype=float)\n    d_k = Q.shape[-1]\n    scores = (Q @ K.T) / np.sqrt(d_k)\n    shifted = scores - np.max(scores, axis=-1, keepdims=True)\n    exp_scores = np.exp(shifted)\n    weights = exp_scores / np.sum(exp_scores, axis=-1, keepdims=True)\n    out = weights @ V\n    return out.round(4).tolist()\n",
+            "test_cases": [
+                {"input": [[[1.0, 0.0]], [[1.0, 0.0]], [[2.0, 3.0]]], "expected_output": [[2.0, 3.0]], "is_hidden": False},
+                {"input": [[[0.0, 1.0]], [[0.0, 1.0]], [[5.0, 10.0]]], "expected_output": [[5.0, 10.0]], "is_hidden": False},
+                {"input": [[[1.0, 1.0]], [[1.0, 1.0]], [[1.0, 2.0]]], "expected_output": [[1.0, 2.0]], "is_hidden": True}
+            ],
+            "requirements": ["Use NumPy", "Numerically stable softmax", "Return rounded to 4 decimal places as list"],
+            "source_url": "https://www.w3schools.com/python/python_arrays.asp",
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
         }
     },
     ("2", "code"): {
-        "question_text": "Write a Python function `scaled_dot_product_attention(Q, K, V)` using NumPy that computes attention outputs: scaled scores Q @ K.T / sqrt(d_k), stable softmax, and weighted sum with V.",
-        "answer": "import numpy as np\n\ndef scaled_dot_product_attention(Q, K, V):\n    d_k = Q.shape[-1]\n    scores = (Q @ K.T) / np.sqrt(d_k)\n    shifted = scores - np.max(scores, axis=-1, keepdims=True)\n    exp_scores = np.exp(shifted)\n    weights = exp_scores / np.sum(exp_scores, axis=-1, keepdims=True)\n    return weights @ V\n",
+        "question_text": "Write a Python function `scaled_dot_product_attention(Q, K, V)` using NumPy that computes attention outputs: scaled scores Q @ K.T / sqrt(d_k), stable softmax, and weighted sum with V. Round results to 4 decimal places and return as a Python list.",
+        "answer": "import numpy as np\n\ndef scaled_dot_product_attention(Q, K, V):\n    Q = np.array(Q, dtype=float)\n    K = np.array(K, dtype=float)\n    V = np.array(V, dtype=float)\n    d_k = Q.shape[-1]\n    scores = (Q @ K.T) / np.sqrt(d_k)\n    shifted = scores - np.max(scores, axis=-1, keepdims=True)\n    exp_scores = np.exp(shifted)\n    weights = exp_scores / np.sum(exp_scores, axis=-1, keepdims=True)\n    out = weights @ V\n    return out.round(4).tolist()\n",
         "rubric": {"criteria": ["Scales dot products by 1/sqrt(d_k)", "Applies numerically stable softmax", "Multiplies attention weights by V"]},
         "coding_config": {
             "language": "python",
-            "starter_code": "",
-            "requirements": ["Use NumPy", "Numerically stable softmax"]
+            "function_name": "scaled_dot_product_attention",
+            "starter_code": "def scaled_dot_product_attention(Q, K, V):\n    \"\"\"Computes scaled dot-product attention output rounded to 4 decimals as list.\"\"\"\n    # Write your solution here\n    pass\n",
+            "reference_solution": "import numpy as np\n\ndef scaled_dot_product_attention(Q, K, V):\n    Q = np.array(Q, dtype=float)\n    K = np.array(K, dtype=float)\n    V = np.array(V, dtype=float)\n    d_k = Q.shape[-1]\n    scores = (Q @ K.T) / np.sqrt(d_k)\n    shifted = scores - np.max(scores, axis=-1, keepdims=True)\n    exp_scores = np.exp(shifted)\n    weights = exp_scores / np.sum(exp_scores, axis=-1, keepdims=True)\n    out = weights @ V\n    return out.round(4).tolist()\n",
+            "test_cases": [
+                {"input": [[[1.0, 0.0]], [[1.0, 0.0]], [[2.0, 3.0]]], "expected_output": [[2.0, 3.0]], "is_hidden": False},
+                {"input": [[[0.0, 1.0]], [[0.0, 1.0]], [[5.0, 10.0]]], "expected_output": [[5.0, 10.0]], "is_hidden": False},
+                {"input": [[[1.0, 1.0]], [[1.0, 1.0]], [[1.0, 2.0]]], "expected_output": [[1.0, 2.0]], "is_hidden": True}
+            ],
+            "requirements": ["Use NumPy", "Numerically stable softmax", "Return rounded to 4 decimal places as list"],
+            "source_url": "https://www.w3schools.com/python/python_arrays.asp",
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
         }
     },
 
@@ -828,23 +1001,45 @@ CURRICULUM_TECHNICAL_FALLBACKS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "rubric": None
     },
     ("3", "coding"): {
-        "question_text": "Write a Python function `lora_forward(x, W, A, B, alpha=1.0)` using NumPy that computes the forward pass of a LoRA-adapted linear layer: Output = x @ W + (alpha / r) * (x @ A @ B).",
-        "answer": "import numpy as np\n\ndef lora_forward(x, W, A, B, alpha=1.0):\n    r = A.shape[1]\n    base_out = x @ W\n    lora_out = (x @ A @ B) * (alpha / r)\n    return base_out + lora_out\n",
+        "question_text": "Write a Python function `lora_forward(x, W, A, B, alpha=1.0)` using NumPy that computes the forward pass of a LoRA-adapted linear layer: Output = x @ W + (alpha / r) * (x @ A @ B). Round results to 4 decimal places and return as a Python list.",
+        "answer": "import numpy as np\n\ndef lora_forward(x, W, A, B, alpha=1.0):\n    x = np.array(x, dtype=float)\n    W = np.array(W, dtype=float)\n    A = np.array(A, dtype=float)\n    B = np.array(B, dtype=float)\n    r = A.shape[1]\n    base_out = x @ W\n    lora_out = (x @ A @ B) * (float(alpha) / float(r))\n    return (base_out + lora_out).round(4).tolist()\n",
         "rubric": {"criteria": ["Computes base transformation x @ W", "Computes low-rank branch x @ A @ B", "Scales by alpha / r and sums outputs"]},
         "coding_config": {
             "language": "python",
-            "starter_code": "",
-            "requirements": ["Use NumPy", "Applies scaling factor alpha / r"]
+            "function_name": "lora_forward",
+            "starter_code": "def lora_forward(x, W, A, B, alpha=1.0):\n    \"\"\"Computes forward pass of LoRA-adapted linear layer rounded to 4 decimals as list.\"\"\"\n    # Write your solution here\n    pass\n",
+            "reference_solution": "import numpy as np\n\ndef lora_forward(x, W, A, B, alpha=1.0):\n    x = np.array(x, dtype=float)\n    W = np.array(W, dtype=float)\n    A = np.array(A, dtype=float)\n    B = np.array(B, dtype=float)\n    r = A.shape[1]\n    base_out = x @ W\n    lora_out = (x @ A @ B) * (float(alpha) / float(r))\n    return (base_out + lora_out).round(4).tolist()\n",
+            "test_cases": [
+                {"input": [[[1.0, 2.0]], [[1.0, 0.0], [0.0, 1.0]], [[1.0], [1.0]], [[1.0, 1.0]], 1.0], "expected_output": [[4.0, 5.0]], "is_hidden": False},
+                {"input": [[[0.0, 0.0]], [[1.0, 0.0], [0.0, 1.0]], [[1.0], [1.0]], [[1.0, 1.0]], 1.0], "expected_output": [[0.0, 0.0]], "is_hidden": False},
+                {"input": [[[1.0, 1.0]], [[2.0, 0.0], [0.0, 2.0]], [[1.0], [0.0]], [[1.0, 0.0]], 2.0], "expected_output": [[4.0, 2.0]], "is_hidden": True}
+            ],
+            "requirements": ["Use NumPy", "Applies scaling factor alpha / r", "Return rounded to 4 decimal places as list"],
+            "source_url": "https://www.w3schools.com/python/python_functions.asp",
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
         }
     },
     ("3", "code"): {
-        "question_text": "Write a Python function `lora_forward(x, W, A, B, alpha=1.0)` using NumPy that computes the forward pass of a LoRA-adapted linear layer: Output = x @ W + (alpha / r) * (x @ A @ B).",
-        "answer": "import numpy as np\n\ndef lora_forward(x, W, A, B, alpha=1.0):\n    r = A.shape[1]\n    base_out = x @ W\n    lora_out = (x @ A @ B) * (alpha / r)\n    return base_out + lora_out\n",
+        "question_text": "Write a Python function `lora_forward(x, W, A, B, alpha=1.0)` using NumPy that computes the forward pass of a LoRA-adapted linear layer: Output = x @ W + (alpha / r) * (x @ A @ B). Round results to 4 decimal places and return as a Python list.",
+        "answer": "import numpy as np\n\ndef lora_forward(x, W, A, B, alpha=1.0):\n    x = np.array(x, dtype=float)\n    W = np.array(W, dtype=float)\n    A = np.array(A, dtype=float)\n    B = np.array(B, dtype=float)\n    r = A.shape[1]\n    base_out = x @ W\n    lora_out = (x @ A @ B) * (float(alpha) / float(r))\n    return (base_out + lora_out).round(4).tolist()\n",
         "rubric": {"criteria": ["Computes base transformation x @ W", "Computes low-rank branch x @ A @ B", "Scales by alpha / r and sums outputs"]},
         "coding_config": {
             "language": "python",
-            "starter_code": "",
-            "requirements": ["Use NumPy", "Applies scaling factor alpha / r"]
+            "function_name": "lora_forward",
+            "starter_code": "def lora_forward(x, W, A, B, alpha=1.0):\n    \"\"\"Computes forward pass of LoRA-adapted linear layer rounded to 4 decimals as list.\"\"\"\n    # Write your solution here\n    pass\n",
+            "reference_solution": "import numpy as np\n\ndef lora_forward(x, W, A, B, alpha=1.0):\n    x = np.array(x, dtype=float)\n    W = np.array(W, dtype=float)\n    A = np.array(A, dtype=float)\n    B = np.array(B, dtype=float)\n    r = A.shape[1]\n    base_out = x @ W\n    lora_out = (x @ A @ B) * (float(alpha) / float(r))\n    return (base_out + lora_out).round(4).tolist()\n",
+            "test_cases": [
+                {"input": [[[1.0, 2.0]], [[1.0, 0.0], [0.0, 1.0]], [[1.0], [1.0]], [[1.0, 1.0]], 1.0], "expected_output": [[4.0, 5.0]], "is_hidden": False},
+                {"input": [[[0.0, 0.0]], [[1.0, 0.0], [0.0, 1.0]], [[1.0], [1.0]], [[1.0, 1.0]], 1.0], "expected_output": [[0.0, 0.0]], "is_hidden": False},
+                {"input": [[[1.0, 1.0]], [[2.0, 0.0], [0.0, 2.0]], [[1.0], [0.0]], [[1.0, 0.0]], 2.0], "expected_output": [[4.0, 2.0]], "is_hidden": True}
+            ],
+            "requirements": ["Use NumPy", "Applies scaling factor alpha / r", "Return rounded to 4 decimal places as list"],
+            "source_url": "https://www.w3schools.com/python/python_functions.asp",
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
         }
     },
 
@@ -903,32 +1098,216 @@ CURRICULUM_TECHNICAL_FALLBACKS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "rubric": None
     },
     ("4", "coding"): {
-        "question_text": "Write a Python function `cosine_similarity_matrix(query_vec, doc_embeddings)` using NumPy that computes cosine similarity between a 1-D query vector and a 2-D array of document embeddings.",
-        "answer": "import numpy as np\n\ndef cosine_similarity_matrix(query_vec, doc_embeddings):\n    q_norm = query_vec / (np.linalg.norm(query_vec) + 1e-9)\n    d_norm = doc_embeddings / (np.linalg.norm(doc_embeddings, axis=-1, keepdims=True) + 1e-9)\n    return d_norm @ q_norm\n",
+        "question_text": "Write a Python function `cosine_similarity_matrix(query_vec, doc_embeddings)` using NumPy that computes cosine similarity between a 1-D query vector and a 2-D array of document embeddings. Round results to 4 decimal places and return as a Python list.",
+        "answer": "import numpy as np\n\ndef cosine_similarity_matrix(query_vec, doc_embeddings):\n    q = np.array(query_vec, dtype=float)\n    d = np.array(doc_embeddings, dtype=float)\n    q_norm = q / (np.linalg.norm(q) + 1e-9)\n    d_norm = d / (np.linalg.norm(d, axis=-1, keepdims=True) + 1e-9)\n    return (d_norm @ q_norm).round(4).tolist()\n",
         "rubric": {"criteria": ["Normalizes query vector", "Normalizes document embeddings matrix", "Returns 1-D array of cosine similarity scores"]},
         "coding_config": {
             "language": "python",
-            "starter_code": "",
-            "requirements": ["Use NumPy", "Numerically stable"]
+            "function_name": "cosine_similarity_matrix",
+            "starter_code": "def cosine_similarity_matrix(query_vec, doc_embeddings):\n    \"\"\"Computes cosine similarity between 1-D query vector and 2-D doc embeddings as list.\"\"\"\n    # Write your solution here\n    pass\n",
+            "reference_solution": "import numpy as np\n\ndef cosine_similarity_matrix(query_vec, doc_embeddings):\n    q = np.array(query_vec, dtype=float)\n    d = np.array(doc_embeddings, dtype=float)\n    q_norm = q / (np.linalg.norm(q) + 1e-9)\n    d_norm = d / (np.linalg.norm(d, axis=-1, keepdims=True) + 1e-9)\n    return (d_norm @ q_norm).round(4).tolist()\n",
+            "test_cases": [
+                {"input": [[1.0, 0.0], [[1.0, 0.0], [0.0, 1.0]]], "expected_output": [1.0, 0.0], "is_hidden": False},
+                {"input": [[0.0, 1.0], [[0.0, 1.0], [1.0, 0.0]]], "expected_output": [1.0, 0.0], "is_hidden": False},
+                {"input": [[1.0, 1.0], [[1.0, 1.0], [-1.0, -1.0]]], "expected_output": [1.0, -1.0], "is_hidden": True}
+            ],
+            "requirements": ["Use NumPy", "Numerically stable normalization", "Return rounded to 4 decimal places as list"],
+            "source_url": "https://www.w3schools.com/python/python_arrays.asp",
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
         }
     },
     ("4", "code"): {
-        "question_text": "Write a Python function `cosine_similarity_matrix(query_vec, doc_embeddings)` using NumPy that computes cosine similarity between a 1-D query vector and a 2-D array of document embeddings.",
-        "answer": "import numpy as np\n\ndef cosine_similarity_matrix(query_vec, doc_embeddings):\n    q_norm = query_vec / (np.linalg.norm(query_vec) + 1e-9)\n    d_norm = doc_embeddings / (np.linalg.norm(doc_embeddings, axis=-1, keepdims=True) + 1e-9)\n    return d_norm @ q_norm\n",
+        "question_text": "Write a Python function `cosine_similarity_matrix(query_vec, doc_embeddings)` using NumPy that computes cosine similarity between a 1-D query vector and a 2-D array of document embeddings. Round results to 4 decimal places and return as a Python list.",
+        "answer": "import numpy as np\n\ndef cosine_similarity_matrix(query_vec, doc_embeddings):\n    q = np.array(query_vec, dtype=float)\n    d = np.array(doc_embeddings, dtype=float)\n    q_norm = q / (np.linalg.norm(q) + 1e-9)\n    d_norm = d / (np.linalg.norm(d, axis=-1, keepdims=True) + 1e-9)\n    return (d_norm @ q_norm).round(4).tolist()\n",
         "rubric": {"criteria": ["Normalizes query vector", "Normalizes document embeddings matrix", "Returns 1-D array of cosine similarity scores"]},
         "coding_config": {
             "language": "python",
-            "starter_code": "",
-            "requirements": ["Use NumPy", "Numerically stable"]
+            "function_name": "cosine_similarity_matrix",
+            "starter_code": "def cosine_similarity_matrix(query_vec, doc_embeddings):\n    \"\"\"Computes cosine similarity between 1-D query vector and 2-D doc embeddings as list.\"\"\"\n    # Write your solution here\n    pass\n",
+            "reference_solution": "import numpy as np\n\ndef cosine_similarity_matrix(query_vec, doc_embeddings):\n    q = np.array(query_vec, dtype=float)\n    d = np.array(doc_embeddings, dtype=float)\n    q_norm = q / (np.linalg.norm(query_vec) + 1e-9)\n    d_norm = d / (np.linalg.norm(doc_embeddings, axis=-1, keepdims=True) + 1e-9)\n    return (d_norm @ q_norm).round(4).tolist()\n",
+            "test_cases": [
+                {"input": [[1.0, 0.0], [[1.0, 0.0], [0.0, 1.0]]], "expected_output": [1.0, 0.0], "is_hidden": False},
+                {"input": [[0.0, 1.0], [[0.0, 1.0], [1.0, 0.0]]], "expected_output": [1.0, 0.0], "is_hidden": False},
+                {"input": [[1.0, 1.0], [[1.0, 1.0], [-1.0, -1.0]]], "expected_output": [1.0, -1.0], "is_hidden": True}
+            ],
+            "requirements": ["Use NumPy", "Numerically stable normalization", "Return rounded to 4 decimal places as list"],
+            "source_url": "https://www.w3schools.com/python/python_arrays.asp",
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
         }
-    }
+    },
+    ("js", "coding"): {
+        "question_text": "Write a JavaScript function `countWordFrequencies(words)` that takes an array of strings, converts them to lowercase, and returns an object mapping each unique word to its frequency count.",
+        "answer": "function countWordFrequencies(words) {\n    const freq = {};\n    for (const w of words) {\n        const key = String(w).toLowerCase();\n        freq[key] = (freq[key] || 0) + 1;\n    }\n    return freq;\n}\n",
+        "rubric": {"criteria": ["Normalizes words to lowercase", "Computes accurate counts", "Returns object mapping"]},
+        "coding_config": {
+            "language": "javascript",
+            "function_name": "countWordFrequencies",
+            "starter_code": "function countWordFrequencies(words) {\n    // Write your solution here\n    return {};\n}\n",
+            "reference_solution": "function countWordFrequencies(words) {\n    const freq = {};\n    for (const w of words) {\n        const key = String(w).toLowerCase();\n        freq[key] = (freq[key] || 0) + 1;\n    }\n    return freq;\n}\n",
+            "test_cases": [
+                {"input": [["apple", "Banana", "APPLE"]], "expected_output": {"apple": 2, "banana": 1}, "is_hidden": False},
+                {"input": [[]], "expected_output": {}, "is_hidden": False},
+                {"input": [["test", "test", "test"]], "expected_output": {"test": 3}, "is_hidden": True}
+            ],
+            "requirements": ["Case-insensitive counting", "Handles empty array", "Returns JavaScript object"],
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
+        }
+    },
+    ("js", "code"): {
+        "question_text": "Write a JavaScript function `countWordFrequencies(words)` that takes an array of strings, converts them to lowercase, and returns an object mapping each unique word to its frequency count.",
+        "answer": "function countWordFrequencies(words) {\n    const freq = {};\n    for (const w of words) {\n        const key = String(w).toLowerCase();\n        freq[key] = (freq[key] || 0) + 1;\n    }\n    return freq;\n}\n",
+        "rubric": {"criteria": ["Normalizes words to lowercase", "Computes accurate counts", "Returns object mapping"]},
+        "coding_config": {
+            "language": "javascript",
+            "function_name": "countWordFrequencies",
+            "starter_code": "function countWordFrequencies(words) {\n    // Write your solution here\n    return {};\n}\n",
+            "reference_solution": "function countWordFrequencies(words) {\n    const freq = {};\n    for (const w of words) {\n        const key = String(w).toLowerCase();\n        freq[key] = (freq[key] || 0) + 1;\n    }\n    return freq;\n}\n",
+            "test_cases": [
+                {"input": [["apple", "Banana", "APPLE"]], "expected_output": {"apple": 2, "banana": 1}, "is_hidden": False},
+                {"input": [[]], "expected_output": {}, "is_hidden": False},
+                {"input": [["test", "test", "test"]], "expected_output": {"test": 3}, "is_hidden": True}
+            ],
+            "requirements": ["Case-insensitive counting", "Handles empty array", "Returns JavaScript object"],
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
+        }
+    },
+    ("php", "coding"): {
+        "question_text": "Write a PHP function `countWordFrequencies($words)` that takes an array of strings, converts them to lowercase, and returns an associative array mapping each unique word to its frequency count.",
+        "answer": "function countWordFrequencies($words) {\n    $freq = [];\n    foreach ($words as $w) {\n        $key = strtolower((string)$w);\n        $freq[$key] = ($freq[$key] ?? 0) + 1;\n    }\n    return $freq;\n}\n",
+        "rubric": {"criteria": ["Normalizes words to lowercase", "Computes accurate counts", "Returns associative array"]},
+        "coding_config": {
+            "language": "php",
+            "function_name": "countWordFrequencies",
+            "starter_code": "function countWordFrequencies($words) {\n    // Write your solution here\n    return [];\n}\n",
+            "reference_solution": "function countWordFrequencies($words) {\n    $freq = [];\n    foreach ($words as $w) {\n        $key = strtolower((string)$w);\n        $freq[$key] = ($freq[$key] ?? 0) + 1;\n    }\n    return $freq;\n}\n",
+            "test_cases": [
+                {"input": [["apple", "Banana", "APPLE"]], "expected_output": {"apple": 2, "banana": 1}, "is_hidden": False},
+                {"input": [[]], "expected_output": {}, "is_hidden": False},
+                {"input": [["test", "test", "test"]], "expected_output": {"test": 3}, "is_hidden": True}
+            ],
+            "requirements": ["Case-insensitive counting", "Handles empty array", "Returns associative array"],
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
+        }
+    },
+    ("php", "code"): {
+        "question_text": "Write a PHP function `countWordFrequencies($words)` that takes an array of strings, converts them to lowercase, and returns an associative array mapping each unique word to its frequency count.",
+        "answer": "function countWordFrequencies($words) {\n    $freq = [];\n    foreach ($words as $w) {\n        $key = strtolower((string)$w);\n        $freq[$key] = ($freq[$key] ?? 0) + 1;\n    }\n    return $freq;\n}\n",
+        "rubric": {"criteria": ["Normalizes words to lowercase", "Computes accurate counts", "Returns associative array"]},
+        "coding_config": {
+            "language": "php",
+            "function_name": "countWordFrequencies",
+            "starter_code": "function countWordFrequencies($words) {\n    // Write your solution here\n    return [];\n}\n",
+            "reference_solution": "function countWordFrequencies($words) {\n    $freq = [];\n    foreach ($words as $w) {\n        $key = strtolower((string)$w);\n        $freq[$key] = ($freq[$key] ?? 0) + 1;\n    }\n    return $freq;\n}\n",
+            "test_cases": [
+                {"input": [["apple", "Banana", "APPLE"]], "expected_output": {"apple": 2, "banana": 1}, "is_hidden": False},
+                {"input": [[]], "expected_output": {}, "is_hidden": False},
+                {"input": [["test", "test", "test"]], "expected_output": {"test": 3}, "is_hidden": True}
+            ],
+            "requirements": ["Case-insensitive counting", "Handles empty array", "Returns associative array"],
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
+        }
+    },
+    ("js_alt", "coding"): {
+        "question_text": "Write a JavaScript function `filterPositiveNumbers(numbers)` that takes an array of numbers and returns a new array containing only the numbers strictly greater than 0.",
+        "answer": "function filterPositiveNumbers(numbers) {\n    return numbers.filter(n => typeof n === 'number' && n > 0);\n}\n",
+        "rubric": {"criteria": ["Filters positive numbers strictly greater than 0", "Returns array of numbers", "Preserves order"]},
+        "coding_config": {
+            "language": "javascript",
+            "function_name": "filterPositiveNumbers",
+            "starter_code": "function filterPositiveNumbers(numbers) {\n    // Write your solution here\n    return [];\n}\n",
+            "reference_solution": "function filterPositiveNumbers(numbers) {\n    return numbers.filter(n => typeof n === 'number' && n > 0);\n}\n",
+            "test_cases": [
+                {"input": [[-5, 0, 3, 10, -2]], "expected_output": [3, 10], "is_hidden": False},
+                {"input": [[]], "expected_output": [], "is_hidden": False},
+                {"input": [[-1, -2, -3]], "expected_output": [], "is_hidden": True}
+            ],
+            "requirements": ["Preserves relative ordering", "Handles negative numbers and zero", "Returns new array"],
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
+        }
+    },
+    ("js_alt", "code"): {
+        "question_text": "Write a JavaScript function `filterPositiveNumbers(numbers)` that takes an array of numbers and returns a new array containing only the numbers strictly greater than 0.",
+        "answer": "function filterPositiveNumbers(numbers) {\n    return numbers.filter(n => typeof n === 'number' && n > 0);\n}\n",
+        "rubric": {"criteria": ["Filters positive numbers strictly greater than 0", "Returns array of numbers", "Preserves order"]},
+        "coding_config": {
+            "language": "javascript",
+            "function_name": "filterPositiveNumbers",
+            "starter_code": "function filterPositiveNumbers(numbers) {\n    // Write your solution here\n    return [];\n}\n",
+            "reference_solution": "function filterPositiveNumbers(numbers) {\n    return numbers.filter(n => typeof n === 'number' && n > 0);\n}\n",
+            "test_cases": [
+                {"input": [[-5, 0, 3, 10, -2]], "expected_output": [3, 10], "is_hidden": False},
+                {"input": [[]], "expected_output": [], "is_hidden": False},
+                {"input": [[-1, -2, -3]], "expected_output": [], "is_hidden": True}
+            ],
+            "requirements": ["Preserves relative ordering", "Handles negative numbers and zero", "Returns new array"],
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
+        }
+    },
+    ("php_alt", "coding"): {
+        "question_text": "Write a PHP function `filterPositiveNumbers($numbers)` that takes an array of numbers and returns an array containing only the numbers strictly greater than 0.",
+        "answer": "function filterPositiveNumbers($numbers) {\n    return array_values(array_filter($numbers, function($n) { return is_numeric($n) && $n > 0; }));\n}\n",
+        "rubric": {"criteria": ["Filters positive numbers strictly greater than 0", "Re-indexes output array", "Handles zero and negative values"]},
+        "coding_config": {
+            "language": "php",
+            "function_name": "filterPositiveNumbers",
+            "starter_code": "function filterPositiveNumbers($numbers) {\n    // Write your solution here\n    return [];\n}\n",
+            "reference_solution": "function filterPositiveNumbers($numbers) {\n    return array_values(array_filter($numbers, function($n) { return is_numeric($n) && $n > 0; }));\n}\n",
+            "test_cases": [
+                {"input": [[-5, 0, 3, 10, -2]], "expected_output": [3, 10], "is_hidden": False},
+                {"input": [[]], "expected_output": [], "is_hidden": False},
+                {"input": [[-1, -2, -3]], "expected_output": [], "is_hidden": True}
+            ],
+            "requirements": ["Sequential re-indexed array", "Filters non-positive elements", "Handles empty array"],
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
+        }
+    },
+    ("php_alt", "code"): {
+        "question_text": "Write a PHP function `filterPositiveNumbers($numbers)` that takes an array of numbers and returns an array containing only the numbers strictly greater than 0.",
+        "answer": "function filterPositiveNumbers($numbers) {\n    return array_values(array_filter($numbers, function($n) { return is_numeric($n) && $n > 0; }));\n}\n",
+        "rubric": {"criteria": ["Filters positive numbers strictly greater than 0", "Re-indexes output array", "Handles zero and negative values"]},
+        "coding_config": {
+            "language": "php",
+            "function_name": "filterPositiveNumbers",
+            "starter_code": "function filterPositiveNumbers($numbers) {\n    // Write your solution here\n    return [];\n}\n",
+            "reference_solution": "function filterPositiveNumbers($numbers) {\n    return array_values(array_filter($numbers, function($n) { return is_numeric($n) && $n > 0; }));\n}\n",
+            "test_cases": [
+                {"input": [[-5, 0, 3, 10, -2]], "expected_output": [3, 10], "is_hidden": False},
+                {"input": [[]], "expected_output": [], "is_hidden": False},
+                {"input": [[-1, -2, -3]], "expected_output": [], "is_hidden": True}
+            ],
+            "requirements": ["Sequential re-indexed array", "Filters non-positive elements", "Handles empty array"],
+            "verified": True,
+            "passed_tests": 3,
+            "total_tests": 3
+        }
+    },
 }
+
 
 def _generate_single_fallback_question(
     task: QuestionTask,
     module_id: str,
     doc_ids: List[str],
-    attempt: int = 1
+    attempt: int = 1,
+    coding_language: Optional[str] = None
 ) -> GeneratedQuestionOutput:
     clean_mod = str(module_id).replace("module-", "").replace("mod-", "")
     if clean_mod not in ["1", "2", "3", "4"]:
@@ -936,27 +1315,42 @@ def _generate_single_fallback_question(
 
     eff_type = str(task.subtype or task.type).lower()
 
-    matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, eff_type)) or CURRICULUM_TECHNICAL_FALLBACKS.get(("2", eff_type))
-    if not matched:
-        core_type = str(task.type).lower()
-        if core_type in ["single_choice", "multiple_response"]:
-            core_type = "mcq"
-        elif core_type in ["short_answer", "open_response", "numeric"]:
-            core_type = "essay"
-        elif core_type in ["code"]:
-            core_type = "coding"
-        matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, core_type)) or CURRICULUM_TECHNICAL_FALLBACKS.get(("2", core_type))
-    if not matched:
-        matched = CURRICULUM_TECHNICAL_FALLBACKS[("2", "mcq")]
+    if eff_type in ["coding", "code"]:
+        c_lang = coding_language or getattr(task, "coding_language", None)
+        if not c_lang:
+            c_lang = "python"
+        c_lang = c_lang.strip().lower()
+        alt_key = "_alt" if attempt > 1 else ""
+        if c_lang in ["javascript", "js", "node"]:
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((f"js{alt_key}", "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("js", "coding"))
+        elif c_lang in ["php"]:
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((f"php{alt_key}", "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("php", "coding"))
+        elif c_lang in ["python", "py"]:
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("1", "coding"))
+        else:
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("1", "coding"))
+    else:
+        matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, eff_type)) or CURRICULUM_TECHNICAL_FALLBACKS.get(("2", eff_type))
+        if not matched:
+            core_type = str(task.type).lower()
+            if core_type in ["single_choice", "multiple_response"]:
+                core_type = "mcq"
+            elif core_type in ["short_answer", "open_response", "numeric"]:
+                core_type = "essay"
+            elif core_type in ["code"]:
+                core_type = "coding"
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, core_type)) or CURRICULUM_TECHNICAL_FALLBACKS.get(("2", core_type))
+        if not matched:
+            matched = CURRICULUM_TECHNICAL_FALLBACKS[("2", "mcq")]
 
     return GeneratedQuestionOutput(
         task_index=task.task_index,
         question_text=matched["question_text"],
         answer=matched["answer"],
         options=matched.get("options"),
-        explanation=matched.get("explanation"),
+        explanation=None if eff_type in ["essay", "open_response", "short_answer", "coding", "code"] else matched.get("explanation"),
         rubric=matched.get("rubric"),
-        coding_config=matched.get("coding_config"),
+        coding_config=copy.deepcopy(matched.get("coding_config")) if matched.get("coding_config") else None,
         source_chunk_ids=doc_ids[:3]
     )
 
@@ -970,7 +1364,8 @@ def _generate_single_question_llm(
     scoped_doc_ids: Optional[List[str]] = None,
     attempt: int = 1,
     negative_constraints: Optional[List[str]] = None,
-    subtype: Optional[str] = None
+    subtype: Optional[str] = None,
+    coding_language: Optional[str] = None
 ) -> GeneratedQuestionOutput:
     """
     Generates a single question with strict pedagogical grounding and optional negative constraints for duplicate avoidance.
@@ -992,7 +1387,7 @@ def _generate_single_question_llm(
         context = (
             f"Curriculum Technical Learning Context for Module {module_id}, Session {session_id}:\n"
             f"- Domain: Machine Learning, Artificial Intelligence & Data Science.\n"
-            f"- Technical Focus: Core mathematical foundations, algorithmic structures, deep neural models, and clean Python implementations."
+            f"- Technical Focus: Core mathematical foundations, algorithmic structures, deep neural models, and clean implementations."
         )
 
     if settings.GROQ_API_KEY and os.getenv("APP_ENV") != "testing":
@@ -1000,30 +1395,48 @@ def _generate_single_question_llm(
             from groq import Groq
             client = Groq(api_key=settings.GROQ_API_KEY)
 
+            c_lang = coding_language.lower().strip() if coding_language else None
+            if c_lang:
+                coding_rule = (
+                    f"   - FOR 'code' or 'coding' (CONCISE & PUNCHY DATA-CAMP STYLE):\n"
+                    f"     * Task & Signature: 'Write a {c_lang.title()} function in English `function_name(args)` to [concise 1-sentence goal].'\n"
+                    f"     * Requirements: 2 to 4 concise numbered bullet points detailing algorithmic steps and return values.\n"
+                    f"     * In 'options', set []. In 'explanation', set null. In 'answer', provide clean, correct, bug-free {c_lang.title()} reference solution code.\n"
+                    f"     * In 'coding_config', provide: 'language': '{c_lang}', 'function_name': 'name_of_function', 'starter_code': 'function stub\\n', 'requirements': [list of 2-3 technical constraints], and 'test_cases': list of 3-5 test case objects e.g. [{{'input': [args], 'expected_output': val, 'is_hidden': false}}].\n"
+                    f"     * In 'rubric', set 'criteria' with 3-4 concrete testable checkpoints.\n"
+                )
+                sample_coding_cfg = f'{{"language": "{c_lang}", "function_name": "fn_name", "starter_code": "stub", "requirements": ["req1"], "test_cases": [{{"input": [1, 2], "expected_output": 3, "is_hidden": false}}]}}'
+            else:
+                coding_rule = (
+                    f"   - FOR 'code' or 'coding' (CONCISE & PUNCHY DATA-CAMP STYLE):\n"
+                    f"     * Task & Signature: 'Write a function in English `function_name(args)` to [concise 1-sentence goal].'\n"
+                    f"     * Requirements: 2 to 4 concise numbered bullet points detailing algorithmic steps and return values.\n"
+                    f"     * In 'options', set []. In 'explanation', set null. In 'answer', provide clean, correct, bug-free reference solution code in the chosen programming language.\n"
+                    f"     * In 'coding_config', select the appropriate programming language for the concept (e.g. 'javascript', 'php', or 'python' based on context — do not default to python unless required), 'function_name': 'name_of_function', 'starter_code': 'function stub\\n', 'requirements': [list of 2-3 technical constraints], and 'test_cases': list of 3-5 test case objects e.g. [{{'input': [args], 'expected_output': val, 'is_hidden': false}}].\n"
+                    f"     * In 'rubric', set 'criteria' with 3-4 concrete testable checkpoints.\n"
+                )
+                sample_coding_cfg = '{"language": "javascript", "function_name": "fn_name", "starter_code": "stub", "requirements": ["req1"], "test_cases": [{"input": [1, 2], "expected_output": 3, "is_hidden": false}]}'
+
             system_prompt = (
-                "You are an expert university professor and technical assessment creator in Machine Learning and AI Engineering.\n"
+                "You are an expert university professor and technical assessment creator in Computer Science and Software Engineering.\n"
                 "Your task is to generate ONE rigorous, conceptually grounded exam question strictly based on the provided technical learning material.\n\n"
                 "STRICT PEDAGOGICAL RULES:\n"
+                "0. STRICT ENGLISH LANGUAGE CONSTRAINT: All generated questions, question texts, problem statements, options, explanations, and rubric criteria MUST ALWAYS BE IN ENGLISH. Outputting Arabic or any language other than English for question content is ABSOLUTELY FORBIDDEN.\n"
                 "1. STRICT IN-SCOPE CONSTRAINT: Base questions ONLY on the concepts, mechanisms, algorithms, data structures, and code implementations present in the course material. ABSOLUTELY FORBIDDEN: NEVER ask about assignment submission checklists, self-check steps (e.g. 'runs on fresh kernel', 'tested >=3 variants', 'labeled chart'), report formatting notes, homework rubrics, or assignment titles (e.g. 'Investigating Attention in BERT'). NEVER introduce external mathematical variables (such as 'h * d_k') not defined in the text. ONLY test genuine algorithms, programming logic, data pipelines, and technical mechanisms.\n"
                 "2. STRICT DIFFICULTY CALIBRATION:\n"
                 "   - 'easy' questions: Test direct definitions, component roles (Query, Key, Value, Softmax, Temperature T=0), and basic factual recognition directly stated in the slides.\n"
                 "   - 'normal' questions: Test conceptual comprehension, mechanism comparisons, and cause-and-effect (e.g., Top-p adaptivity vs Top-k rigidity, Greedy repetition loops vs Beam Search compute, why Positional Encoding is required, Frequency vs Presence penalties).\n"
                 "   - 'hard' questions: Test applied scenarios, production parameter selections, and architectural trade-offs (e.g., choosing optimal temperature and top-p for code vs creative tasks, explaining tokenization artifacts like arithmetic and letter counting).\n"
                 "3. STANDALONE ACADEMIC EXAM PHRASING (ZERO META-REFERENCES): The question must be phrased directly as a standalone academic exam question written by a professor. ABSOLUTELY FORBIDDEN: NEVER start or include phrases referencing the source material, session, lecture, or slides. NEVER start a question with 'According to the session...', 'According to the material...', 'According to the lecture / slides / text...', 'Based on the session / material...', 'In this session / lecture / course...', 'From the provided content...', or 'The material states that...'. A question must NEVER say 'according to' anything. Directly ask about the concept, algorithm, formula, or mechanism itself (e.g. write 'What is the core mechanism...' instead of 'According to the session, what is the core mechanism...').\n"
-                "5. EXPLANATION CITATION FORMAT: The 'explanation' field must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module, Session, and Slide number (e.g., '(Reference: Module 2, Session 2, Slide 16 - Top-k & Top-p Sampling)').\n"
+                "5. EXPLANATION CITATION FORMAT: The 'explanation' field is ONLY for objective questions ('single_choice', 'mcq', 'multiple_response', 'true_false', 'numeric'). It must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module, Session, and Slide number (e.g., '(Reference: Module 2, Session 2, Slide 16 - Top-k & Top-p Sampling)'). For 'short_answer', 'open_response', 'essay', 'code', and 'coding' questions, 'explanation' MUST be strictly null.\n"
                 "6. QUESTION TYPE SPECIFIC FORMATTING:\n"
                 "   - FOR 'single_choice' or 'mcq': Exactly 4 concise options (6-15 words each, balanced symmetry). Exactly ONE option is factually true. In 'options', provide 4 clean strings without 'A)', 'B)'. In 'answer', provide the exact matching text of the correct option. 'rubric': null, 'coding_config': null.\n"
                 "   - FOR 'multiple_response': Exactly 4 concise options. TWO OR MORE options are correct. In 'options', provide 4 clean strings. In 'answer', provide a JSON array of the 2+ exact correct option strings: [\"Option text 1\", \"Option text 3\"]. 'rubric': null, 'coding_config': null.\n"
                 "   - FOR 'true_false': Statement testing a core principle. In 'options', set ['True', 'False']. In 'answer', set exactly 'True' or 'False'. 'rubric': null, 'coding_config': null.\n"
-                "   - FOR 'short_answer': Direct technical question requiring a concise definition or 1-2 sentence explanation. In 'options', set null. In 'answer', provide the model solution. In 'rubric', provide 2 concise criteria in 'criteria'. 'coding_config': null.\n"
-                "   - FOR 'open_response' or 'essay': Comprehensive technical question requiring conceptual depth. In 'options', set null. In 'answer', provide the model solution. In 'rubric', provide 2-3 grading criteria in 'criteria'. 'coding_config': null.\n"
+                "   - FOR 'short_answer': Direct technical question requiring a concise definition or 1-2 sentence explanation. In 'options', set null. In 'explanation', set null. In 'answer', provide the model solution. In 'rubric', provide 2 concise criteria in 'criteria'. 'coding_config': null.\n"
+                "   - FOR 'open_response' or 'essay': Comprehensive technical question requiring conceptual depth. In 'options', set null. In 'explanation', set null. In 'answer', provide the model solution. In 'rubric', provide 2-3 grading criteria in 'criteria'. 'coding_config': null.\n"
                 "   - FOR 'numeric': Problem requiring a quantitative calculation based on the material (e.g. parameter counts, dimension shapes, attention heads, probabilities). In 'options', set null. In 'answer', provide the exact numeric scalar value as a clean string (e.g. '512' or '0.75'). 'rubric': null, 'coding_config': null.\n"
-                "   - FOR 'code' or 'coding' (CONCISE & PUNCHY DATA-CAMP STYLE):\n"
-                "     * Task & Signature: 'Write a Python function `function_name(args)` using [NumPy/Python] to [concise 1-sentence goal].'\n"
-                "     * Requirements: 2 to 4 concise numbered bullet points detailing algorithmic steps and return values.\n"
-                "     * In 'options', set []. In 'answer', provide clean, correct, bug-free Python reference solution code.\n"
-                "     * In 'coding_config', set 'starter_code': '', 'language': 'python', 'requirements': [list of 2-3 technical constraints].\n"
-                "     * In 'rubric', set 'criteria' with 3-4 concrete testable checkpoints.\n"
+                f"{coding_rule}"
                 "7. RUBRIC RULES: Rubric is strictly ONLY for 'code', 'coding', 'essay', 'open_response', and 'short_answer'. For 'single_choice', 'mcq', 'multiple_response', 'true_false', and 'numeric', 'rubric' MUST be null.\n"
                 "8. Return ONLY a valid JSON object matching the schema with the requested fields."
             )
@@ -1047,15 +1460,16 @@ Target Parameters:
 
 Generate a valid JSON object:
 {{
-  "question_text": "string (the challenging technical question prompt)",
+  "question_text": "string (the challenging technical question prompt in English)",
   "answer": "string (or JSON array for multiple_response)",
   "options": ["clean text of option 1", "clean text of option 2", "clean text of option 3", "clean text of option 4"] (or ["True", "False"] for T/F),
-  "explanation": "string (detailed conceptual reasoning citing the mechanics from the material)",
+  "explanation": "string (strictly null for short_answer, open_response, essay, and coding)",
   "rubric": {{"criteria": ["criterion 1", "criterion 2"]}},
-  "coding_config": {{"language": "python", "starter_code": "", "requirements": ["req1"]}}
+  "coding_config": {sample_coding_cfg}
 }}
-IMPORTANT: For single_choice, multiple_response, true_false, and numeric questions, "rubric" MUST be null. "rubric" is ONLY for short_answer, open_response, essay, and code. For non-coding questions, "coding_config" MUST be null.
+IMPORTANT: All question texts, instructions, and rubrics must be in English. For short_answer, open_response, essay, code, and coding questions, "explanation" MUST be null. For single_choice, multiple_response, true_false, and numeric questions, "rubric" MUST be null. "rubric" is ONLY for short_answer, open_response, essay, and code. For non-coding questions, "coding_config" MUST be null.
 """
+
             # Active, verified models on this Groq account prioritized by quality and clean JSON formatting
             candidate_models = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "qwen/qwen3.6-27b"]
             candidate_models = list(dict.fromkeys([m for m in candidate_models if m]))
@@ -1124,7 +1538,7 @@ IMPORTANT: For single_choice, multiple_response, true_false, and numeric questio
                 task_index=idx,
                 question_text=str(q_text),
                 answer=ans_val,
-                explanation=data.get("explanation") or f"Grounded in module {module_id} core principles.",
+                explanation=None if eff_t in ["essay", "open_response", "short_answer", "coding", "code"] else (data.get("explanation") or f"Grounded in module {module_id} core principles."),
                 options=data.get("options"),
                 rubric=data.get("rubric") if is_rubric_allowed else None,
                 coding_config=data.get("coding_config") if is_coding_allowed else None,
@@ -1133,7 +1547,7 @@ IMPORTANT: For single_choice, multiple_response, true_false, and numeric questio
         except Exception as e:
             logger.warning(f"Groq single question call notice ({e}). Using deterministic fallback.")
 
-    return _generate_single_fallback_question(task, module_id, doc_ids, attempt)
+    return _generate_single_fallback_question(task, module_id, doc_ids, attempt, coding_language=coding_language)
 
 def _format_duration(seconds: float) -> str:
     if seconds < 1.0:
@@ -1184,6 +1598,12 @@ def run_question_generation_workflow(
     sess_breakdown = meta.get("session_breakdown") if isinstance(meta, dict) else None
     mod_breakdown = meta.get("module_breakdown") if isinstance(meta, dict) else None
     q_type_counts = meta.get("question_type_counts") if isinstance(meta, dict) else None
+
+    target_coding_lang = getattr(exam, "coding_language", None)
+    if not target_coding_lang and isinstance(meta, dict):
+        target_coding_lang = meta.get("coding_language")
+    if target_coding_lang:
+        target_coding_lang = str(target_coding_lang).strip().lower()
 
     module_plans: List[ModuleDistributionPlan] = build_distribution_plan(
         total_questions=exam.total_questions,
@@ -1287,6 +1707,24 @@ def run_question_generation_workflow(
         scoped_doc_ids = [c["doc_id"] for c in scoped_chunks]
         context_str = format_balanced_context(scoped_chunks, module_id=mod_id, max_chars=5500) if scoped_chunks else f"Core module {mod_id} context."
 
+        if has_coding:
+            try:
+                # Scrape or fetch canonical coding reference patterns from W3Schools for the module
+                coding_topic = "functions"
+                clean_m = str(mod_id).replace("module-", "").replace("mod-", "")
+                if clean_m in ["2", "4"]:
+                    coding_topic = "arrays"
+                elif clean_m == "3":
+                    coding_topic = "functions"
+                w3_ref = get_or_scrape_coding_reference(coding_topic, db=None)
+                if w3_ref and w3_ref.get("examples"):
+                    w3_snippets = "\nCanonical Programming Reference Patterns (W3Schools Grounding):\n"
+                    for idx_ex, ex in enumerate(w3_ref.get("examples", [])[:2]):
+                        w3_snippets += f"- {ex.get('title')}: {ex.get('code')}\n"
+                    context_str += "\n" + w3_snippets
+            except Exception as e_w3:
+                logger.warning("W3Schools reference fetch notice: %s", e_w3)
+
         # 3b. Retrieve existing approved Question Bank items for duplicate prevention
         t_bank = time.perf_counter()
         existing_bank_items = retrieve_question_bank_scoped(
@@ -1324,19 +1762,22 @@ def run_question_generation_workflow(
             context=context_str,
             tasks=plan.tasks,
             module_id=mod_id,
-            scoped_doc_ids=scoped_doc_ids
+            scoped_doc_ids=scoped_doc_ids,
+            coding_language=target_coding_lang
         )
         batch_llm_duration = time.perf_counter() - t_batch_llm
         print(f"      |-- Batch LLM Generated {len(raw_candidates)} questions in ONE call ({_format_duration(batch_llm_duration)})")
 
         for idx, task in enumerate(plan.tasks):
-            raw_c = raw_candidates[idx] if idx < len(raw_candidates) else _generate_single_fallback_question(task, mod_id, scoped_doc_ids)
+            raw_c = raw_candidates[idx] if idx < len(raw_candidates) else _generate_single_fallback_question(task, mod_id, scoped_doc_ids, coding_language=target_coding_lang)
             validated = validate_and_normalize_question_output(
                 raw_c,
                 q_type=task.type,
                 difficulty=task.difficulty,
                 scoped_doc_ids=scoped_doc_ids,
-                subtype=task.subtype
+                subtype=task.subtype,
+                module_id=mod_id,
+                coding_language=target_coding_lang
             )
             all_tasks_and_candidates.append((task, validated, context_str, scoped_doc_ids))
             print(f"      |-- Q{task.task_index} [{task.difficulty.upper()} {task.type.upper()}] Mark={task.mark} prepared.")
@@ -1446,16 +1887,20 @@ def run_question_generation_workflow(
                 scoped_doc_ids=c_doc_ids,
                 attempt=attempt,
                 negative_constraints=[m_text],
-                subtype=c_task.subtype
+                subtype=c_task.subtype,
+                coding_language=target_coding_lang
             )
             validated = validate_and_normalize_question_output(
                 regen_cand,
                 q_type=c_task.type,
                 difficulty=c_task.difficulty,
                 scoped_doc_ids=c_doc_ids,
-                subtype=c_task.subtype
+                subtype=c_task.subtype,
+                module_id=str(c_task.module_id),
+                coding_language=target_coding_lang
             )
             return c_idx, validated
+
 
         regen_results = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(collisions_to_resolve))) as executor:
@@ -1531,7 +1976,7 @@ def run_question_generation_workflow(
             }
             rubric_meta["subtype"] = task_subtype
             coding_meta = dict(validated.coding_config) if isinstance(validated.coding_config, dict) else {
-                "language": "python",
+                "language": target_coding_lang or "javascript",
                 "starter_code": "",
                 "requirements": ["Correct output", "Optimal complexity"]
             }

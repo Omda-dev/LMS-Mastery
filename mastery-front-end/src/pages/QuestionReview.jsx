@@ -5,6 +5,7 @@ import { QuestionAnswerKey, QuestionEditor } from '../components/question-bank'
 import { TYPE_LABELS } from '../components/question-bank/questionForm'
 import { EmptyState, ListSkeleton, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
+import { isPageAllowed } from '../context/roleNavigation'
 import { normalizeRoleId, roleLabel } from '../context/roles'
 import { useUser } from '../context/UserContext'
 
@@ -107,8 +108,8 @@ function BulkDecisionModal({ count, decision, busy, error, onCancel, onConfirm }
   )
 }
 
-export default function QuestionReview() {
-  const { can } = useUser()
+export default function QuestionReview({ onNavigate }) {
+  const { can, activeRole } = useUser()
   const canApprove = can(CAPABILITY.QUESTION_APPROVE)
   const canReject = can(CAPABILITY.QUESTION_REJECT)
   const canEdit = can(CAPABILITY.QUESTION_UPDATE)
@@ -259,7 +260,16 @@ export default function QuestionReview() {
         )}
       </Panel>
       {selected && <ReviewDetails question={selected} canApprove={canApprove} canReject={canReject} canEdit={canEdit} canArchive={canArchive} canReopen={canReopen} busy={busy} onClose={() => setSelected(null)} onDecision={decide} onEdit={startEdit} onArchive={archive} onReopen={reopen} />}
-      {editing && <QuestionEditor question={editing} topics={topics} busy={busy} onClose={() => setEditing(null)} onSaved={finishEdit} />}
+      {editing && (
+        <QuestionEditor
+          question={editing}
+          topics={topics}
+          busy={busy}
+          onClose={() => setEditing(null)}
+          onSaved={finishEdit}
+          onNavigate={isPageAllowed(activeRole, 'topic-taxonomy') ? onNavigate : undefined}
+        />
+      )}
       {bulkDecision && (
         <BulkDecisionModal
           count={selectedIds.size} decision={bulkDecision} busy={busy} error={bulkError}

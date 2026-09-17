@@ -116,6 +116,12 @@ class LearningMaterialApiTest extends TestCase
             $user = $this->userWithRole($role);
             $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
             $session = $diploma->children()->create(['level' => 'session', 'title' => 'Session 1', 'status' => 'active']);
+            if ($role === RoleEnum::INSTRUCTOR) {
+                \App\Models\AcademicScopeAssignment::query()->create([
+                    'user_id' => $user->id,
+                    'diploma_node_id' => $diploma->id,
+                ]);
+            }
 
             $this->actingAs($user, 'sanctum')
                 ->post('/api/materials', [
@@ -142,6 +148,16 @@ class LearningMaterialApiTest extends TestCase
         $session = $diploma->children()->create(['level' => 'session', 'title' => 'Session 1', 'status' => 'active']);
         $groupA = Group::query()->create(['name' => 'Cohort A', 'academic_node_id' => $diploma->id, 'status' => 'active']);
         $groupB = Group::query()->create(['name' => 'Cohort B', 'academic_node_id' => $diploma->id, 'status' => 'active']);
+        \App\Models\AcademicScopeAssignment::query()->create([
+            'user_id' => $instructor->id,
+            'diploma_node_id' => $diploma->id,
+            'group_id' => $groupA->id,
+        ]);
+        \App\Models\AcademicScopeAssignment::query()->create([
+            'user_id' => $instructor->id,
+            'diploma_node_id' => $diploma->id,
+            'group_id' => $groupB->id,
+        ]);
 
         $this->actingAs($instructor, 'sanctum')
             ->post('/api/materials', [
@@ -180,6 +196,21 @@ class LearningMaterialApiTest extends TestCase
                 'file' => UploadedFile::fake()->create('lesson.pdf', 100, 'application/pdf'),
                 'diploma_node_id' => $other->id,
                 'session_node_id' => $otherSession->id,
+            ], ['Accept' => 'application/json'])
+            ->assertForbidden();
+    }
+
+    public function test_unassigned_instructor_cannot_upload_material(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
+        $session = $diploma->children()->create(['level' => 'session', 'title' => 'Session 1', 'status' => 'active']);
+
+        $this->actingAs($instructor, 'sanctum')
+            ->post('/api/materials', [
+                'file' => UploadedFile::fake()->create('lesson.pdf', 100, 'application/pdf'),
+                'diploma_node_id' => $diploma->id,
+                'session_node_id' => $session->id,
             ], ['Accept' => 'application/json'])
             ->assertForbidden();
     }
