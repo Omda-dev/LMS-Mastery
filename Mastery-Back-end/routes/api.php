@@ -189,6 +189,7 @@ Route::middleware('auth:sanctum')
         );
 
         Route::get('grading-queue', [GradingController::class, 'queue']);
+        Route::get('students/{student}/attempts', [GradingController::class, 'studentAttempts']);
 
         Route::get('grade-proposals', [GradeProposalController::class, 'index']);
         Route::get('grade-proposals/{proposal}', [GradeProposalController::class, 'show']);
