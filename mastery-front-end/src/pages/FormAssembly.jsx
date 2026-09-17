@@ -34,30 +34,36 @@ function DistributionBlock({ distribution }) {
 
   return (
     <div className="grid gap-3 sm:grid-cols-3">
-      <div>
+      <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-3">
         <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Topics</p>
-        <ul className="mt-1 space-y-0.5 text-[11px] text-slate-600">
+        <ul className="mt-2 space-y-1.5 text-[11px] text-slate-600">
           {topics.length ? topics.map((t) => (
-            <li key={t.topic_id || t.topic_name} className="flex justify-between gap-3">
-              <span className="truncate">{t.topic_name || (t.topic_id ? `Module #${t.topic_id}` : 'Unknown')}</span>
-              <span className="font-bold text-ink-950">{t.count}</span>
+            <li key={t.topic_id || t.topic_name} className="flex items-center justify-between gap-3">
+              <span className="truncate font-medium">{t.topic_name || (t.topic_id ? `Module #${t.topic_id}` : 'Unknown')}</span>
+              <span className="inline-flex min-w-[20px] items-center justify-center rounded-md bg-white px-1.5 py-0.5 text-[11px] font-bold text-ink-950 shadow-xs ring-1 ring-slate-200/60">{t.count}</span>
             </li>
           )) : <li className="text-slate-400">—</li>}
         </ul>
       </div>
-      <div>
+      <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-3">
         <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Difficulty</p>
-        <ul className="mt-1 space-y-0.5 text-[11px] text-slate-600">
+        <ul className="mt-2 space-y-1.5 text-[11px] text-slate-600">
           {difficulties.length ? difficulties.map((d) => (
-            <li key={d} className="flex justify-between gap-3"><span>{diffLabel(d)}</span><span className="font-bold text-ink-950">{distribution.difficulties[d]}</span></li>
+            <li key={d} className="flex items-center justify-between gap-3">
+              <span className="font-medium">{diffLabel(d)}</span>
+              <span className="inline-flex min-w-[20px] items-center justify-center rounded-md bg-white px-1.5 py-0.5 text-[11px] font-bold text-ink-950 shadow-xs ring-1 ring-slate-200/60">{distribution.difficulties[d]}</span>
+            </li>
           )) : <li className="text-slate-400">—</li>}
         </ul>
       </div>
-      <div>
+      <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-3">
         <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Question types</p>
-        <ul className="mt-1 space-y-0.5 text-[11px] text-slate-600">
+        <ul className="mt-2 space-y-1.5 text-[11px] text-slate-600">
           {types.length ? types.map(([type, count]) => (
-            <li key={type} className="flex justify-between gap-3"><span>{typeLabel(type)}</span><span className="font-bold text-ink-950">{count}</span></li>
+            <li key={type} className="flex items-center justify-between gap-3">
+              <span className="font-medium">{typeLabel(type)}</span>
+              <span className="inline-flex min-w-[20px] items-center justify-center rounded-md bg-white px-1.5 py-0.5 text-[11px] font-bold text-ink-950 shadow-xs ring-1 ring-slate-200/60">{count}</span>
+            </li>
           )) : <li className="text-slate-400">—</li>}
         </ul>
       </div>
@@ -719,7 +725,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                     )}
 
                     <p className="text-[10px] leading-4 text-slate-400">
-                      Coverage checks approved questions per topic/difficulty and per question type independently — the assembler's own preflight. Final assembly also needs a question combination matching the exact total marks and slot/quota interaction; the assembler is authoritative.
+                      Coverage evaluates approved questions against your blueprint's modules, difficulties, and question types. Question marks are allocated according to the Assessment Builder blueprint and can be customized per form after assembly.
                     </p>
                   </>
                 )}
