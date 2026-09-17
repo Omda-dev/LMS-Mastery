@@ -5,10 +5,13 @@ namespace App\Services\Assessment;
 /**
  * A single, self-consistent generation request for one batch: both
  * allocations sum to exactly `batchSize` BY CONSTRUCTION (see
- * AssessmentGenerationBatchPlanner) — the same invariant the AI request
- * contract already requires of a full-blueprint request
- * (BlueprintInspector::reasons()'s rowItems === typeItems), just satisfied
- * for a smaller, quota-bounded slice instead of the whole blueprint.
+ * AssessmentGenerationBatchPlanner::allocate()'s two-pass shortfall-then-
+ * top-up algorithm) — the same invariant the AI request contract already
+ * requires of a full-blueprint request (BlueprintInspector::reasons()'s
+ * rowItems === typeItems), just satisfied for a smaller, quota-bounded
+ * slice instead of the whole blueprint, even when the two independent
+ * coverage dimensions (topic x difficulty, question type) have unequal
+ * missing totals.
  */
 final class AssessmentGenerationBatchPlan
 {

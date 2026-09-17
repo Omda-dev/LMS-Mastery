@@ -63,11 +63,13 @@ class AssessmentAiGenerationController extends Controller
 
         $userId = (int) $request->user()->id;
 
+        $force = (bool) $request->boolean('force', false);
+
         // Cache::lock is the primary correctness guard for "double-click
         // never creates two tasks" (the migration's partial unique index is
         // defense-in-depth only — see its own comment) — the read-then-create
         // below must be atomic against a second concurrent start() call.
-        return Cache::lock("assessment-ai-generation-start:{$assessment->id}", 10)->block(5, function () use ($assessment, $userId) {
+        return Cache::lock("assessment-ai-generation-start:{$assessment->id}", 10)->block(5, function () use ($assessment, $userId, $force) {
             $existing = AssessmentAiGenerationTask::query()
                 ->where('assessment_id', $assessment->id)
                 ->active()
@@ -83,12 +85,17 @@ class AssessmentAiGenerationController extends Controller
             }
 
             $gap = $this->gapService->compute($assessment);
-            if ($gap->isCovered()) {
+            if ($gap->isCovered() && ! $force) {
                 return $this->success(
-                    ['task' => null],
-                    'No AI generation needed — every blueprint slot is already covered by approved or pending questions.',
+                    ['task' => null, 'covered' => true],
+                    'Every blueprint slot is already covered by approved questions in the Question Bank.',
                     200,
                 );
+            }
+
+            $initialRequired = $gap->displayRemaining();
+            if ($force && $initialRequired <= 0) {
+                $initialRequired = (int) ($assessment->blueprint?->typeCounts?->sum('item_count') ?: 5);
             }
 
             // Explicit generated_count/consecutive_failures — Eloquent never
@@ -100,7 +107,7 @@ class AssessmentAiGenerationController extends Controller
                 'assessment_id' => $assessment->id,
                 'user_id' => $userId,
                 'status' => AssessmentAiGenerationTaskStatus::QUEUED,
-                'initial_required' => $gap->displayRemaining(),
+                'initial_required' => $initialRequired,
                 'generated_count' => 0,
                 'consecutive_failures' => 0,
             ]);

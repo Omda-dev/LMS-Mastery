@@ -49,7 +49,7 @@ class AssessmentGenerationGapService
             ->unique()->values()->all();
 
         $byTopicDifficulty = $this->countsByTopicDifficulty($topicIds);
-        $byType = $this->countsByType($types);
+        $byType = $this->countsByType($types, $topicIds, $blueprint->rows);
 
         $topicDifficultyGaps = [];
         foreach ($blueprint->rows as $row) {
@@ -111,20 +111,69 @@ class AssessmentGenerationGapService
 
     /**
      * @param  list<string>  $types
+     * @param  list<string>  $topicIds
+     * @param  Collection<int, \App\Models\AssessmentBlueprintRow>|null  $rows
      * @return array<string, array{approved: int, pending_ai: int}>  keyed by question_type
      */
-    private function countsByType(array $types): array
+    private function countsByType(array $types, array $topicIds = [], ?Collection $rows = null): array
     {
         if ($types === []) {
             return [];
         }
 
-        return $this->coveringQuestions()
-            ->whereIn('type', $types)
-            ->get(['type', 'status'])
-            ->groupBy(fn (Question $q) => (string) ($q->getRawOriginal('type') ?: 'unknown'))
-            ->map(fn (Collection $group) => $this->summarize($group))
-            ->all();
+        $query = $this->coveringQuestions()->whereIn('type', $types);
+        if ($topicIds !== []) {
+            $query->whereIn('topic_id', $topicIds);
+        }
+
+        $questions = $query->get(['type', 'difficulty', 'topic_id', 'status']);
+
+        if (! $rows || $rows->isEmpty()) {
+            return $questions
+                ->groupBy(fn (Question $q) => (string) ($q->getRawOriginal('type') ?: 'unknown'))
+                ->map(fn (Collection $group) => $this->summarize($group))
+                ->all();
+        }
+
+        $result = [];
+        foreach ($types as $type) {
+            $approvedSum = 0;
+            $pendingAiSum = 0;
+
+            foreach ($rows as $row) {
+                foreach (self::DIFFICULTY_COUNT_KEYS as $difficulty => $countKey) {
+                    $slotCap = (int) $row->{$countKey};
+                    if ($slotCap <= 0) {
+                        continue;
+                    }
+
+                    $matching = $questions->filter(function (Question $q) use ($type, $row, $difficulty) {
+                        $qType = (string) ($q->getRawOriginal('type') ?: 'unknown');
+                        $qDiff = $q->difficulty instanceof \BackedEnum ? $q->difficulty->value : (string) $q->difficulty;
+                        $qTopic = (string) $q->topic_id;
+
+                        return $qType === $type && $qTopic === (string) $row->topic_id && $qDiff === $difficulty;
+                    });
+
+                    $matchingApproved = $matching->filter(fn (Question $q) => $q->status === QuestionStatus::APPROVED)->count();
+                    $matchingPending = $matching->filter(fn (Question $q) => in_array($q->status, [QuestionStatus::DRAFT, QuestionStatus::IN_REVIEW], true))->count();
+
+                    $usableApproved = min($matchingApproved, $slotCap);
+                    $remainingCap = max(0, $slotCap - $usableApproved);
+                    $usablePending = min($matchingPending, $remainingCap);
+
+                    $approvedSum += $usableApproved;
+                    $pendingAiSum += $usablePending;
+                }
+            }
+
+            $result[$type] = [
+                'approved' => $approvedSum,
+                'pending_ai' => $pendingAiSum,
+            ];
+        }
+
+        return $result;
     }
 
     /**

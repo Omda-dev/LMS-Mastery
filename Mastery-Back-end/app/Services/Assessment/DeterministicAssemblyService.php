@@ -312,9 +312,17 @@ class DeterministicAssemblyService
             }
         }
         foreach ($quotas as $type => $required) {
-            $available = $questions->filter(fn ($q) => $q->type->value === $type)->count();
-            if ($available < $required) {
-                throw new BankGapException(['topic' => 'any', 'difficulty' => 'any', 'type' => $type, 'missing' => $required - $available]);
+            $usable = 0;
+            foreach ($slots->groupBy(fn ($slot) => $slot['topic_id'].'|'.$slot['difficulty']) as $cellSlots) {
+                $slot = $cellSlots->first();
+                $matching = $questions
+                    ->where('topic_id', $slot['topic_id'])
+                    ->filter(fn ($q) => $q->difficulty->value === $slot['difficulty'] && $q->type->value === $type)
+                    ->count();
+                $usable += min($matching, $cellSlots->count());
+            }
+            if ($usable < $required) {
+                throw new BankGapException(['topic' => 'any', 'difficulty' => 'any', 'type' => $type, 'missing' => $required - $usable]);
             }
         }
 

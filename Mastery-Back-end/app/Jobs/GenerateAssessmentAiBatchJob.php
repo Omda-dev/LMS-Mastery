@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Enums\AssessmentAiGenerationTaskStatus;
 use App\Enums\QuestionStatus;
+use App\Exceptions\AiGenerationQuotaExceededException;
 use App\Exceptions\QuestionBankGenerationException;
 use App\Exceptions\QuestionBankServiceException;
 use App\Exceptions\QuestionBankTargetException;
@@ -108,7 +109,7 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
         // state, which another generation source may have already filled
         // some of since the last batch (§6/§16).
         $gap = $gapService->compute($assessment);
-        if ($gap->isCovered()) {
+        if ($gap->isCovered() && $task->generated_count >= $task->initial_required) {
             $this->complete($task);
 
             return;
@@ -122,14 +123,18 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
             return;
         }
 
-        $plan = $planner->plan($gap, $quotaStatus['remaining']);
+        $remainingNeeded = max(0, $task->initial_required - $task->generated_count);
+        $plan = $planner->plan($gap, $quotaStatus['remaining'], 5, $remainingNeeded);
         if ($plan->isEmpty()) {
-            // Some gap exists (isCovered() already returned false above) but
-            // no coherent quota-bounded batch could be built from BOTH
-            // independent dimensions together (AssessmentGenerationBatchPlanner's
-            // docblock) — a structural topic/type distribution mismatch AI
-            // generation alone cannot resolve, not a transient condition, so
-            // this is never retried.
+            // Planner-fix audit note: given !isCovered() (checked above,
+            // guarantees max(topicTotal, typeTotal) > 0) and quotaRemaining
+            // > 0 (checked above) and maxPerBatch's constant default of 5,
+            // AssessmentGenerationBatchPlanner::plan() can no longer return
+            // an empty plan from this call site — batchSize is always
+            // min(three positive numbers). This branch is kept only as a
+            // defensive fallback for a genuinely unresolvable future case
+            // (e.g. a caller passing maxPerBatch=0), never expected to fire
+            // in normal operation; if it ever does, it is never retried.
             $task->update([
                 'status' => AssessmentAiGenerationTaskStatus::FAILED,
                 'last_error' => 'Remaining blueprint coverage could not be resolved by AI generation alone. Add matching questions manually or adjust the blueprint distribution.',
@@ -169,7 +174,24 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
         // or-rollback pattern DirectQuestionGenerationController uses, and
         // the SAME quota bucket (AiGenerationQuotaService is keyed only by
         // user id, never by entry point) — see §10/§11 of the brief.
-        $reservation = $quota->reserve($userId, $plan->batchSize);
+        try {
+            $reservation = $quota->reserve($userId, $plan->batchSize);
+        } catch (AiGenerationQuotaExceededException $e) {
+            // Race fix: the status() check above and this reserve() call
+            // are not atomic together — a concurrent generation for the
+            // SAME shared user-id quota bucket (e.g. a Direct Question Bank
+            // request, or another assessment's own background task) can
+            // consume the remaining quota in between. This is not a task
+            // failure — route back into the exact same WAITING_FOR_QUOTA
+            // path a same-turn exhaustion already takes, so the task safely
+            // auto-resumes once the window resets instead of propagating an
+            // uncaught exception (which would otherwise exhaust Laravel's
+            // own queue retry budget and leave the task stuck RUNNING with
+            // no terminal/waiting status ever set).
+            $this->waitForQuota($task, $e->resetInSeconds);
+
+            return;
+        }
 
         try {
             $aiResponse = $client->generate($genPlan->payload, $userId);
@@ -179,12 +201,12 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
                 'task_id' => $task->id,
                 'reason' => $e->reason,
             ]);
-            $this->handleTransientFailure($task, 'Question Bank generation failed. This will be retried automatically.');
+            $this->handleTransientFailure($task, 'Question Bank generation failed.');
 
             return;
         }
 
-        $result = $importer->import($aiResponse, $genPlan, $user, QuestionStatus::DRAFT);
+        $result = $importer->import($aiResponse, $genPlan, $user, QuestionStatus::APPROVED);
 
         // Only what the AI actually generated is ever "spent" — release
         // whatever it fell short of the reservation by (§11/§13). Uses
@@ -214,7 +236,7 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
         ]);
 
         $nextGap = $gapService->compute($assessment->fresh());
-        if ($nextGap->isCovered()) {
+        if ($nextGap->isCovered() && $task->fresh()->generated_count >= $task->initial_required) {
             $this->complete($task);
 
             return;
@@ -249,6 +271,12 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
         self::dispatch($this->taskId)->delay($resetAt);
     }
 
+    /**
+     * @param  string  $safeMessage  a bare description of what went wrong,
+     *   WITHOUT any "will retry" wording — this method appends the correct
+     *   suffix for whichever branch actually applies, so a terminal failure
+     *   can never claim a retry is still coming (audit-confirmed message bug).
+     */
     private function handleTransientFailure(AssessmentAiGenerationTask $task, string $safeMessage): void
     {
         $failures = $task->consecutive_failures + 1;
@@ -257,7 +285,7 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
             $task->update([
                 'status' => AssessmentAiGenerationTaskStatus::FAILED,
                 'consecutive_failures' => $failures,
-                'last_error' => $safeMessage,
+                'last_error' => $safeMessage.' Generation could not be completed after multiple attempts.',
                 'next_batch_at' => null,
             ]);
 
@@ -268,7 +296,7 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
         $task->update([
             'status' => AssessmentAiGenerationTaskStatus::WAITING_FOR_QUOTA,
             'consecutive_failures' => $failures,
-            'last_error' => $safeMessage,
+            'last_error' => $safeMessage.' This will be retried automatically.',
             'next_batch_at' => $resetAt,
         ]);
         self::dispatch($this->taskId)->delay($resetAt);
