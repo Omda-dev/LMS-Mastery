@@ -1,5 +1,5 @@
 import { BookOpen, Boxes, ChevronDown, ChevronRight, ClipboardList, Database, Play, RefreshCw, TriangleAlert, Users } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { assembleForms, getAssessmentCoverage, getBankReadiness, getBlueprint, getGroupForms, listForms, listManagedAssessments, updateFormMarks, updateGroupForms, updateManagedAssessment } from '../api/assessmentCore'
 import { QuestionAnswerKey } from '../components/question-bank'
 import { DetailSkeleton, EmptyState, PageIntro, Panel, Pill, SectionHeader } from '../components/ui'
@@ -25,7 +25,15 @@ const typeLabel = (type) => QUESTION_TYPE_LABELS[type] || type || '—'
 const diffLabel = (difficulty) => DIFFICULTY_LABELS[difficulty] || difficulty || '—'
 const formName = (form) => `Form ${form.version || form.form_index || '?'}`
 
-function DistributionBlock({ distribution }) {
+// Render-performance fix (Form Assembly render performance): this block is
+// always visible in the FormCard header, whether the form is expanded or
+// not, so its filter/map work can't be skipped while collapsed without
+// changing what's on screen — but `distribution` itself only ever changes
+// when `forms` is replaced (assemble/save-marks/reload), never during
+// marks-editing keystrokes elsewhere on the page. Wrapping it in memo()
+// means those unrelated re-renders skip this component (and its filtering
+// work) entirely instead of just skipping the *visible* work.
+const DistributionBlock = memo(function DistributionBlock({ distribution }) {
   if (!distribution) return null
   const topics = (distribution.topics || []).filter((t) => t.count > 0)
   const difficulties = DIFF_ORDER.filter((d) => (distribution.difficulties?.[d] || 0) > 0)
@@ -68,12 +76,19 @@ function DistributionBlock({ distribution }) {
       </div>
     </div>
   )
-}
+})
 
 // Manual Override of AI-Allocated Question Marks: `editing` swaps the
 // read-only "N marks" span for a numeric input — the exact question text
 // above it never moves, so the reviewer keeps seeing what they're pricing.
-function FormQuestion({ item, editing, value, onChangeValue }) {
+//
+// Render-performance fix: memoized so a keystroke in ONE question's marks
+// input (which only changes that item's own `value` prop) doesn't also
+// re-render every other question on the form. `onChangeValue` is the
+// stable `changeMarkValue` reference from FormAssembly (see its
+// useCallback below); `item`/`editing`/`value` are the only props that
+// ever genuinely change for a given question.
+const FormQuestion = memo(function FormQuestion({ item, editing, value, onChangeValue }) {
   const options = applyOptionOrder(item.options, item.option_order)
   const showDeliveredOrder = Array.isArray(item.option_order) && item.option_order.length > 0 && options.length > 0
   const nonApproved = item.snapshot_status && item.snapshot_status !== 'approved'
@@ -127,7 +142,7 @@ function FormQuestion({ item, editing, value, onChangeValue }) {
       )}
     </div>
   )
-}
+})
 
 // Manual Override of AI-Allocated Question Marks: the edit-mode controls
 // (Edit marks / running total / Save / Cancel) live inside the expanded
@@ -136,7 +151,18 @@ function FormQuestion({ item, editing, value, onChangeValue }) {
 // backend's Gate::authorize('update', $assessment) remains the authoritative
 // check regardless of what this button shows (same accepted pattern as
 // locked_by_attempts itself: a frontend hint, never the real guard).
-function FormCard({
+//
+// Render-performance fix: memoized so editing marks on ONE form doesn't
+// re-render every OTHER FormCard in the list. This only helps because
+// FormAssembly now passes stable callback references (toggleForm,
+// startEditingMarks, changeMarkValue, saveMarks, cancelEditingMarks are all
+// useCallback'd below) — a non-editing form's props are therefore
+// unchanged from one keystroke-triggered FormAssembly render to the next,
+// so memo() correctly skips re-rendering it. `onToggle`/`onStartEdit`/
+// `onSave` are now the stable top-level handlers themselves (not
+// per-form closures), so this component calls them with its own `form`
+// explicitly instead of relying on a pre-bound closure.
+const FormCard = memo(function FormCard({
   form, expanded, onToggle, canEditMarks, isEditing, editValues, totalMarks,
   onStartEdit, onChangeValue, onSave, onCancel, saving, marksError,
 }) {
@@ -154,7 +180,7 @@ function FormCard({
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <button type="button" onClick={onToggle} className="flex w-full items-start justify-between gap-3 p-4 text-left">
+      <button type="button" onClick={() => onToggle(form.id)} className="flex w-full items-start justify-between gap-3 p-4 text-left">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-bold text-ink-950">{formName(form)}</h3>
@@ -189,13 +215,13 @@ function FormCard({
                   </span>
                   <div className="flex gap-2">
                     <button type="button" onClick={onCancel} disabled={saving} className="rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:border-slate-300 disabled:opacity-50">Cancel</button>
-                    <button type="button" onClick={onSave} disabled={!canSave} title={!totalState.valid ? 'Marks must sum to the assessment total before saving.' : undefined} className="rounded-lg bg-ink-900 px-3 py-1.5 text-[11px] font-bold text-white disabled:cursor-not-allowed disabled:bg-slate-300">
+                    <button type="button" onClick={() => onSave(form)} disabled={!canSave} title={!totalState.valid ? 'Marks must sum to the assessment total before saving.' : undefined} className="rounded-lg bg-ink-900 px-3 py-1.5 text-[11px] font-bold text-white disabled:cursor-not-allowed disabled:bg-slate-300">
                       {saving ? 'Saving…' : 'Save marks'}
                     </button>
                   </div>
                 </>
               ) : (
-                <button type="button" onClick={onStartEdit} className="rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:border-mint-400">Edit marks</button>
+                <button type="button" onClick={() => onStartEdit(form)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:border-mint-400">Edit marks</button>
               )}
             </div>
           )}
@@ -221,7 +247,7 @@ function FormCard({
       )}
     </div>
   )
-}
+})
 
 function ComparisonTable({ forms }) {
   const rows = useMemo(() => {
@@ -413,16 +439,26 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   const [coverageLoading, setCoverageLoading] = useState(false)
   const [coverageError, setCoverageError] = useState('')
 
+  // Performance fix #6: this used to await assessments AND readiness
+  // together (Promise.all) before setSelectedId ever ran, so the whole
+  // Stage 2 fetch (forms/group-forms/blueprint/coverage — all keyed only
+  // off selectedId, none of them read `assessments` or `readiness` state)
+  // waited on readiness too, even though readiness has nothing to do with
+  // which assessment gets selected. Readiness now loads independently
+  // (see refreshReadiness()'s own mount effect below) — selectedId (and
+  // therefore Stage 2) becomes available as soon as the assessments list
+  // itself resolves. Readiness's own failure handling is unchanged in
+  // effect: it never affected `error`/`loading` before (the old inline
+  // `.catch(() => ({items:[],pending_ai:[]}))` swallowed it) and still
+  // doesn't now (refreshReadiness's own catch does the same).
   const loadBase = useCallback(async () => {
     setLoading(true)
     try {
-      const [assessmentData, bankData] = await Promise.all([listManagedAssessments(), getBankReadiness().catch(() => ({ items: [], pending_ai: [] }))])
+      const assessmentData = await listManagedAssessments()
       const items = assessmentData.items || []
       const graded = items.filter((item) => item.is_graded)
       const available = graded.length ? graded : items
       setAssessments(available)
-      setReadiness(Array.isArray(bankData?.items) ? bankData.items : [])
-      setPendingAi(Array.isArray(bankData?.pending_ai) ? bankData.pending_ai : [])
       setSelectedId((current) => (current && available.some((a) => String(a.id) === String(current))) ? current : available[0]?.id || '')
     } catch (failure) { setError(failure.message) }
     finally { setLoading(false) }
@@ -476,6 +512,11 @@ export default function FormAssembly({ onNavigate, pageParams }) {
       setPendingAi(Array.isArray(data?.pending_ai) ? data.pending_ai : [])
     } catch { /* keep stale */ }
   }, [])
+  // Performance fix #6: readiness's own initial fetch, decoupled from
+  // loadBase() above so it no longer blocks selectedId/Stage 2 from
+  // starting. Same single fetch-on-mount as before, just no longer
+  // funneled through loadBase()'s Promise.all.
+  useEffect(() => { refreshReadiness() }, [refreshReadiness])
 
   useEffect(() => {
     if (!selectedId) {
@@ -587,11 +628,14 @@ export default function FormAssembly({ onNavigate, pageParams }) {
     }
   }
 
-  const toggleForm = (id) => setExpanded((current) => {
+  // Render-performance fix: stable identity (empty deps — uses only the
+  // functional setState form) so FormCard's memo() isn't defeated by a
+  // freshly-created onToggle on every FormAssembly render.
+  const toggleForm = useCallback((id) => setExpanded((current) => {
     const next = new Set(current)
     if (next.has(id)) next.delete(id); else next.add(id)
     return next
-  })
+  }), [])
 
   const assemble = async () => {
     if (!selectedId) return
@@ -628,29 +672,49 @@ export default function FormAssembly({ onNavigate, pageParams }) {
   // in edit mode at a time; starting to edit another form (or leaving the
   // page) simply discards any unsaved local edits — nothing is persisted
   // until Save succeeds.
-  const startEditingMarks = (form) => {
+  //
+  // Render-performance fix: all four handlers below are useCallback'd with
+  // stable identities so FormCard's memo() isn't defeated by freshly
+  // created closures on every FormAssembly render (a non-editing form's
+  // onStartEdit/onChangeValue/onSave/onCancel props must stay ===-equal
+  // across renders for memo() to actually skip re-rendering it). Each now
+  // takes the same `form`/`itemId` argument FormCard/FormQuestion already
+  // have as their own props, instead of the previous per-form closures
+  // created inline in JSX (`onStartEdit={() => startEditingMarks(form)}`).
+  //
+  // saveMarks specifically must read the LATEST marks being typed without
+  // itself changing identity on every keystroke (editValues changes on
+  // every keystroke; saveMarks is only invoked later, on click) — so it
+  // reads editValuesRef (kept in sync with editValues below) instead of
+  // closing over editValues directly.
+  const editValuesRef = useRef(editValues)
+  useEffect(() => {
+    editValuesRef.current = editValues
+  }, [editValues])
+
+  const startEditingMarks = useCallback((form) => {
     const initial = {}
     for (const item of form.items || []) initial[item.id] = String(item.points)
     setEditValues(initial)
     setEditingFormId(form.id)
     setMarksError('')
-  }
+  }, [])
 
-  const cancelEditingMarks = () => {
+  const cancelEditingMarks = useCallback(() => {
     setEditingFormId(null)
     setEditValues({})
     setMarksError('')
-  }
+  }, [])
 
-  const changeMarkValue = (itemId, value) => {
+  const changeMarkValue = useCallback((itemId, value) => {
     setEditValues((current) => ({ ...current, [itemId]: value }))
-  }
+  }, [])
 
-  const saveMarks = async (form) => {
+  const saveMarks = useCallback(async (form) => {
     setSavingMarks(true)
     setMarksError('')
     try {
-      const items = (form.items || []).map((item) => ({ id: item.id, points: Number(editValues[item.id]) }))
+      const items = (form.items || []).map((item) => ({ id: item.id, points: Number(editValuesRef.current[item.id]) }))
       const updated = await updateFormMarks(selectedId, form.id, items)
       setForms((current) => current.map((existing) => (existing.id === form.id ? updated : existing)))
       setMessage('Marks updated for this form.')
@@ -660,7 +724,7 @@ export default function FormAssembly({ onNavigate, pageParams }) {
     } finally {
       setSavingMarks(false)
     }
-  }
+  }, [selectedId, cancelEditingMarks])
 
   // Group -> Form assignment: local edit state only, persisted on explicit
   // Save (never per-select auto-save — the one-form-per-group invariant is
@@ -983,14 +1047,14 @@ export default function FormAssembly({ onNavigate, pageParams }) {
                         key={form.id}
                         form={form}
                         expanded={expanded.has(form.id)}
-                        onToggle={() => toggleForm(form.id)}
+                        onToggle={toggleForm}
                         canEditMarks={canEditMarks}
                         isEditing={editingFormId === form.id}
                         editValues={editingFormId === form.id ? editValues : undefined}
                         totalMarks={blueprint?.total_marks}
-                        onStartEdit={() => startEditingMarks(form)}
+                        onStartEdit={startEditingMarks}
                         onChangeValue={changeMarkValue}
-                        onSave={() => saveMarks(form)}
+                        onSave={saveMarks}
                         onCancel={cancelEditingMarks}
                         saving={savingMarks && editingFormId === form.id}
                         marksError={editingFormId === form.id ? marksError : ''}

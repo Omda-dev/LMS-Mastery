@@ -9,6 +9,7 @@ import {
   getGroupForms,
   listForms,
   listManagedAssessments,
+  updateFormMarks,
 } from '../api/assessmentCore'
 import FormAssembly from './FormAssembly'
 
@@ -164,6 +165,22 @@ function isButtonDisabled(button) {
   }
   return false
 }
+
+// This DOM shim never wires up real event dispatch (addEventListener() is a
+// no-op everywhere), so interaction tests below invoke React's own prop
+// handlers directly off the fiber's internal props bag — the same
+// technique isButtonDisabled() above already relies on to read `disabled`.
+function reactPropsOf(node) {
+  const propKey = Object.keys(node).find((k) => k.startsWith('__reactProps'))
+  return propKey ? node[propKey] : null
+}
+
+function clickNode(node) {
+  reactPropsOf(node)?.onClick?.({})
+}
+
+const findButtonByText = (root, text) =>
+  findNodes(root, (n) => n.tagName === 'BUTTON' && n.textContent?.includes(text))[0]
 
 describe('FormAssembly Component — Backend Coverage Integration (Phase 2d Step 2)', () => {
   let container
@@ -417,5 +434,224 @@ describe('FormAssembly Component — Backend Coverage Integration (Phase 2d Step
     // But readiness is still NOT ready
     expect(findText(container, 'Ready to assemble').length).toBe(0)
     expect(findText(container, '2 issues to fix').length).toBeGreaterThan(0)
+  })
+
+  // Performance fix #6: readiness used to be awaited together with the
+  // assessments list (Promise.all) before selectedId/Stage 2
+  // (forms/group-forms/blueprint/coverage) could start — even though none
+  // of those four calls read readiness data at all. Readiness now loads
+  // independently. Proof: leave getBankReadiness() permanently pending
+  // (never resolved) and confirm Stage 2 still fires anyway, driven only
+  // by the assessments list resolving.
+  it('H. Stage 2 (forms/group-forms/blueprint/coverage) starts as soon as selectedId is known, without waiting for bank/readiness', async () => {
+    getBankReadiness.mockReturnValue(new Promise(() => {})) // never resolves
+    listForms.mockResolvedValue({ items: [] })
+    getGroupForms.mockResolvedValue({ groups: [], mappings: [] })
+    getBlueprint.mockResolvedValue(sampleBlueprint)
+    getAssessmentCoverage.mockResolvedValue({
+      is_covered: true, total_requested: 0, total_eligible: 0, gaps: [], summary: { total_missing: 0 },
+    })
+
+    await act(async () => {
+      root.render(<FormAssembly pageParams={{ assessmentId: 'asm-1' }} />)
+    })
+
+    expect(listForms).toHaveBeenCalledWith('asm-1')
+    expect(getGroupForms).toHaveBeenCalledWith('asm-1')
+    expect(getBlueprint).toHaveBeenCalledWith('asm-1')
+    expect(getAssessmentCoverage).toHaveBeenCalledWith('asm-1')
+    // The page itself is usable (not stuck on the loading skeleton) even
+    // though readiness never resolved.
+    expect(findText(container, 'Assembly controls').length).toBeGreaterThan(0)
+  })
+})
+
+// Render-performance fix (FormCard/FormQuestion/DistributionBlock now
+// wrapped in memo(), with the marks-editing handlers stabilized via
+// useCallback so memo() isn't defeated by freshly-created closures — see
+// FormAssembly.jsx). This harness has no working event dispatch
+// (addEventListener() is a no-op on every shimmed node, so real
+// click/input DOM events never propagate), so these tests invoke React's
+// own prop handlers directly off the internal `__reactProps$...` bag —
+// exactly the mechanism isButtonDisabled() above already relies on to
+// read `disabled`, just also used here to CALL onClick/onChange. This
+// environment cannot produce a render-count measurement (no jsdom, no
+// React DevTools profiler, no testing-library) — these tests instead
+// verify the behavioral correctness the optimization must not break:
+// editing/saving one form's marks, isolation from a sibling form, Cancel,
+// and expand/collapse.
+describe('FormAssembly Component — render-performance refactor correctness (Performance Fix #4)', () => {
+  let container
+  let root
+
+  const sampleAssessments = [
+    { id: 'asm-1', title: 'Midterm Exam', type: 'course_exam', is_graded: true, form_count: 1 },
+  ]
+
+  const sampleBlueprint = {
+    total_marks: 20,
+    rows: [{ topic_id: '1', topic_name: 'Module 1', easy_count: 2, medium_count: 0, hard_count: 0 }],
+    type_counts: [{ question_type: 'single_choice', item_count: 2 }],
+  }
+
+  const twoFormsWithItems = [
+    {
+      id: 'form-a', version: '1', status: 'ready', item_count: 2, total_marks: 10,
+      items: [
+        { id: 'qa1', position: 1, content: 'Question A1', points: 5, type: 'single_choice', difficulty: 'easy' },
+        { id: 'qa2', position: 2, content: 'Question A2', points: 5, type: 'single_choice', difficulty: 'easy' },
+      ],
+    },
+    {
+      id: 'form-b', version: '2', status: 'ready', item_count: 1, total_marks: 8,
+      items: [
+        { id: 'qb1', position: 1, content: 'Question B1', points: 8, type: 'single_choice', difficulty: 'easy' },
+      ],
+    },
+  ]
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    container = doc.createElement('div')
+    doc.body.appendChild(container)
+    root = createRoot(container)
+
+    listManagedAssessments.mockResolvedValue({ items: sampleAssessments })
+    getBankReadiness.mockResolvedValue({ items: [], pending_ai: [] })
+    listForms.mockResolvedValue({ items: twoFormsWithItems })
+    getGroupForms.mockResolvedValue({ groups: [], mappings: [] })
+    getBlueprint.mockResolvedValue(sampleBlueprint)
+    getAssessmentCoverage.mockResolvedValue({
+      is_covered: true, total_requested: 2, total_eligible: 2, gaps: [], summary: { total_missing: 0 },
+    })
+  })
+
+  afterEach(() => {
+    if (root) {
+      act(() => {
+        root.unmount()
+      })
+    }
+    if (container.parentNode) {
+      container.parentNode.removeChild(container)
+    }
+  })
+
+  function cardRootFor(formLabel) {
+    const toggleButton = findNodes(container, (n) => n.tagName === 'BUTTON' && n.textContent?.includes(formLabel))[0]
+    return toggleButton?.parentNode
+  }
+
+  it('H. entering edit mode and saving marks on one form works correctly and never puts a sibling form into edit mode', async () => {
+    // saveMarks() reads the CURRENT marks via a ref (editValuesRef) rather
+    // than closing over editValues directly (see FormAssembly.jsx) so its
+    // identity can stay stable across keystrokes without going stale —
+    // saving immediately after seeding edit mode (no further edits) is the
+    // most direct check that the ref is populated with the seeded values
+    // by the time Save is clicked, i.e. the ref-based read is correct.
+    const updatedFormA = {
+      id: 'form-a', version: '1', status: 'ready', item_count: 2, total_marks: 10,
+      items: [
+        { id: 'qa1', position: 1, content: 'Question A1', points: 5, type: 'single_choice', difficulty: 'easy' },
+        { id: 'qa2', position: 2, content: 'Question A2', points: 5, type: 'single_choice', difficulty: 'easy' },
+      ],
+    }
+    updateFormMarks.mockResolvedValue(updatedFormA)
+
+    await act(async () => {
+      root.render(<FormAssembly pageParams={{ assessmentId: 'asm-1' }} />)
+    })
+
+    // Expand both forms.
+    await act(async () => {
+      clickNode(findButtonByText(container, 'Form 1'))
+      clickNode(findButtonByText(container, 'Form 2'))
+    })
+
+    const formACard = cardRootFor('Form 1')
+    const formBCard = cardRootFor('Form 2')
+    expect(formACard).toBeTruthy()
+    expect(formBCard).toBeTruthy()
+
+    // Enter edit mode on form A only.
+    await act(async () => {
+      clickNode(findButtonByText(formACard, 'Edit marks'))
+    })
+
+    const formAInputs = findNodes(formACard, (n) => n.tagName === 'INPUT')
+    expect(formAInputs.length).toBe(2)
+    expect(formAInputs.map((n) => n.value)).toEqual(['5', '5'])
+    expect(findText(formACard, 'Allocated: 10.00 / 20.00').length).toBeGreaterThan(0)
+    // Sibling form B must never have entered edit mode, and its own
+    // content stays exactly as rendered before form A's edit started.
+    expect(findNodes(formBCard, (n) => n.tagName === 'INPUT').length).toBe(0)
+    expect(findText(formBCard, 'Question B1').length).toBeGreaterThan(0)
+
+    // Save (no further edits — proves saveMarks' ref-based read of the
+    // seeded marks is correct).
+    await act(async () => {
+      clickNode(findButtonByText(formACard, 'Save marks'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(updateFormMarks).toHaveBeenCalledWith('asm-1', 'form-a', [
+      { id: 'qa1', points: 5 },
+      { id: 'qa2', points: 5 },
+    ])
+    // Edit mode exited and form B is still untouched throughout.
+    expect(findNodes(formACard, (n) => n.tagName === 'INPUT').length).toBe(0)
+    expect(findText(container, 'Marks updated for this form.').length).toBeGreaterThan(0)
+    expect(findNodes(formBCard, (n) => n.tagName === 'INPUT').length).toBe(0)
+    expect(findText(formBCard, 'Question B1').length).toBeGreaterThan(0)
+  })
+
+  it('I. Cancel discards edit mode without persisting anything', async () => {
+    await act(async () => {
+      root.render(<FormAssembly pageParams={{ assessmentId: 'asm-1' }} />)
+    })
+
+    await act(async () => {
+      clickNode(findButtonByText(container, 'Form 1'))
+    })
+    const formACard = cardRootFor('Form 1')
+
+    await act(async () => {
+      clickNode(findButtonByText(formACard, 'Edit marks'))
+    })
+    expect(findNodes(formACard, (n) => n.tagName === 'INPUT').length).toBe(2)
+
+    await act(async () => {
+      clickNode(findButtonByText(formACard, 'Cancel'))
+    })
+
+    expect(updateFormMarks).not.toHaveBeenCalled()
+    expect(findNodes(formACard, (n) => n.tagName === 'INPUT').length).toBe(0)
+    // Back to the read-only display of the original, unedited value.
+    expect(findText(formACard, '5 marks').length).toBeGreaterThan(0)
+    expect(findText(formACard, 'Edit marks').length).toBeGreaterThan(0)
+  })
+
+  it('J. expand/collapse still shows and hides a form\'s question list independently per form', async () => {
+    await act(async () => {
+      root.render(<FormAssembly pageParams={{ assessmentId: 'asm-1' }} />)
+    })
+
+    expect(findText(container, 'Question A1').length).toBe(0)
+    expect(findText(container, 'Question B1').length).toBe(0)
+
+    await act(async () => {
+      clickNode(findButtonByText(container, 'Form 1'))
+    })
+
+    expect(findText(container, 'Question A1').length).toBeGreaterThan(0)
+    // Form B stays collapsed — its questions are not shown.
+    expect(findText(container, 'Question B1').length).toBe(0)
+
+    await act(async () => {
+      clickNode(findButtonByText(container, 'Form 1'))
+    })
+
+    expect(findText(container, 'Question A1').length).toBe(0)
   })
 })
