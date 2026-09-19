@@ -234,7 +234,12 @@
               <i data-lucide="layers" class="w-4 h-4 text-emerald-600"></i>
               Execution Output
             </h3>
-            <span id="sgStatusBadge" class="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium">Ready</span>
+            <div class="flex items-center gap-2">
+              <button id="sgCopyResponseBtn" style="display:none;" onclick="copyBackendResponse('smart_group')" class="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold flex items-center gap-1 transition-colors">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Backend JSON
+              </button>
+              <span id="sgStatusBadge" class="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium">Ready</span>
+            </div>
           </div>
 
           <!-- Output Container -->
@@ -481,7 +486,12 @@
               <i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600"></i>
               Generated Daily Schedule
             </h3>
-            <span id="dpStatusBadge" class="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium">Ready</span>
+            <div class="flex items-center gap-2">
+              <button id="dpCopyResponseBtn" style="display:none;" onclick="copyBackendResponse('daily_plan')" class="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold flex items-center gap-1 transition-colors">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Backend JSON
+              </button>
+              <span id="dpStatusBadge" class="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium">Ready</span>
+            </div>
           </div>
 
           <!-- Output Container -->
@@ -885,6 +895,9 @@
           body: JSON.stringify(payload)
         });
         const data = await res.json();
+        window.currentSmartGroupData = data;
+        const sgCopyBtn = document.getElementById('sgCopyResponseBtn');
+        if (sgCopyBtn) sgCopyBtn.style.display = 'inline-flex';
 
         btn.disabled = false;
         btn.innerHTML = `<i data-lucide="play" class="w-4 h-4 fill-white"></i> Generate Smart Group Practice Exam`;
@@ -960,18 +973,22 @@
                 <div class="text-xs font-bold text-slate-800">Generated Targeted Questions (${questions.length}):</div>
                 ${cloned ? `<span class="text-[10px] font-semibold text-indigo-600 font-mono">100% matched to template</span>` : ''}
               </div>
-              ${questions.map((q, idx) => `
+              ${questions.map((q, idx) => {
+                const qTypeStr = (q.type || q.question_type || '').toLowerCase();
+                const isCodeQ = ['code', 'coding'].includes(qTypeStr) || Boolean(q.starter_code);
+                const qTypeLabel = isCodeQ ? 'Coding' : 'MCQ';
+                return `
                 <div class="p-3 rounded-lg bg-white border border-slate-200 text-xs space-y-2 shadow-sm">
                   <div class="flex items-start justify-between gap-2">
                     <div class="font-semibold text-slate-900">${idx+1}. ${q.question_text}</div>
                     <div class="flex items-center gap-1.5 shrink-0">
                       <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded ${q.difficulty === 'Hard' ? 'bg-rose-50 text-rose-700 border border-rose-200 font-bold' : 'bg-amber-50 text-amber-700 border border-amber-200 font-semibold'}">${q.difficulty || 'Medium'}</span>
-                      <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded bg-slate-100 text-slate-600 border border-slate-200">${q.question_type || 'MCQ'}</span>
-                      <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded bg-slate-100 text-slate-600 border border-slate-200">Mod ${q.target_module_id || ''}</span>
+                      <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded bg-slate-100 text-slate-600 border border-slate-200">${qTypeLabel}</span>
+                      <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded bg-slate-100 text-slate-600 border border-slate-200">Mod ${q.target_module_id || q.module_id || ''}</span>
                     </div>
                   </div>
 
-                  ${q.question_type === 'Coding' || q.starter_code ? `
+                  ${isCodeQ ? `
                     <div class="bg-slate-900 rounded-lg p-3 font-mono text-[11px] text-slate-200 space-y-1.5 border border-slate-800">
                       <div class="text-[10px] uppercase tracking-wider text-slate-400 font-sans font-bold flex items-center justify-between">
                         <span>Starter Code Template</span>
@@ -992,7 +1009,8 @@
 
                   ${q.explanation ? `<div class="text-[11px] text-slate-500 italic pt-1 border-t border-slate-100">Explanation: ${q.explanation}</div>` : ''}
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
 
             <div class="pt-2 flex justify-between items-center text-xs text-slate-600 border-t border-slate-200 font-medium">
@@ -1603,6 +1621,8 @@
         badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium";
 
         window.currentDailyPlanData = data;
+        const dpCopyBtn = document.getElementById('dpCopyResponseBtn');
+        if (dpCopyBtn) dpCopyBtn.style.display = 'inline-flex';
         renderDailyPlanOverview();
       } catch (err) {
         btn.disabled = false;
@@ -1612,6 +1632,24 @@
         alert("Failed to connect to backend service: " + err.message);
         lucide.createIcons();
       }
+    }
+
+    function getSetCounts(s) {
+      if (!s) return { total: 0, med: 0, hard: 0, mcq: 0, cod: 0 };
+      const total = s.total_questions || (s.questions || []).length || 0;
+      const med = (s.medium_count !== undefined && s.medium_count !== null && s.medium_count > 0)
+        ? s.medium_count
+        : (s.questions || []).filter(q => (q.difficulty || '').toLowerCase() === 'medium').length;
+      const hard = (s.hard_count !== undefined && s.hard_count !== null && s.hard_count > 0)
+        ? s.hard_count
+        : (s.questions || []).filter(q => (q.difficulty || '').toLowerCase() === 'hard').length;
+      const mcq = (s.mcq_count !== undefined && s.mcq_count !== null && s.mcq_count > 0)
+        ? s.mcq_count
+        : (s.questions || []).filter(q => ['mcq', 'single_choice', 'multiple_choice'].includes((q.question_type || q.type || '').toLowerCase())).length;
+      const cod = (s.coding_count !== undefined && s.coding_count !== null && s.coding_count > 0)
+        ? s.coding_count
+        : (s.questions || []).filter(q => ['coding', 'code'].includes((q.question_type || q.type || '').toLowerCase()) || Boolean(q.starter_code)).length;
+      return { total, med, hard, mcq, cod };
     }
 
     function renderDailyPlanOverview() {
@@ -1643,7 +1681,9 @@
           ${stepperHtml}
 
           <!-- Next Button Action Banner directly on initial page -->
-          ${sets.length > 0 ? `
+          ${sets.length > 0 ? (() => {
+            const s0 = getSetCounts(sets[0]);
+            return `
             <div class="bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 rounded-xl shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div class="text-xs uppercase tracking-wider text-indigo-200 font-bold flex items-center gap-1">
@@ -1651,7 +1691,7 @@
                 </div>
                 <div class="text-sm font-bold text-white mt-0.5">Priority 1 Drill: ${sets[0].practice_title}</div>
                 <div class="text-xs text-indigo-100/80 font-mono mt-0.5">
-                  ${sets[0].total_questions} Questions (${sets[0].medium_count} Med / ${sets[0].hard_count} Hard • ${sets[0].mcq_count} MCQ / ${sets[0].coding_count} Coding)
+                  ${s0.total} Questions (${s0.med} Med / ${s0.hard} Hard • ${s0.mcq} MCQ / ${s0.cod} Coding)
                 </div>
               </div>
               <button type="button" onclick="renderPriorityPracticeView(1)" class="self-start sm:self-center bg-white hover:bg-slate-50 text-indigo-700 font-bold px-4 py-2.5 rounded-xl text-xs shadow transition-transform hover:scale-[1.02] flex items-center gap-2 shrink-0">
@@ -1659,7 +1699,8 @@
                 <i data-lucide="arrow-right" class="w-4 h-4"></i>
               </button>
             </div>
-          ` : ''}
+            `;
+          })() : ''}
 
           <!-- Plan Overview Container -->
           <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-3">
@@ -1746,6 +1787,7 @@
 
               <div class="grid grid-cols-1 gap-2.5">
                 ${sets.map(s => {
+                  const sc = getSetCounts(s);
                   const badgeColor = s.priority === 1 ? 'border-rose-300 bg-rose-50 text-rose-700' : (s.priority === 2 ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-indigo-300 bg-indigo-50 text-indigo-700');
                   return `
                     <div class="p-3 bg-white rounded-xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:border-indigo-200 transition-colors">
@@ -1756,12 +1798,12 @@
                           <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Mod ${s.module_id}</span>
                         </div>
                         <div class="text-[11px] text-slate-600 flex flex-wrap gap-2">
-                          <span class="font-mono font-bold text-slate-700">${s.total_questions} Questions:</span>
-                          <span class="text-emerald-700 font-semibold">${s.medium_count} Med (80%)</span>
-                          <span class="text-purple-700 font-semibold">${s.hard_count} Hard (20%)</span>
+                          <span class="font-mono font-bold text-slate-700">${sc.total} Questions:</span>
+                          <span class="text-emerald-700 font-semibold">${sc.med} Med (80%)</span>
+                          <span class="text-purple-700 font-semibold">${sc.hard} Hard (20%)</span>
                           <span>•</span>
-                          <span class="text-indigo-700">${s.mcq_count} MCQ</span>
-                          <span class="text-blue-700">${s.coding_count} Coding</span>
+                          <span class="text-indigo-700">${sc.mcq} MCQ</span>
+                          <span class="text-blue-700">${sc.cod} Coding</span>
                           <span class="text-slate-400">~${s.estimated_minutes} min</span>
                         </div>
                       </div>
@@ -1793,6 +1835,7 @@
 
       const out = document.getElementById('dpOutputContent');
       const questions = currentSet.questions || [];
+      const sc = getSetCounts(currentSet);
 
       // Stepper Bar HTML
       let stepperHtml = `
@@ -1831,7 +1874,7 @@
               </div>
               <div class="text-right font-mono text-xs shrink-0">
                 <span class="text-slate-500">Nominal: ${currentSet.nominal_questions} Qs</span>
-                <div class="font-bold text-indigo-600 text-sm">${currentSet.total_questions} Questions</div>
+                <div class="font-bold text-indigo-600 text-sm">${sc.total} Questions</div>
               </div>
             </div>
 
@@ -1839,19 +1882,19 @@
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs font-mono">
               <div class="bg-slate-50 p-2 rounded-lg border border-slate-200">
                 <div class="text-[10px] text-slate-500 uppercase font-sans font-bold">Total Qs</div>
-                <div class="text-slate-900 font-bold text-sm">${currentSet.total_questions}</div>
+                <div class="text-slate-900 font-bold text-sm">${sc.total}</div>
               </div>
               <div class="bg-emerald-50/70 p-2 rounded-lg border border-emerald-200">
                 <div class="text-[10px] text-emerald-700 uppercase font-sans font-bold">Medium (80%)</div>
-                <div class="text-emerald-700 font-bold text-sm">${currentSet.medium_count} Qs</div>
+                <div class="text-emerald-700 font-bold text-sm">${sc.med} Qs</div>
               </div>
               <div class="bg-purple-50/70 p-2 rounded-lg border border-purple-200">
                 <div class="text-[10px] text-purple-700 uppercase font-sans font-bold">Hard (20%)</div>
-                <div class="text-purple-700 font-bold text-sm">${currentSet.hard_count} Qs</div>
+                <div class="text-purple-700 font-bold text-sm">${sc.hard} Qs</div>
               </div>
               <div class="bg-blue-50/70 p-2 rounded-lg border border-blue-200">
                 <div class="text-[10px] text-blue-700 uppercase font-sans font-bold">Type Mix</div>
-                <div class="text-blue-800 font-bold text-xs">${currentSet.mcq_count} MCQ • ${currentSet.coding_count} Code</div>
+                <div class="text-blue-800 font-bold text-xs">${sc.mcq} MCQ • ${sc.cod} Code</div>
               </div>
             </div>
           </div>
@@ -1859,23 +1902,25 @@
           <!-- Questions List (Isolated to this priority) -->
           <div class="space-y-3">
             ${questions.map((q, qIdx) => {
-              const isMcq = (q.question_type || '').toLowerCase() === 'mcq';
+              const qType = (q.type || q.question_type || '').toLowerCase();
+              const isMcq = ['mcq', 'single_choice', 'multiple_choice'].includes(qType);
               const diffBadge = (q.difficulty || '').toLowerCase() === 'hard'
                 ? 'bg-purple-100 text-purple-800 border-purple-200'
                 : 'bg-emerald-100 text-emerald-800 border-emerald-200';
               const typeBadge = isMcq
                 ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
                 : 'bg-cyan-100 text-cyan-800 border-cyan-200';
+              const typeLabel = isMcq ? 'MCQ' : 'CODE';
 
               return `
                 <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-xs space-y-3" id="card_q_${q.id}">
                   <div class="flex items-center justify-between pb-2 border-b border-slate-100 text-xs">
                     <div class="flex items-center gap-2">
                       <span class="font-mono font-bold text-slate-800">#${qIdx + 1}</span>
-                      <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${typeBadge}">${q.question_type}</span>
-                      <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${diffBadge}">${q.difficulty}</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${typeBadge}">${typeLabel}</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${diffBadge}">${q.difficulty || 'medium'}</span>
                     </div>
-                    <span class="text-[11px] font-mono text-slate-400">Mod ${q.module_id}${q.session_id ? ` • Sess ${q.session_id}` : ''}</span>
+                    <span class="text-[11px] font-mono text-slate-400">Mod ${q.module_id || q.target_module_id || ''}${q.session_id ? ` • Sess ${q.session_id}` : ''}</span>
                   </div>
 
                   <div class="text-xs text-slate-900 font-semibold leading-relaxed">
@@ -2069,6 +2114,20 @@
         </div>
       `;
       lucide.createIcons();
+    }
+
+    function copyBackendResponse(type) {
+      const data = type === 'daily_plan' ? window.currentDailyPlanData : window.currentSmartGroupData;
+      if (!data) {
+        showToast("No generated data to copy yet!");
+        return;
+      }
+      const text = JSON.stringify(data, null, 2);
+      navigator.clipboard.writeText(text).then(() => {
+        showToast("Backend API Response JSON copied to clipboard!");
+      }).catch(() => {
+        prompt("Copy response JSON:", text);
+      });
     }
 
     function copyPayload(elId) {

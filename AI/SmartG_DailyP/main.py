@@ -179,11 +179,54 @@ try:
 
     # ── AI Generation Endpoints ───────────────────────────────────────────────
 
-    @app.post("/api/v1/daily-plans/generate", response_model=DailyPlanResponse)
+    # ── AI Generation Endpoints ───────────────────────────────────────────────
+
+    @app.post(
+        "/api/v1/daily-plans/generate",
+        response_model=DailyPlanResponse,
+        tags=["Daily Study Plan"],
+        summary="Generate Personalized Daily Study Plan",
+        description="Generates daily study plan items calibrated to student study capacity and priority budgets.",
+        openapi_extra={
+            "requestBody": {
+                "content": {
+                    "application/json": {
+                        "example": {
+                            "priority": [
+                                {
+                                    "priority": 1,
+                                    "module_ids": ["c0a80123-4567-89ab-cdef-012345678901"],
+                                    "session_ids": ["s0a80123-4567-89ab-cdef-012345678902"],
+                                    "reason": "Weak performance on closures"
+                                }
+                            ],
+                            "module_ids": ["c0a80123-4567-89ab-cdef-012345678901"],
+                            "session_ids": ["s0a80123-4567-89ab-cdef-012345678902"],
+                            "estimated_minutes": 240
+                        }
+                    }
+                }
+            }
+        }
+    )
+    @app.post(
+        "/api/v1/daily-plan/generate",
+        response_model=DailyPlanResponse,
+        tags=["Daily Study Plan"],
+        include_in_schema=False
+    )
+    @app.post(
+        "/api/daily-plan/generate",
+        response_model=DailyPlanResponse,
+        tags=["Daily Study Plan"],
+        include_in_schema=False
+    )
     async def generate_daily_plan(req: DailyPlanRequest):
         """
-        Generates Personalized Daily Study Plan by fetching real materials
-        from topics, course_sessions, documents, and assessment_embeddings tables.
+        Generates Personalized Daily Study Plan returning:
+        - 'items': Formatted study activities for the backend validator
+        - 'schedule': Calendar day blocks for frontend review
+        - 'priority_practice_sets': Practice questions with QB-style schema
         """
         try:
             return DailyPlanService.generate_plan(req)
@@ -191,17 +234,123 @@ try:
             logger.exception("Error in generate_daily_plan: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
-    @app.post("/api/v1/smart-groups/practice-exam", response_model=SmartGroupResponse)
+    @app.get("/api/v1/daily-plans/generate", tags=["Daily Study Plan"])
+    async def get_daily_plan_demo_or_info(
+        run: bool = Query(False, description="Set to true to run a live demo plan generation in the browser"),
+        student_id: Optional[str] = Query(None, description="Optional student ID"),
+        capacity_minutes: int = Query(240, description="Available study minutes")
+    ):
+        """
+        Browser-friendly GET endpoint. Returns endpoint docs or runs live demo generation when ?run=true.
+        """
+        if run:
+            try:
+                if not student_id:
+                    from app.database.connection import execute_query
+                    rows = execute_query('SELECT id FROM "students" LIMIT 1;')
+                    student_id = str(rows[0]["id"]) if rows else "demo_student"
+                req = DailyPlanRequest(student_id=student_id, estimated_minutes=capacity_minutes)
+                return DailyPlanService.generate_plan(req)
+            except Exception as e:
+                logger.exception("Error in demo daily plan: %s", e)
+                raise HTTPException(status_code=500, detail=str(e))
+
+        return {
+            "endpoint": "/api/v1/daily-plans/generate",
+            "method": "POST",
+            "description": "Generates a personalized daily study plan and isolated practice question sets.",
+            "test_in_browser_link": "http://127.0.0.1:8003/api/v1/daily-plans/generate?run=true",
+            "interactive_studio": "http://127.0.0.1:8003",
+            "swagger_docs": "http://127.0.0.1:8003/docs",
+            "sample_post_payload": {
+                "priority": [],
+                "module_ids": ["c0a80123-4567-89ab-cdef-012345678901"],
+                "session_ids": ["s0a80123-4567-89ab-cdef-012345678902"],
+                "estimated_minutes": 240
+            }
+        }
+
+    @app.post(
+        "/api/v1/smart-groups/practice-exam",
+        response_model=SmartGroupResponse,
+        tags=["Smart Group Remediation"],
+        summary="Generate Smart Group Remediation Exam",
+        description="Generates a complete remediation assessment with QB-standard question objects.",
+        openapi_extra={
+            "requestBody": {
+                "content": {
+                    "application/json": {
+                        "example": {
+                            "assessment_type": "Exam",
+                            "exam_id": None,
+                            "module_ids": ["c0a80123-4567-89ab-cdef-012345678901"],
+                            "session_ids": ["s0a80123-4567-89ab-cdef-012345678902"],
+                            "group_aim": "Targeted remediation on core programming principles"
+                        }
+                    }
+                }
+            }
+        }
+    )
+    @app.post(
+        "/api/v1/smart-groups/generate-exam",
+        response_model=SmartGroupResponse,
+        tags=["Smart Group Remediation"],
+        include_in_schema=False
+    )
+    @app.post(
+        "/api/v1/smart-group/practice-exam",
+        response_model=SmartGroupResponse,
+        tags=["Smart Group Remediation"],
+        include_in_schema=False
+    )
     async def generate_smart_group_practice_exam(req: SmartGroupRequest):
         """
-        Generates Smart Group Practice Exam using RAG on assessment_embeddings,
-        curriculum topics, and duplicate question detection.
+        Generates Smart Group Practice Exam using RAG and QB question formatting:
+        - 'questions': Array of questions matching Question Bank schema (type, difficulty, options, answer, mark, explanation)
+        - 'practice_exam_id': Generated assessment identifier
         """
         try:
             return SmartGroupService.generate_practice_exam(req)
         except Exception as e:
             logger.exception("Error in generate_smart_group_practice_exam: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/v1/smart-groups/practice-exam", tags=["Smart Group Remediation"])
+    async def get_smart_group_demo_or_info(
+        run: bool = Query(False, description="Set to true to run a live demo exam generation in the browser"),
+        exam_id: Optional[str] = Query(None, description="Assessment Blueprint ID (e.g. ai_001 or UUID)"),
+        group_aim: str = Query("Targeted remediation", description="Aim of the smart group")
+    ):
+        """
+        Browser-friendly GET endpoint. Returns endpoint docs or runs live demo generation when ?run=true.
+        """
+        if run:
+            try:
+                if not exam_id:
+                    from app.database.connection import execute_query
+                    rows = execute_query('SELECT assessment_id FROM "assessment_blueprints" LIMIT 1;')
+                    exam_id = str(rows[0]["assessment_id"]) if rows else "ai_001"
+                req = SmartGroupRequest(exam_id=exam_id, group_aim=group_aim, assessment_type="Exam")
+                return SmartGroupService.generate_practice_exam(req)
+            except Exception as e:
+                logger.exception("Error in demo exam generation: %s", e)
+                raise HTTPException(status_code=500, detail=str(e))
+
+        return {
+            "endpoint": "/api/v1/smart-groups/practice-exam",
+            "method": "POST",
+            "description": "Generates a Smart Group Practice Exam with questions, answers, and explanations formatted like Question Bank (QB).",
+            "test_in_browser_link": "http://127.0.0.1:8003/api/v1/smart-groups/practice-exam?run=true",
+            "interactive_studio": "http://127.0.0.1:8003",
+            "swagger_docs": "http://127.0.0.1:8003/docs",
+            "sample_post_payload": {
+                "assessment_type": "Exam",
+                "exam_id": None,
+                "module_ids": ["c0a80123-4567-89ab-cdef-012345678901"],
+                "session_ids": ["s0a80123-4567-89ab-cdef-012345678902"]
+            }
+        }
 
     USE_FASTAPI = True
 
@@ -215,7 +364,7 @@ if __name__ == "__main__":
         print(">> Starting Studio with FastAPI on http://127.0.0.1:8003")
         print(">> Docs available at http://127.0.0.1:8003/docs")
         print("=================================================================")
-        uvicorn.run("main:app", host="127.0.0.1", port=8003, reload=True)
+        uvicorn.run(app, host="127.0.0.1", port=8003)
     else:
         # Fallback to Python standard library http.server with full API handling
         import http.server
@@ -290,8 +439,48 @@ if __name__ == "__main__":
                     bp = CurriculumResolver.get_assessment_blueprint(bpid)
                     if bp:
                         self._send_json(bp)
-                    else:
-                        self._send_json({"error": "Blueprint not found"}, status=404)
+                elif parsed.path in ("/api", "/api/v1"):
+                    self._send_json({
+                        "service": "Mastery AI Studio API",
+                        "version": "1.0.0",
+                        "interactive_studio": "http://127.0.0.1:8003/",
+                        "endpoints": {
+                            "GET /api/v1/system/health": "Health and database telemetry",
+                            "GET /api/v1/curriculum/blueprints": "Assessment blueprints",
+                            "GET /api/v1/curriculum/courses": "Curriculum courses/modules",
+                            "GET /api/v1/system/sessions": "Course sessions",
+                            "POST /api/v1/smart-groups/practice-exam": "Generate Smart Group practice exam",
+                            "POST /api/v1/daily-plans/generate": "Generate Personalized Daily Study Plan"
+                        }
+                    })
+                elif parsed.path == "/api/v1/smart-groups/practice-exam":
+                    self._send_json({
+                        "endpoint": "/api/v1/smart-groups/practice-exam",
+                        "method": "POST",
+                        "description": "Generates a Smart Group Practice Exam grounded in assessment blueprints.",
+                        "notice": "You accessed this via GET in your browser. This endpoint requires an HTTP POST request.",
+                        "interactive_ui": "Open http://127.0.0.1:8003 to test interactively in the browser UI.",
+                        "curl_example": "curl -X POST http://127.0.0.1:8003/api/v1/smart-groups/practice-exam -H 'Content-Type: application/json' -d '{\"exam_id\": \"ai_001\", \"group_aim\": \"Remediation\"}'",
+                        "sample_payload": {
+                            "exam_id": "01a0af34-1e0d-72ab-85c4-ac481fde6955",
+                            "group_aim": "Targeted remediation",
+                            "assessment_type": "exam"
+                        }
+                    })
+                elif parsed.path == "/api/v1/daily-plans/generate":
+                    self._send_json({
+                        "endpoint": "/api/v1/daily-plans/generate",
+                        "method": "POST",
+                        "description": "Generates a personalized daily study plan and isolated practice question sets.",
+                        "notice": "You accessed this via GET in your browser. This endpoint requires an HTTP POST request.",
+                        "interactive_ui": "Open http://127.0.0.1:8003 to test interactively in the browser UI.",
+                        "curl_example": "curl -X POST http://127.0.0.1:8003/api/v1/daily-plans/generate -H 'Content-Type: application/json' -d '{\"student_id\": \"01a0aef6-5be0-7359-8ff7-bd8a23d46777\", \"target_date\": \"2026-09-17\", \"capacity_minutes\": 120}'",
+                        "sample_payload": {
+                            "student_id": "01a0aef6-5be0-7359-8ff7-bd8a23d46777",
+                            "target_date": "2026-09-17",
+                            "capacity_minutes": 120
+                        }
+                    })
                 elif parsed.path in ("/", "/index.html"):
                     self.path = "/index.html"
                     return super().do_GET()
@@ -308,7 +497,7 @@ if __name__ == "__main__":
                 except Exception:
                     data = {}
 
-                if parsed.path == "/api/v1/daily-plans/generate":
+                if parsed.path in ("/api/v1/daily-plans/generate", "/api/v1/daily-plan/generate", "/api/daily-plan/generate"):
                     try:
                         req = DailyPlanRequest(**data)
                         res = DailyPlanService.generate_plan(req)
@@ -317,7 +506,7 @@ if __name__ == "__main__":
                         logger.exception("Fallback server error in daily plan: %s", e)
                         self._send_json({"status": "error", "message": str(e)}, status=500)
 
-                elif parsed.path == "/api/v1/smart-groups/practice-exam":
+                elif parsed.path in ("/api/v1/smart-groups/practice-exam", "/api/v1/smart-group/practice-exam", "/api/v1/smart-groups/generate-exam"):
                     try:
                         req = SmartGroupRequest(**data)
                         res = SmartGroupService.generate_practice_exam(req)

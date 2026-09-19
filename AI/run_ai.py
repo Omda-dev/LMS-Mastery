@@ -10,8 +10,11 @@ PYTHON_EXE = sys.executable
 
 CHATBOT_DIR = ROOT_DIR / 'ChatBot'
 QB_DIR = ROOT_DIR / 'QB'
+SMARTG_DIR = ROOT_DIR / 'SmartG_DailyP'
+
 CHATBOT_PORT = 8001
 QB_PORT = 8002
+SMARTG_PORT = 8003
 
 def is_port_in_use(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -31,54 +34,68 @@ def start_qb():
         cwd=str(QB_DIR)
     )
 
+def start_smartg_dailyp():
+    print(f'-> Launching Smart Group & Daily Plan on http://127.0.0.1:{SMARTG_PORT} ...')
+    return subprocess.Popen(
+        [PYTHON_EXE, 'main.py'],
+        cwd=str(SMARTG_DIR)
+    )
+
 def main():
-    print('=' * 70)
-    print('>> [MASTERY AI RUNNER] Starting Dual AI Services (Self-Healing Mode)')
-    print('=' * 70)
+    print('=' * 75)
+    print('>> [MASTERY AI RUNNER] Starting Unified Trio AI Services (Self-Healing)')
+    print('=' * 75)
 
     # Pre-flight port checks
-    if is_port_in_use(CHATBOT_PORT):
-        print(f'[WARNING] Port {CHATBOT_PORT} is already in use! ChatBot might fail to bind.')
-    if is_port_in_use(QB_PORT):
-        print(f'[WARNING] Port {QB_PORT} is already in use! Question Bank might fail to bind.')
+    for port, name in [(CHATBOT_PORT, 'ChatBot'), (QB_PORT, 'Question Bank'), (SMARTG_PORT, 'Smart Group & Daily Plan')]:
+        if is_port_in_use(port):
+            print(f'[WARNING] Port {port} ({name}) is already in use! Service might fail to bind.')
 
     p_chatbot = start_chatbot()
     p_qb = start_qb()
+    p_smartg = start_smartg_dailyp()
 
-    print('-' * 70)
-    print('>> Both services are running concurrently!')
-    print('   ChatBot URL:       http://127.0.0.1:8001')
-    print('   Question Bank URL: http://127.0.0.1:8002')
-    print('   Docs / Swagger:    http://127.0.0.1:8001/docs | http://127.0.0.1:8002/docs')
+    print('-' * 75)
+    print('>> All three AI services are running concurrently!')
+    print(f'   1. ChatBot:                 http://127.0.0.1:{CHATBOT_PORT}   (Docs: /docs)')
+    print(f'   2. Question Bank (QB):      http://127.0.0.1:{QB_PORT}   (Docs: /docs)')
+    print(f'   3. Smart Group & Daily Plan: http://127.0.0.1:{SMARTG_PORT}   (Docs: /docs | Studio: /)')
     print('>> Self-healing active: services will automatically restart if they crash or exit.')
-    print('>> Press Ctrl+C at any time to gracefully shut down both services.')
-    print('-' * 70)
+    print('>> Press Ctrl+C at any time to gracefully shut down all services.')
+    print('-' * 75)
 
     shutdown_requested = False
 
     try:
         while not shutdown_requested:
-            # Auto-restart ChatBot if it exited unexpectedly
+            # Auto-restart ChatBot
             ret_chat = p_chatbot.poll()
             if ret_chat is not None and not shutdown_requested:
-                print(f'\n[AUTO-RECOVERY] ChatBot exited (code: {ret_chat}). Automatically restarting in 1.5s...')
+                print(f'\n[AUTO-RECOVERY] ChatBot exited (code: {ret_chat}). Restarting in 1.5s...')
                 time.sleep(1.5)
                 p_chatbot = start_chatbot()
 
-            # Auto-restart Question Bank if it exited unexpectedly
+            # Auto-restart Question Bank
             ret_qb = p_qb.poll()
             if ret_qb is not None and not shutdown_requested:
-                print(f'\n[AUTO-RECOVERY] Question Bank exited (code: {ret_qb}). Automatically restarting in 1.5s...')
+                print(f'\n[AUTO-RECOVERY] Question Bank exited (code: {ret_qb}). Restarting in 1.5s...')
                 time.sleep(1.5)
                 p_qb = start_qb()
+
+            # Auto-restart Smart Group & Daily Plan
+            ret_sg = p_smartg.poll()
+            if ret_sg is not None and not shutdown_requested:
+                print(f'\n[AUTO-RECOVERY] Smart Group & Daily Plan exited (code: {ret_sg}). Restarting in 1.5s...')
+                time.sleep(1.5)
+                p_smartg = start_smartg_dailyp()
 
             time.sleep(0.5)
 
     except KeyboardInterrupt:
         shutdown_requested = True
-        print("\n[SHUTDOWN] Received Ctrl+C. Stopping AI services...")
+        print("\n[SHUTDOWN] Received Ctrl+C. Stopping all AI services...")
     finally:
-        for name, proc in [('ChatBot', p_chatbot), ('Question Bank', p_qb)]:
+        for name, proc in [('ChatBot', p_chatbot), ('Question Bank', p_qb), ('Smart Group & Daily Plan', p_smartg)]:
             if proc and proc.poll() is None:
                 try:
                     proc.terminate()

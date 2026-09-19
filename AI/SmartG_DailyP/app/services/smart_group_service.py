@@ -150,20 +150,33 @@ class SmartGroupService:
         raw_questions = ExamGenerator.generate(ctx)
         questions: List[GeneratedQuestion] = []
         for idx, q in enumerate(raw_questions):
-            q_type = str(q.get("question_type", "mcq")).lower()
+            q_type = str(q.get("question_type", "single_choice")).lower()
             diff = str(q.get("difficulty", "medium")).lower()
             questions.append(GeneratedQuestion(
+                task_index=int(q.get("task_index") or (idx + 1)),
                 id=str(q.get("id", f"sg_q_{idx+1}")),
-                question_text=str(q.get("question_text", "Practice question")),
+                module_id=str(q.get("module_id") or (effective_modules[0] if effective_modules else "1")),
+                session_id=str(q.get("session_id") or (effective_sessions[0] if effective_sessions else None)),
+                type=q_type,
                 question_type=q_type,
+                subtype=q.get("subtype"),
                 difficulty=diff,
-                options=q.get("options") if q_type == "mcq" else None,
-                correct_answer=str(q.get("correct_answer", "")),
-                starter_code=str(q.get("starter_code")) if q_type == "coding" else None,
+                language=str(q.get("language") or "en"),
+                mark=int(q.get("mark") or (4 if q_type in ("code", "coding") else 2)),
+                question_text=str(q.get("question_text", "Practice question")),
+                answer=q.get("answer") or q.get("correct_answer", ""),
+                correct_answer=q.get("correct_answer") or q.get("answer", ""),
+                options=q.get("options") or [],
                 explanation=str(q.get("explanation", "Mastery remediation review")),
+                rubric=q.get("rubric"),
+                coding_config=q.get("coding_config"),
+                starter_code=str(q.get("starter_code")) if q.get("starter_code") else None,
+                source_chunk_ids=q.get("source_chunk_ids") or [],
                 target_module_id=str(q.get("target_module_id") or (effective_modules[0] if effective_modules else "1")),
                 target_session_id=str(q.get("target_session_id") or (effective_sessions[0] if effective_sessions else None)),
-                source_reference=str(q.get("source_reference", "Curriculum materials"))
+                source_reference=str(q.get("source_reference", "Curriculum materials")),
+                status=str(q.get("status") or "approved"),
+                created_at=q.get("created_at")
             ))
 
         # Duplicate detection summary

@@ -1,9 +1,11 @@
+import datetime
 import logging
 from typing import List, Dict, Any, Optional
 
 from app.schemas.daily_plan import (
     DailyPlanRequest,
     DailyPlanResponse,
+    DailyPlanItem,
     ScheduleItem,
     PriorityItem
 )
@@ -61,59 +63,71 @@ def compute_priority_time_budgets(num_rules: int, total_minutes: int) -> Dict[in
 def compute_priority_question_templates(num_rules: int, total_minutes: int) -> Dict[int, Dict[str, Any]]:
     """
     Computes isolated practice question templates for each priority:
-    - Base nominal targets: P1 = 20 questions, P2 = 15 questions, P3 = 10 questions.
-    - Adaptively scales question counts based on available free hours:
-      * 1 hour (60 min): compact high-impact set (~5 to 8 questions total)
-      * 2 hours (120 min): medium set (~12 to 18 questions total)
-      * 4-5 hours (240-300 min): full nominal template (20 / 15 / 10 questions)
-    - Allowed question types: 'mcq' and 'coding' ONLY.
-    - Difficulty level: strictly 80% 'medium' and 20% 'hard' (integers only).
+    - Adaptive total question count scaled with available study time:
+      * Base rate: ~1 question per 12-14 minutes of study capacity (max 25, min 3).
+      * e.g., 60 min -> 5 q; 120 min -> 9 q; 240 min -> 18 q; 300 min -> 23 q.
+    - Divided across priorities based on importance:
+      * 3 priorities: P1 = 50%, P2 = 30%, P3 = 20%
+      * 2 priorities: P1 = 60%, P2 = 40%
+      * 1 priority: P1 = 100%
+    - Strictly 20% to 30% Coding questions:
+      * Tiers with <= 3 questions: 0 coding (100% MCQ) to prevent exceeding 30% ratio.
+      * Tiers with >= 4 questions: ~20% to 25% coding (max 30%).
+      * Difficulty: strictly 80% Medium, 20% Hard.
     """
-    nominal_map = {1: 20, 2: 15, 3: 10}
-    
-    # Scaling factor based on available free time (300 min = 5 hours is nominal full study block)
-    scale_factor = min(1.0, max(0.25, total_minutes / 300.0))
-    
+    total = max(30, total_minutes)
+    total_q_budget = max(3, min(25, round(total / 13.0)))
+
+    # Divide questions across priority tiers based on importance percentages
+    if num_rules >= 3:
+        p1_q = max(2, round(total_q_budget * 0.50))
+        p2_q = max(1, round(total_q_budget * 0.30))
+        p3_q = max(1, total_q_budget - p1_q - p2_q)
+        tier_counts = {1: p1_q, 2: p2_q, 3: p3_q}
+    elif num_rules == 2:
+        p1_q = max(2, round(total_q_budget * 0.60))
+        p2_q = max(1, total_q_budget - p1_q)
+        tier_counts = {1: p1_q, 2: p2_q}
+    else:
+        tier_counts = {1: total_q_budget}
+
     templates: Dict[int, Dict[str, Any]] = {}
-    
-    active_ranks = [1, 2, 3][:max(1, min(3, num_rules))]
-    
-    for rank in active_ranks:
-        nom = nominal_map.get(rank, 10)
-        # Scaled integer total questions
-        if scale_factor >= 0.90:
-            target_q = nom
+    for rank in sorted(tier_counts.keys()):
+        target_q = tier_counts[rank]
+
+        # Strict 20% to 30% coding distribution
+        if target_q <= 3:
+            coding_q = 0
+            mcq_q = target_q
         else:
-            # Scale proportionally but keep at least 2 questions
-            target_q = max(2, round(nom * scale_factor))
-            
-        # Strict difficulty breakdown: 80% Medium, 20% Hard (integers only)
+            coding_q = max(1, round(target_q * 0.22))
+            if (coding_q / target_q) > 0.30:
+                coding_q = max(1, int(target_q * 0.25))
+            mcq_q = target_q - coding_q
+
+        # Strict difficulty breakdown: 80% Medium, 20% Hard
         med_q = round(target_q * 0.80)
         hard_q = target_q - med_q
-        if target_q >= 2 and hard_q == 0:
+        if target_q >= 2 and hard_q == 0 and med_q > 1:
             hard_q = 1
             med_q = target_q - 1
-            
-        # Allowed types breakdown: MCQ (approx 70-75%) and Coding (approx 25-30%)
-        coding_q = max(1, round(target_q * 0.25)) if target_q >= 3 else (1 if target_q == 2 else 0)
-        mcq_q = target_q - coding_q
-        
-        # Approximate practice time in minutes (~1.5 min per MCQ, ~8 min per Coding)
-        est_practice_mins = (mcq_q * 2) + (coding_q * 8)
-        
+
+        est_practice_mins = (mcq_q * 2) + (coding_q * 7)
+
         templates[rank] = {
             "priority": rank,
-            "nominal_questions": nom,
+            "nominal_questions": target_q,
             "target_questions": target_q,
             "medium_count": med_q,
             "hard_count": hard_q,
             "mcq_count": mcq_q,
             "coding_count": coding_q,
-            "question_types": ["mcq", "coding"],
+            "question_types": ["mcq", "coding"] if coding_q > 0 else ["mcq"],
             "difficulty_distribution": f"{med_q} Medium (80%), {hard_q} Hard (20%)",
+            "coding_percentage": f"{(coding_q / target_q * 100):.1f}%",
             "estimated_minutes": est_practice_mins
         }
-        
+
     return templates
 
 class DailyPlanService:
@@ -146,14 +160,38 @@ class DailyPlanService:
         # Strictly enforce maximum 3 priorities
         raw_rules = req.priority or []
         rules = raw_rules[:3]
-        if not rules and (all_modules or all_sessions):
-            rules = [
+        if not rules:
+            extracted_rules = []
+            student_id = getattr(req, "student_id", None)
+            if student_id:
+                try:
+                    mastery_scores = CurriculumResolver.get_student_mastery_scores(student_id)
+                    weak_topics = [ms for ms in mastery_scores if float(ms.get("score") or 100) < 70.0]
+                    if not weak_topics and mastery_scores:
+                        weak_topics = mastery_scores[:3]
+
+                    for idx, wt in enumerate(weak_topics[:3]):
+                        t_name = wt.get("topic_name", f"Topic {wt.get('topic_id')}")
+                        score_val = wt.get("score", 0)
+                        extracted_rules.append(PriorityItem(
+                            priority=idx + 1,
+                            category=f"Remediation: {t_name}",
+                            reason=f"Targeted mastery reinforcement for weak area: {t_name} (Current Score: {score_val}%)",
+                            module_ids=all_modules or [str(wt.get("topic_id", "1"))],
+                            session_ids=all_sessions or []
+                        ))
+                    if extracted_rules:
+                        logger.info(f"[PlanService] Auto-infused {len(extracted_rules)} priorities from student {student_id} mastery scores")
+                except Exception as e:
+                    logger.warning(f"[PlanService] Could not auto-infuse mastery scores: {e}")
+
+            rules = extracted_rules if extracted_rules else [
                 PriorityItem(
                     priority=1,
                     category="Core Curriculum Mastery",
-                    reason="Grounded study from database curriculum modules and course sessions",
-                    module_ids=all_modules,
-                    session_ids=all_sessions
+                    reason="Grounded study from curriculum modules and course sessions",
+                    module_ids=all_modules or ["1"],
+                    session_ids=all_sessions or []
                 )
             ]
 
@@ -209,27 +247,30 @@ class DailyPlanService:
         q_template_desc = "\n".join(q_template_desc_lines)
 
         free_hours = req.estimated_minutes / 60.0
+        target_date_str = req.target_date or req.date or datetime.date.today().isoformat()
 
         # 4. Prepare Prompts with Dynamic AI Adaptation & Question Template Constraints
         system_prompt = (
             "You are the AI Mastery Learning System Planner and Pedagogical Advisor. "
             "Your role is to produce: "
-            "1. A personalized, day-by-day study schedule intelligently fitted to the student's actual free time "
-            f"({req.estimated_minutes} minutes / {free_hours:.1f} hours) and priority tiers.\n"
+            f"1. A personalized single-day study schedule strictly for date '{target_date_str}' intelligently fitted "
+            f"to the student's actual free time ({req.estimated_minutes} minutes / {free_hours:.1f} hours) and priority tiers. "
+            "All activities MUST be scheduled within the SAME DAY.\n"
             "2. An ISOLATED PRACTICE SET for EACH priority rule, with questions grounded in the database topics and materials.\n\n"
             "Key Architectural Constraints:\n"
+            f"- Single Day Target: All schedule items belong strictly to '{target_date_str}'. Do NOT create multi-day schedules (never use 'Day 2' or 'Day 3'). Every schedule item's day field must be 'Today ({target_date_str}) - Session 1', 'Today ({target_date_str}) - Session 2', etc.\n"
             f"- Student's Total Free Time: Strictly {req.estimated_minutes} minutes ({free_hours:.1f} hours). The schedule duration across all items must fit this capacity.\n"
             f"- Priority Time Allocation (Max 3 priorities):\n{budget_desc}\n"
-            f"- Priority Question Templates (Nominal: P1=20, P2=15, P3=10):\n{q_template_desc}\n"
-            "- Question Types: STRICTLY 'mcq' and 'coding' ONLY. No other types.\n"
+            f"- Priority Question Templates:\n{q_template_desc}\n"
+            "- Question Types: STRICTLY 'mcq' and 'coding' ONLY. Coding questions must be strictly 20% to 30% of each practice set (0% coding if <= 3 questions).\n"
             "- Question Difficulty: STRICTLY 80% 'medium' and 20% 'hard' (integers only).\n"
-            "- Educational Adaptation: If the student only has 1 hour (60 min) free, prioritize highest-yield concepts and keep question loads achievable within that 1 hour. If 5 hours are available, schedule the full curriculum study blocks.\n\n"
+            "- Educational Adaptation: If the student only has 1 hour (60 min) free, prioritize highest-yield concepts and keep question loads achievable within that 1 hour. If 4-5 hours are available, schedule the full curriculum study blocks.\n\n"
             "Output JSON Structure (must be strictly valid JSON):\n"
             "{\n"
-            "  \"ai_planning_rationale\": \"Brief explanation of how the plan adapts to the student's free hours\",\n"
+            "  \"ai_planning_rationale\": \"Brief explanation of how the plan adapts to the student's free hours on this day\",\n"
             "  \"schedule\": [\n"
             "    {\n"
-            "      \"day\": \"Day 1 (Tomorrow)\",\n"
+            f"      \"day\": \"Today ({target_date_str}) - Session 1\",\n"
             "      \"module_id\": \"1\",\n"
             "      \"module_name\": \"...\",\n"
             "      \"session_id\": \"1\",\n"
@@ -275,6 +316,7 @@ class DailyPlanService:
         )
 
         user_prompt = (
+            f"Target Date: {target_date_str} (Single Day Schedule).\n"
             f"Available capacity: {req.estimated_minutes} minutes ({free_hours:.1f} hours).\n"
             f"Number of Priority Tiers: {num_rules} (strictly capped at 3 max).\n"
             f"Required Time Budgets:\n{budget_desc}\n"
@@ -294,8 +336,9 @@ class DailyPlanService:
                     p_val = int(raw_item.get("priority", 1))
                     if p_val not in budgets:
                         p_val = min(budgets.keys())
+                    session_num = len(schedule_items) + 1
                     schedule_items.append(ScheduleItem(
-                        day=str(raw_item.get("day", f"Day {len(schedule_items)+1}")),
+                        day=f"Today ({target_date_str}) - Session {session_num}",
                         module_id=str(raw_item.get("module_id", all_modules[0] if all_modules else "1")),
                         module_name=raw_item.get("module_name") or retrieved_data["topics"].get(str(raw_item.get("module_id")), {}).get("name"),
                         session_id=str(raw_item.get("session_id")) if raw_item.get("session_id") else (all_sessions[0] if all_sessions else None),
@@ -357,10 +400,16 @@ class DailyPlanService:
                             source_reference=str(rq.get("source_reference", f"Priority {rank} Curriculum Chunk"))
                         ))
 
-                    med_c = sum(1 for q in parsed_qs if q.difficulty == "medium")
-                    hard_c = sum(1 for q in parsed_qs if q.difficulty == "hard")
-                    mcq_c = sum(1 for q in parsed_qs if q.question_type == "mcq")
-                    cod_c = sum(1 for q in parsed_qs if q.question_type == "coding")
+                    med_c = sum(1 for q in parsed_qs if getattr(q, "difficulty", "") == "medium")
+                    hard_c = sum(1 for q in parsed_qs if getattr(q, "difficulty", "") == "hard")
+                    mcq_c = sum(1 for q in parsed_qs if getattr(q, "type", "") in ("single_choice", "mcq", "multiple_choice") or getattr(q, "question_type", "") in ("single_choice", "mcq", "multiple_choice"))
+                    cod_c = sum(1 for q in parsed_qs if getattr(q, "type", "") in ("code", "coding") or getattr(q, "question_type", "") in ("code", "coding"))
+                    if parsed_qs and mcq_c == 0 and cod_c == 0:
+                        mcq_c = t_spec["mcq_count"]
+                        cod_c = t_spec["coding_count"]
+                    if parsed_qs and med_c == 0 and hard_c == 0:
+                        med_c = t_spec["medium_count"]
+                        hard_c = t_spec["hard_count"]
 
                     practice_sets.append(PriorityPracticeSet(
                         priority=rank,
@@ -393,10 +442,10 @@ class DailyPlanService:
         # 6. Fallback / Deterministic Generator if LLM unavailable
         if not schedule_items:
             logger.info("[PlanService] Generating deterministic plan grounded in database context with exact percentage budgets...")
-            schedule_items = cls._build_deterministic_schedule(req, retrieved_data, budgets, rules)
+            schedule_items = cls._build_deterministic_schedule(req, retrieved_data, budgets, rules, target_date_str)
         else:
             # Calibrate LLM schedule durations to match exact percentage budgets
-            schedule_items = cls._calibrate_schedule_to_budgets(schedule_items, budgets, rules, retrieved_data)
+            schedule_items = cls._calibrate_schedule_to_budgets(schedule_items, budgets, rules, retrieved_data, target_date_str)
 
         total_allocated = sum(item.duration_minutes for item in schedule_items)
 
@@ -411,15 +460,48 @@ class DailyPlanService:
             for p, b in sorted(budgets.items())
         }
 
+        daily_plan_items: List[DailyPlanItem] = []
+        for s_item in schedule_items:
+            act_type = (s_item.activity_type or "study_session").lower()
+            if "exam" in act_type:
+                canonical_act = "exam_prep"
+            elif "practice" in act_type or "quiz" in act_type:
+                canonical_act = "practice"
+            elif "revision" in act_type or "review" in act_type:
+                canonical_act = "revision"
+            else:
+                canonical_act = "study_session"
+
+            daily_plan_items.append(DailyPlanItem(
+                session_id=s_item.session_id,
+                module_id=s_item.module_id,
+                title=s_item.module_name or f"Study Activity: {canonical_act.replace('_', ' ').title()}",
+                activity_type=canonical_act,
+                estimated_minutes=s_item.duration_minutes,
+                duration_minutes=s_item.duration_minutes,
+                priority=s_item.priority,
+                is_pinned=False,
+                status="pending",
+                notes=s_item.reason or s_item.material_source or "Daily learning activity",
+                reason=s_item.reason
+            ))
+
+        target_date_str = req.target_date or req.date or datetime.date.today().isoformat()
+
         return DailyPlanResponse(
             status="success",
+            date=target_date_str,
+            target_date=target_date_str,
             capacity_minutes=req.estimated_minutes,
+            planned_minutes=total_allocated,
             total_allocated_minutes=total_allocated,
+            items=daily_plan_items,
             modules_prioritized=all_modules,
             sessions_targeted=all_sessions,
             priority_rules_applied=len(rules),
             priority_time_budgets=budget_summary,
             ai_planning_rationale=ai_rationale,
+            reasoning_summary=ai_rationale,
             validation_warnings=val_result.warnings + val_result.errors,
             priority_practice_sets=practice_sets,
             retrieved_content_summary={
@@ -439,10 +521,12 @@ class DailyPlanService:
         items: List[ScheduleItem],
         budgets: Dict[int, Dict[str, Any]],
         rules: List[Any],
-        retrieved_data: Dict[str, Any]
+        retrieved_data: Dict[str, Any],
+        target_date_str: str = ""
     ) -> List[ScheduleItem]:
         """
-        Calibrates schedule items so each priority tier strictly sums to its assigned budget.
+        Calibrates schedule items so each priority tier strictly sums to its assigned budget,
+        and all items are scheduled on the single target day.
         """
         calibrated_items: List[ScheduleItem] = []
 
@@ -466,8 +550,9 @@ class DailyPlanService:
                 sess_id = r_sess_ids[0] if r_sess_ids else None
                 mod_name = retrieved_data.get("topics", {}).get(str(mod_id), {}).get("name") or f"Module {mod_id}"
 
+                sess_idx = len(calibrated_items) + 1
                 calibrated_items.append(ScheduleItem(
-                    day=f"Day {len(calibrated_items)+1}",
+                    day=f"Today ({target_date_str}) - Session {sess_idx}" if target_date_str else f"Today - Session {sess_idx}",
                     module_id=str(mod_id),
                     module_name=mod_name,
                     session_id=str(sess_id) if sess_id else None,
@@ -481,7 +566,10 @@ class DailyPlanService:
 
             curr_sum = sum(it.duration_minutes for it in rank_items)
             if curr_sum == target_mins:
-                calibrated_items.extend(rank_items)
+                for item in rank_items:
+                    sess_idx = len(calibrated_items) + 1
+                    item.day = f"Today ({target_date_str}) - Session {sess_idx}" if target_date_str else f"Today - Session {sess_idx}"
+                    calibrated_items.append(item)
                 continue
 
             running_sum = 0
@@ -492,6 +580,8 @@ class DailyPlanService:
                     scaled = max(10, round(item.duration_minutes * (target_mins / curr_sum)))
                     item.duration_minutes = scaled
                     running_sum += scaled
+                sess_idx = len(calibrated_items) + 1
+                item.day = f"Today ({target_date_str}) - Session {sess_idx}" if target_date_str else f"Today - Session {sess_idx}"
                 calibrated_items.append(item)
 
         return calibrated_items
@@ -502,14 +592,19 @@ class DailyPlanService:
         req: DailyPlanRequest,
         retrieved_data: Dict[str, Any],
         budgets: Dict[int, Dict[str, Any]],
-        rules: List[Any]
+        rules: List[Any],
+        target_date_str: str = ""
     ) -> List[ScheduleItem]:
         """
         Builds a grounded schedule strictly allocating minutes per priority tier:
         - 3 priorities: 50% (P1), 30% (P2), 20% (P3)
         - 2 priorities: 60% (P1), 40% (P2)
         - 1 priority: 100% (P1)
+        All activities are on the same single target day.
         """
+        if not target_date_str:
+            target_date_str = req.target_date or req.date or datetime.date.today().isoformat()
+
         items: List[ScheduleItem] = []
         if not rules:
             rules = [
@@ -522,7 +617,7 @@ class DailyPlanService:
             ]
 
         # Template plans per priority rank based on its percentage budget
-        day_counter = 1
+        session_counter = 1
         for rank, budget_info in sorted(budgets.items()):
             target_mins = budget_info["minutes"]
             pct = budget_info["percentage"]
@@ -555,7 +650,7 @@ class DailyPlanService:
 
                 # Part 1: Deep study / lecture material
                 items.append(ScheduleItem(
-                    day=f"Day {day_counter}" + (" (Tomorrow)" if day_counter == 1 else ""),
+                    day=f"Today ({target_date_str}) - Session {session_counter}",
                     module_id=str(mod_id),
                     module_name=mod_name,
                     session_id=str(sess_id) if sess_id else None,
@@ -565,11 +660,11 @@ class DailyPlanService:
                     reason=f"[Priority {rank} - {pct}%] {r_reason or 'Core theory and lecture notes review'}",
                     material_source="topics & materials table"
                 ))
-                day_counter += 1
+                session_counter += 1
 
                 # Part 2: Applied practice / quiz
                 items.append(ScheduleItem(
-                    day=f"Day {day_counter}",
+                    day=f"Today ({target_date_str}) - Session {session_counter}",
                     module_id=str(mod_id),
                     module_name=mod_name,
                     session_id=str(sess_id) if sess_id else None,
@@ -579,11 +674,11 @@ class DailyPlanService:
                     reason=f"[Priority {rank} - {pct}%] Problem set drill & knowledge check on {mod_name}",
                     material_source="assessment_embeddings & question bank"
                 ))
-                day_counter += 1
+                session_counter += 1
             else:
                 # Single focused block for smaller budgets
                 items.append(ScheduleItem(
-                    day=f"Day {day_counter}" + (" (Tomorrow)" if day_counter == 1 else ""),
+                    day=f"Today ({target_date_str}) - Session {session_counter}",
                     module_id=str(mod_id),
                     module_name=mod_name,
                     session_id=str(sess_id) if sess_id else None,
@@ -593,7 +688,7 @@ class DailyPlanService:
                     reason=f"[Priority {rank} - {pct}%] {r_reason or 'Targeted reinforcement'}",
                     material_source="topics & documents table"
                 ))
-                day_counter += 1
+                session_counter += 1
 
         return items
 
@@ -616,12 +711,12 @@ class DailyPlanService:
                     rule = r
                     break
             if not rule:
-                rule = rules[min(rank - 1, len(rules) - 1)]
+                rule = rules[min(max(0, rank - 1), max(0, len(rules) - 1))] if rules else None
 
-            r_mod_ids = get_rule_attr(rule, "module_ids") or []
-            r_mod_id = get_rule_attr(rule, "module_id")
-            r_sess_ids = get_rule_attr(rule, "session_ids") or []
-            r_reason = get_rule_attr(rule, "reason")
+            r_mod_ids = (get_rule_attr(rule, "module_ids") or []) if rule else []
+            r_mod_id = get_rule_attr(rule, "module_id") if rule else None
+            r_sess_ids = (get_rule_attr(rule, "session_ids") or []) if rule else []
+            r_reason = get_rule_attr(rule, "reason") if rule else f"Priority {rank} reinforcement"
 
             mod_id = (r_mod_ids[0] if r_mod_ids else r_mod_id) or (req.module_ids[0] if req.module_ids else "1")
             sess_id = r_sess_ids[0] if r_sess_ids else (req.session_ids[0] if req.session_ids else None)
@@ -651,19 +746,42 @@ class DailyPlanService:
             )
             raw_qs = ExamGenerator.generate(ctx)
             for q_idx, r in enumerate(raw_qs):
+                q_type_val = r.get("question_type", "mcq")
                 questions.append(QuestionItem(
+                    task_index=int(r.get("task_index") or (q_idx + 1)),
                     id=f"p{rank}_{r.get('id', q_idx + 1)}",
-                    question_text=r.get("question_text", f"Practice Question on {mod_name}"),
-                    question_type=r.get("question_type", "mcq"),
-                    difficulty=r.get("difficulty", "medium"),
-                    options=r.get("options"),
-                    correct_answer=r.get("correct_answer", ""),
-                    starter_code=r.get("starter_code"),
-                    explanation=r.get("explanation", "Grounded in curriculum"),
                     module_id=str(mod_id),
                     session_id=str(sess_id) if sess_id else None,
-                    source_reference=r.get("source_reference", f"Curriculum ({mod_name})")
+                    type=q_type_val,
+                    question_type=q_type_val,
+                    subtype=r.get("subtype"),
+                    difficulty=r.get("difficulty", "medium"),
+                    language=str(r.get("language") or "en"),
+                    mark=int(r.get("mark") or (4 if q_type_val == "code" else 2)),
+                    question_text=r.get("question_text", f"Practice Question on {mod_name}"),
+                    answer=r.get("answer") or r.get("correct_answer", ""),
+                    correct_answer=r.get("correct_answer") or r.get("answer", ""),
+                    options=r.get("options") or [],
+                    explanation=r.get("explanation", "Grounded in curriculum"),
+                    rubric=r.get("rubric"),
+                    coding_config=r.get("coding_config"),
+                    starter_code=r.get("starter_code"),
+                    source_chunk_ids=r.get("source_chunk_ids") or [],
+                    source_reference=r.get("source_reference", f"Curriculum ({mod_name})"),
+                    status=str(r.get("status") or "approved"),
+                    created_at=r.get("created_at")
                 ))
+
+            mcq_c = sum(1 for q in questions if getattr(q, "type", "") in ("single_choice", "mcq", "multiple_choice") or getattr(q, "question_type", "") in ("single_choice", "mcq", "multiple_choice"))
+            cod_c = sum(1 for q in questions if getattr(q, "type", "") in ("code", "coding") or getattr(q, "question_type", "") in ("code", "coding"))
+            med_c = sum(1 for q in questions if getattr(q, "difficulty", "") == "medium")
+            hard_c = sum(1 for q in questions if getattr(q, "difficulty", "") == "hard")
+            if questions and mcq_c == 0 and cod_c == 0:
+                mcq_c = t_spec["mcq_count"]
+                cod_c = t_spec["coding_count"]
+            if questions and med_c == 0 and hard_c == 0:
+                med_c = t_spec["medium_count"]
+                hard_c = t_spec["hard_count"]
 
             practice_sets.append(PriorityPracticeSet(
                 priority=rank,
@@ -672,11 +790,11 @@ class DailyPlanService:
                 module_name=mod_name,
                 session_id=str(sess_id) if sess_id else None,
                 nominal_questions=t_spec["nominal_questions"],
-                total_questions=total_q,
-                mcq_count=mcq_target,
-                coding_count=coding_target,
-                medium_count=med_target,
-                hard_count=hard_target,
+                total_questions=len(questions),
+                mcq_count=mcq_c,
+                coding_count=cod_c,
+                medium_count=med_c,
+                hard_count=hard_c,
                 estimated_minutes=t_spec["estimated_minutes"],
                 questions=questions
             ))

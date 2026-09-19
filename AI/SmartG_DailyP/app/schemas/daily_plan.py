@@ -1,4 +1,5 @@
-from typing import List, Optional, Dict, Any, Literal
+import datetime
+from typing import List, Optional, Dict, Any, Literal, Union
 
 try:
     from pydantic import BaseModel, Field
@@ -11,6 +12,8 @@ except ImportError:
             for k, v in kwargs.items():
                 if k == "priority" and isinstance(v, list):
                     v = [PriorityItem(**it) if isinstance(it, dict) else it for it in v]
+                elif k == "items" and isinstance(v, list):
+                    v = [DailyPlanItem(**it) if isinstance(it, dict) else it for it in v]
                 elif k == "schedule" and isinstance(v, list):
                     v = [ScheduleItem(**it) if isinstance(it, dict) else it for it in v]
                 elif k == "priority_practice_sets" and isinstance(v, list):
@@ -18,6 +21,7 @@ except ImportError:
                 elif k == "questions" and isinstance(v, list):
                     v = [QuestionItem(**it) if isinstance(it, dict) else it for it in v]
                 setattr(self, k, v)
+
         def dict(self):
             res = {}
             for k, v in self.__dict__.items():
@@ -28,6 +32,7 @@ except ImportError:
                 else:
                     res[k] = v
             return res
+
         def model_dump(self):
             return self.dict()
 
@@ -38,76 +43,176 @@ except ImportError:
 
 
 class PriorityItem(BaseModel):
-    priority: int = Field(ge=1, le=3, description="Priority rank (1=highest, 2=medium, 3=lower)")
+    priority: int = Field(default=1, ge=0, le=5, description="Priority rank (1=highest, 2=medium, 3=lower)")
     category: Optional[str] = None
-    module_ids: Optional[List[str]] = Field(default_factory=list)   # treated as course_ids
-    module_id: Optional[str] = None                                  # treated as course_id
+    module_ids: Optional[List[str]] = Field(default_factory=list)
+    module_id: Optional[str] = None
     session_ids: Optional[List[str]] = Field(default_factory=list)
+    session_id: Optional[str] = None
     reason: Optional[str] = None
 
 
 class DailyPlanRequest(BaseModel):
-    # ── Student context ───────────────────────────────────────────────────────
-    student_id: Optional[str] = None
-    learning_mode: Optional[str] = None
-
-    # ── Curriculum scope (NEW: course_id = explicit module) ───────────────────
-    # course_id is the canonical course UUID (or crm_external_id) that maps to a module.
-    # module_id is kept for backward compatibility — treated as course_id internally.
-    course_id: Optional[str] = None
-    module_id: Optional[str] = None
-
-    # ── Session scope ─────────────────────────────────────────────────────────
-    session_id: Optional[str] = None
-
-    # ── Priority rules ────────────────────────────────────────────────────────
+    """
+    Inbound Request Payload from Backend API.
+    Supports exact minimal payload:
+    {
+      "priority": [],
+      "module_ids": [],
+      "session_ids": [],
+      "estimated_minutes": 240
+    }
+    As well as extended fields for date, student context, and curriculum scope.
+    """
     priority: List[PriorityItem] = Field(default_factory=list)
-
-    # ── Flat lists (backward compat) ──────────────────────────────────────────
     module_ids: List[str] = Field(default_factory=list)
     session_ids: List[str] = Field(default_factory=list)
-
-    # ── Source assessments for template cloning ───────────────────────────────
+    estimated_minutes: int = Field(ge=10, le=3000, default=240)
+    target_date: Optional[str] = None
+    date: Optional[str] = None
+    student_id: Optional[str] = None
+    learning_mode: Optional[str] = None
+    course_id: Optional[str] = None
+    module_id: Optional[str] = None
+    session_id: Optional[str] = None
     source_exam_ids: List[str] = Field(default_factory=list)
     source_assignment_ids: List[str] = Field(default_factory=list)
 
-    # ── Time budget ───────────────────────────────────────────────────────────
-    estimated_minutes: int = Field(ge=30, le=3000, default=300)
+    def __init__(self, **data):
+        if "date" in data and "target_date" not in data:
+            data["target_date"] = data["date"]
+        elif "target_date" in data and "date" not in data:
+            data["date"] = data["target_date"]
+        if not data.get("target_date") and not data.get("date"):
+            today_str = datetime.date.today().isoformat()
+            data["target_date"] = today_str
+            data["date"] = today_str
+        super().__init__(**data)
+
+
+class DailyPlanItem(BaseModel):
+    """
+    Output Plan Item directly consumed by Laravel Backend DailyPlanValidator & GenerationService.
+    """
+    session_id: Optional[str] = None
+    module_id: Optional[Any] = None
+    title: str = "Study Activity"
+    activity_type: str = "study_session"  # study_session, practice, exam_prep, revision
+    estimated_minutes: int = 30
+    duration_minutes: int = 30
+    priority: int = 1
+    is_pinned: bool = False
+    status: str = "pending"
+    notes: Optional[str] = None
+    reason: Optional[str] = None
+
+    def __init__(self, **data):
+        if "estimated_minutes" in data and "duration_minutes" not in data:
+            data["duration_minutes"] = data["estimated_minutes"]
+        elif "duration_minutes" in data and "estimated_minutes" not in data:
+            data["estimated_minutes"] = data["duration_minutes"]
+
+        if "reason" in data and "notes" not in data:
+            data["notes"] = data["reason"]
+        elif "notes" in data and "reason" not in data:
+            data["reason"] = data["notes"]
+
+        super().__init__(**data)
 
 
 class QuestionItem(BaseModel):
+    """
+    Question item structure strictly matching the Question Bank (QB) standard.
+    Full 18-field schema for 100% QB compatibility.
+    """
+    task_index: Optional[int] = None
     id: str
-    question_text: str
-    question_type: str               # 'mcq' or 'coding'
-    difficulty: str                  # 'medium' or 'hard'
-    options: Optional[List[str]] = None
-    correct_answer: str
-    starter_code: Optional[str] = None
-    explanation: str
-    module_id: str                   # course UUID (= module in this domain)
+    module_id: Optional[str] = None
     session_id: Optional[str] = None
+    type: str = "single_choice"
+    question_type: str = "single_choice"
+    subtype: Optional[str] = None
+    difficulty: str = "medium"
+    language: str = "en"
+    mark: int = 2
+    question_text: str
+    answer: Optional[Union[str, List[str]]] = None
+    correct_answer: Optional[Union[str, List[str]]] = None
+    options: Optional[List[str]] = Field(default_factory=list)
+    explanation: Optional[str] = None
+    rubric: Optional[Dict[str, Any]] = None
+    coding_config: Optional[Dict[str, Any]] = None
+    starter_code: Optional[str] = None
+    source_chunk_ids: List[str] = Field(default_factory=list)
+    target_module_id: Optional[str] = None
+    target_session_id: Optional[str] = None
     source_reference: Optional[str] = None
+    status: str = "approved"
+    created_at: Optional[str] = None
+
+    def __init__(self, **data):
+        if "question_type" in data and "type" not in data:
+            data["type"] = data["question_type"]
+        elif "type" in data and "question_type" not in data:
+            data["question_type"] = data["type"]
+
+        if data.get("type") == "mcq":
+            data["type"] = "single_choice"
+            data["question_type"] = "single_choice"
+        elif data.get("type") == "coding":
+            data["type"] = "code"
+            data["question_type"] = "code"
+
+        if "correct_answer" in data and "answer" not in data:
+            data["answer"] = data["correct_answer"]
+        elif "answer" in data and "correct_answer" not in data:
+            data["correct_answer"] = data["answer"]
+
+        # Sync module_id and target_module_id
+        if "target_module_id" in data and "module_id" not in data:
+            data["module_id"] = data["target_module_id"]
+        elif "module_id" in data and "target_module_id" not in data:
+            data["target_module_id"] = data["module_id"]
+
+        # Sync session_id and target_session_id
+        if "target_session_id" in data and "session_id" not in data:
+            data["session_id"] = data["target_session_id"]
+        elif "session_id" in data and "target_session_id" not in data:
+            data["target_session_id"] = data["session_id"]
+
+        # Sync coding_config and starter_code
+        if data.get("starter_code") and not data.get("coding_config"):
+            data["coding_config"] = {
+                "language": "python",
+                "starter_code": data["starter_code"],
+                "test_cases": [],
+                "requirements": "Implement solution"
+            }
+        elif data.get("coding_config") and isinstance(data["coding_config"], dict) and not data.get("starter_code"):
+            data["starter_code"] = data["coding_config"].get("starter_code")
+
+        super().__init__(**data)
 
 
 class PriorityPracticeSet(BaseModel):
     priority: int
     practice_title: str
-    module_id: str                   # course UUID
+    module_id: str
     module_name: Optional[str] = None
     session_id: Optional[str] = None
-    nominal_questions: int
-    total_questions: int
-    mcq_count: int
-    coding_count: int
-    medium_count: int
-    hard_count: int
-    estimated_minutes: int
+    nominal_questions: int = 10
+    total_questions: int = 10
+    mcq_count: int = 8
+    coding_count: int = 2
+    medium_count: int = 8
+    hard_count: int = 2
+    estimated_minutes: int = 30
     questions: List[QuestionItem] = Field(default_factory=list)
 
 
 class ScheduleItem(BaseModel):
     day: str
-    module_id: str                   # course UUID
+    module_id: str
     module_name: Optional[str] = None
     session_id: Optional[str] = None
     activity_type: str
@@ -118,15 +223,49 @@ class ScheduleItem(BaseModel):
 
 
 class DailyPlanResponse(BaseModel):
+    """
+    Outbound response sent to Backend API. Formatted with both the backend-required
+    'items' array and rich studio data (schedule and priority_practice_sets).
+    """
     status: str = "success"
+    date: str
+    target_date: str
     capacity_minutes: int
+    planned_minutes: int
     total_allocated_minutes: int
-    modules_prioritized: List[str]
-    sessions_targeted: List[str]
-    priority_rules_applied: int
-    priority_time_budgets: Optional[Dict[str, Any]] = None
-    ai_planning_rationale: Optional[str] = None
-    validation_warnings: List[str] = Field(default_factory=list)
+    items: List[DailyPlanItem] = Field(default_factory=list)
+    schedule: List[ScheduleItem] = Field(default_factory=list)
     priority_practice_sets: List[PriorityPracticeSet] = Field(default_factory=list)
-    retrieved_content_summary: Dict[str, Any]
-    schedule: List[ScheduleItem]
+    reasoning_summary: Optional[str] = None
+    ai_planning_rationale: Optional[str] = None
+    modules_prioritized: List[str] = Field(default_factory=list)
+    sessions_targeted: List[str] = Field(default_factory=list)
+    priority_rules_applied: int = 0
+    priority_time_budgets: Optional[Dict[str, Any]] = None
+    validation_warnings: List[str] = Field(default_factory=list)
+    retrieved_content_summary: Dict[str, Any] = Field(default_factory=dict)
+
+    def __init__(self, **data):
+        # Sync target_date and date
+        if "target_date" in data and "date" not in data:
+            data["date"] = data["target_date"]
+        elif "date" in data and "target_date" not in data:
+            data["target_date"] = data["date"]
+        if not data.get("date"):
+            today_str = datetime.date.today().isoformat()
+            data["date"] = today_str
+            data["target_date"] = today_str
+
+        # Sync planned_minutes and total_allocated_minutes
+        if "total_allocated_minutes" in data and "planned_minutes" not in data:
+            data["planned_minutes"] = data["total_allocated_minutes"]
+        elif "planned_minutes" in data and "total_allocated_minutes" not in data:
+            data["total_allocated_minutes"] = data["planned_minutes"]
+
+        # Sync reasoning_summary and ai_planning_rationale
+        if "ai_planning_rationale" in data and "reasoning_summary" not in data:
+            data["reasoning_summary"] = data["ai_planning_rationale"]
+        elif "reasoning_summary" in data and "ai_planning_rationale" not in data:
+            data["ai_planning_rationale"] = data["reasoning_summary"]
+
+        super().__init__(**data)

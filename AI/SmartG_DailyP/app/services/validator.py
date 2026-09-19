@@ -8,7 +8,7 @@ Rules:
   - Each session MUST belong to its stated course (checked via DB FK)
   - If exam_id / assessment_id is provided, it must exist in assessments table
   - If group_id is provided, it must exist in mastery_groups table
-  - estimated_minutes must be >= 30
+  - estimated_minutes must be >= 10
 """
 import logging
 from dataclasses import dataclass, field
@@ -83,8 +83,8 @@ class InputValidator:
 
         # ── Estimated minutes ──
         est = getattr(req, "estimated_minutes", 300)
-        if est < 30:
-            result.add_error("estimated_minutes must be >= 30.")
+        if est < 10:
+            result.add_error("estimated_minutes must be >= 10.")
 
         # ── Collect all course IDs to resolve ──
         raw_course_ids: List[str] = []
