@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Actions\Academic\SyncAcademicStructureSessions;
 use App\Enums\RoleEnum;
 use App\Http\Controllers\Controller;
 use App\Models\AcademicNode;
@@ -114,6 +115,8 @@ class AcademicStructureController extends Controller
             return $diploma;
         });
 
+        app(SyncAcademicStructureSessions::class)->handle($diploma);
+
         return $this->success(
             $this->diplomaData($request, $diploma->load('children.children')),
             'Diploma and sessions created successfully',
@@ -207,6 +210,10 @@ class AcademicStructureController extends Controller
         });
 
         $diploma = $this->rootDiploma($node->fresh());
+
+        if ($diploma) {
+            app(SyncAcademicStructureSessions::class)->handle($diploma);
+        }
 
         return $this->success(
             $this->diplomaData($request, $diploma->fresh()->load('children.children')),

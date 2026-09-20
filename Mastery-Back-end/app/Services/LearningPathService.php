@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Actions\Academic\SyncAcademicStructureSessions;
 use App\Enums\InstructorSessionStatus;
 use App\Enums\StudentSessionStatus;
 use App\Models\AcademicNode;
@@ -51,7 +52,24 @@ class LearningPathService
 
     public function getCourseSessions(Group $group, bool $withTopics = false): Collection
     {
-        $course = $this->getGroupCourse($group);
+        $course = null;
+
+        if ($group->academic_node_id) {
+            $node = AcademicNode::query()->find($group->academic_node_id);
+            if ($node) {
+                $nodeIds = $this->getNodeFamilyIds($node);
+                $course = Course::query()->whereIn('academic_node_id', $nodeIds)->first();
+                $hasSessions = $course && CourseSession::query()->where('course_id', $course->id)->where('is_active', true)->exists();
+                if (! $hasSessions) {
+                    $course = app(SyncAcademicStructureSessions::class)->handle($node);
+                }
+            }
+        }
+
+        if (! $course) {
+            $course = $this->getGroupCourse($group);
+        }
+
         if (! $course) {
             // A group whose course cannot be resolved has no sessions — it must
             // not be handed every session in the system. Returning them all made
