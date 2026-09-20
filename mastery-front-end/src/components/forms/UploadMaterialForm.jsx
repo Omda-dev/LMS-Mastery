@@ -56,14 +56,22 @@ const SupportedFormatsGrid = () => (
   </div>
 )
 
-const ProcessingExplainer = () => (
+const ProcessingExplainer = ({ needsApproval }) => (
   <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
     <p className="text-[11px] font-bold text-slate-700">What happens after you upload</p>
     <ol className="mt-1 space-y-0.5 text-[11px] text-slate-500">
       <li>1. The file is stored in the material library.</li>
-      <li>2. It's sent for AI ingestion/indexing so it becomes searchable.</li>
+      {needsApproval ? (
+        <li>2. Academic or Content Review must approve it before it is indexed for AI.</li>
+      ) : (
+        <li>2. It is indexed for AI immediately — no separate approval step.</li>
+      )}
     </ol>
-    <p className="mt-1 text-[10px] text-slate-400">AI ingestion can occasionally fail — the material's status reflects that if it happens.</p>
+    {needsApproval ? (
+      <p className="mt-1 text-[10px] text-slate-400">Students and the assistant cannot use the file until it is approved.</p>
+    ) : (
+      <p className="mt-1 text-[10px] text-slate-400">AI ingestion can occasionally fail — the material's status reflects that if it happens.</p>
+    )}
   </div>
 )
 
@@ -78,7 +86,17 @@ const materialAlreadyStored = (existingMaterials, fileName) => {
   ))
 }
 
-export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], sessions = [], existingMaterials = [] }) => {
+export const UploadMaterialForm = ({
+  open,
+  onClose,
+  onCreated,
+  diplomas = [],
+  sessions = [],
+  existingMaterials = [],
+  taxonomyMode = false,
+  fixedDiplomaId = '',
+  topicGroups = [],
+}) => {
   const { user, activeRole } = useUser()
   const [step, setStep] = useState('form') // 'form' | 'confirm'
   const [mode, setMode] = useState('single') // 'single' | 'folder'
@@ -90,6 +108,7 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
   const [file, setFile] = useState(null)
   const [folderFiles, setFolderFiles] = useState([])
   const [folderSkipped, setFolderSkipped] = useState([])
+  const [topicId, setTopicId] = useState('')
   const [error, setError] = useState('')
   const [ingestionWarning, setIngestionWarning] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -98,8 +117,9 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
   const isAcademic = activeRole === 'academic_administrator'
   const isInstructor = activeRole === 'instructor'
 
-  // Academic uploads a single file by drilling Diploma → Course → Session.
-  const useCourseScope = isAcademic && mode === 'single'
+  // Academic uploads a single file by drilling Diploma → Course → Session,
+  // unless this is a Topic Taxonomy upload (topic is the target instead).
+  const useCourseScope = isAcademic && mode === 'single' && !taxonomyMode
 
   // A scoped instructor's diploma is fixed to their assignment. Upload is
   // unavailable until Academic Administration assigns at least one diploma.
@@ -108,8 +128,26 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
     const scopes = Array.isArray(user?.academic_scopes) ? user.academic_scopes : []
     return [...new Set(scopes.map((scope) => String(scope.diploma_node_id)).filter(Boolean))]
   }, [isInstructor, user])
-  const lockedDiplomaId = scopeDiplomaIds.length === 1 ? scopeDiplomaIds[0] : ''
+  const lockedDiplomaId = taxonomyMode
+    ? String(fixedDiplomaId || '')
+    : (scopeDiplomaIds.length === 1 ? scopeDiplomaIds[0] : '')
   const diplomaLocked = Boolean(lockedDiplomaId)
+  const taxonomyTopics = useMemo(
+    () => topicGroups.flatMap((group) => (
+      (group.children || [])
+        .filter((topic) => String(topic.status || 'active').toLowerCase() !== 'retired')
+        .map((topic) => ({
+          id: String(topic.id),
+          name: topic.name,
+          groupName: group.name,
+        }))
+    )),
+    [topicGroups],
+  )
+  const selectedTopic = useMemo(
+    () => taxonomyTopics.find((topic) => topic.id === String(topicId)),
+    [taxonomyTopics, topicId],
+  )
 
   // An instructor targets one or more groups when uploading a single file.
   const instructorMultiGroup = isInstructor && mode === 'single'
@@ -130,7 +168,11 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
 
   useEffect(() => {
     if (open && diplomaLocked) setDiploma(lockedDiplomaId)
-  }, [open, diplomaLocked, lockedDiplomaId])
+    if (open && taxonomyMode) {
+      setMode('single')
+      setTopicId('')
+    }
+  }, [open, diplomaLocked, lockedDiplomaId, taxonomyMode])
 
   useEffect(() => {
     if (open && isInstructor && diplomas.length === 0 && scopeDiplomaIds.length === 0) onClose()
@@ -195,6 +237,7 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
     setSession('')
     setGroup('')
     setGroupIds([])
+    setTopicId('')
     setFile(null)
     setFolderFiles([])
     setFolderSkipped([])
@@ -235,11 +278,15 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
       setError('Choose a diploma.')
       return
     }
+    if (taxonomyMode && !selectedTopic?.id) {
+      setError('Choose the topic this material belongs to.')
+      return
+    }
     if (useCourseScope && !selectedCourse?.id) {
       setError('Choose a course.')
       return
     }
-    if (mode === 'single' && !selectedSession?.id) {
+    if (!taxonomyMode && mode === 'single' && !selectedSession?.id) {
       setError('Choose a session.')
       return
     }
@@ -301,6 +348,10 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
       formData.append('session_node_id', String(selectedSession.id))
     }
 
+    if (selectedTopic?.id) {
+      formData.append('topic_id', selectedTopic.id)
+    }
+
     if (mode === 'single') {
       formData.append('file', file)
       formData.append('relative_paths[]', file.name)
@@ -357,8 +408,9 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
   const canProceed = Boolean(
     diploma
     && groupSatisfied
+    && (!taxonomyMode || topicId)
     && (!useCourseScope || course)
-    && (mode === 'single' ? (session && file) : folderFiles.length > 0)
+    && (mode === 'single' ? ((taxonomyMode || session) && file) : folderFiles.length > 0)
   )
 
   // An upload in flight must not be interrupted. The request is already on its
@@ -390,13 +442,12 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
       {step === 'form' ? (
         <form onSubmit={proceedToConfirm} className="space-y-4 bg-white">
           <p className="text-[11px] leading-4 text-slate-500">
-            Upload course content to store it in the material library and process it for AI-powered search and retrieval.
+            {taxonomyMode
+              ? 'Upload a file onto one of this diploma’s topics. The file is stored in the material library and indexed for AI.'
+              : 'Upload course content to store it in the material library and process it for AI-powered search and retrieval.'}
           </p>
-          {/* Everything inside is locked while the upload runs: no changing the
-              target, no swapping the file, no second submission. `contents` keeps
-              the fieldset out of the layout so spacing is unchanged. */}
           <fieldset disabled={submitting} className="contents">
-          {/* Upload Mode Selector */}
+          {!taxonomyMode && (
           <div className="flex rounded-xl border border-slate-200 p-1 bg-slate-50">
             <button
               type="button"
@@ -417,6 +468,7 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
               📁 Course Folder Upload (Module &gt;&gt; Sessions)
             </button>
           </div>
+          )}
 
           <label className="block text-xs font-bold text-slate-700">
             Diploma
@@ -437,6 +489,33 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
             )}
           </label>
 
+          {taxonomyMode && (
+            <div className="block text-xs font-bold text-slate-700">
+              Topic
+              <div className="mt-1.5 max-h-56 space-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3">
+                {topicGroups.filter((group) => String(group.status || 'active').toLowerCase() !== 'retired').map((group) => {
+                  const leafTopics = (group.children || []).filter((topic) => String(topic.status || 'active').toLowerCase() !== 'retired')
+                  if (!leafTopics.length) return null
+                  return (
+                    <div key={group.id}>
+                      <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">{group.name}</p>
+                      <div className="space-y-1.5">
+                        {leafTopics.map((topic) => (
+                          <label key={topic.id} className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                            <input type="radio" name="taxonomy_topic" checked={topicId === String(topic.id)} onChange={() => setTopicId(String(topic.id))} />
+                            {topic.name}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+              {!taxonomyTopics.length && <p className="mt-1.5 text-[11px] font-semibold text-amber-700">Add an active topic in this diploma before uploading material.</p>}
+              {selectedTopic && <p className="mt-1.5 text-[11px] font-semibold text-slate-500">This file will be tagged to <span className="text-ink-950">{selectedTopic.groupName} · {selectedTopic.name}</span>.</p>}
+            </div>
+          )}
+
           {useCourseScope && (
             <label className="block text-xs font-bold text-slate-700">
               Course
@@ -448,7 +527,7 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
             </label>
           )}
 
-          {mode === 'single' ? (
+          {!taxonomyMode && (mode === 'single' ? (
             <label className="block text-xs font-bold text-slate-700">
               Session
               <select required disabled={useCourseScope ? !course : !diploma} value={session} onChange={(event) => setSession(event.target.value)} className={fieldClass}>
@@ -463,7 +542,7 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
                 <option value="">✨ Auto-detected from subfolders (e.g. Session 1, Session 2)</option>
               </select>
             </label>
-          )}
+          ))}
 
           {showSingleGroupSelect && (
             <label className="block text-xs font-bold text-slate-700">
@@ -530,7 +609,7 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
           )}
 
           <SupportedFormatsGrid />
-          <ProcessingExplainer />
+          <ProcessingExplainer needsApproval={activeRole !== 'academic_administrator'} />
 
           {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
           <div className="flex justify-end gap-2 pt-1">
@@ -554,7 +633,10 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3">
               <p className="text-sm font-bold text-ink-950">{file?.name}</p>
               <p className="mt-1 text-xs leading-5 text-slate-600">{extensionOf(file?.name).toUpperCase()} · {formatFileSize(file?.size)}</p>
-              {contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession) && (
+              {selectedTopic && (
+                <p className="mt-2 text-xs leading-5 text-slate-600">{selectedDiploma?.name || selectedDiploma?.title} · {selectedTopic.groupName} · {selectedTopic.name}</p>
+              )}
+              {!selectedTopic && contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession) && (
                 <p className="mt-2 text-xs leading-5 text-slate-600">{contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession)}</p>
               )}
             </div>

@@ -125,7 +125,7 @@ class AcademicScopeApiTest extends TestCase
         $this->assertSame(2, AcademicScopeAssignment::query()->where('user_id', $instructor->id)->count());
     }
 
-    public function test_academic_scope_rejects_a_group_that_is_not_active(): void
+    public function test_academic_scope_rejects_an_ended_group(): void
     {
         $admin = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
         $student = $this->userWithRole(RoleEnum::STUDENT);
@@ -135,26 +135,26 @@ class AcademicScopeApiTest extends TestCase
             'title' => 'Full Stack',
             'status' => 'active',
         ]);
-        $group = Group::query()->create([
-            'name' => 'Cohort A',
+        $endedGroup = Group::query()->create([
+            'name' => 'Cohort End',
             'academic_node_id' => $diploma->id,
-            'status' => 'planned',
+            'status' => 'end',
         ]);
         Sanctum::actingAs($admin, ['*']);
 
         $this->putJson("/api/admin/users/{$student->id}/academic-scope", [
             'diploma_node_id' => $diploma->id,
-            'group_id' => $group->id,
+            'group_id' => $endedGroup->id,
         ])
             ->assertStatus(422)
-            ->assertJsonPath('message', 'Group must be active.');
+            ->assertJsonPath('message', 'Only active groups can be assigned.');
 
         $this->putJson("/api/admin/users/{$instructor->id}/academic-scope", [
             'diploma_node_id' => $diploma->id,
-            'group_ids' => [$group->id],
+            'group_ids' => [$endedGroup->id],
         ])
             ->assertStatus(422)
-            ->assertJsonPath('message', 'Group must be active.');
+            ->assertJsonPath('message', 'Only active groups can be assigned.');
 
         $this->assertSame(0, AcademicScopeAssignment::query()->count());
     }

@@ -8,6 +8,7 @@ import {
   createId,
   createThread,
   isThreadPending,
+  hasPendingChat,
   loadChatState,
   markThreadPending,
   moveThread,
@@ -45,6 +46,7 @@ export default function Assistant() {
   const [activeThreadId, setActiveThreadId] = useState(initialState.activeThreadId)
   const [input, setInput] = useState('')
   const [typing, setTyping] = useState(false)
+  const [replyPending, setReplyPending] = useState(() => hasPendingChat())
   const [threadPendingDeletion, setThreadPendingDeletion] = useState(null)
   const [showScrollDown, setShowScrollDown] = useState(false)
   const scrollRef = useRef(null)
@@ -75,12 +77,19 @@ export default function Assistant() {
     const restored = loadChatState(userKey, profile.firstName)
     setThreads(restored.threads)
     setTyping(isThreadPending(restored.activeThreadId))
-
-    // A reply landing later flips the indicator off without a re-mount.
-    return subscribePending(() => setTyping(isThreadPending(restored.activeThreadId)))
+    setReplyPending(hasPendingChat())
     // Mount only: re-running would overwrite what the student is typing into.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    const syncPending = () => {
+      setReplyPending(hasPendingChat())
+      setTyping(isThreadPending(activeThreadId))
+    }
+    syncPending()
+    return subscribePending(syncPending)
+  }, [activeThreadId])
 
   // Switching conversations jumps straight to the latest message.
   useEffect(() => {
@@ -96,11 +105,12 @@ export default function Assistant() {
   }, [activeThread?.messages, typing])
 
   const startConversation = () => {
+    if (replyPending) return
     const emptyThread = threads.find((thread) => !threadHasMessages(thread))
     if (emptyThread) {
       setActiveThreadId(emptyThread.id)
       setInput('')
-      setTyping(false)
+      setTyping(isThreadPending(emptyThread.id))
       return
     }
 
@@ -112,8 +122,9 @@ export default function Assistant() {
   }
 
   const selectThread = (threadId) => {
+    if (replyPending && threadId !== activeThreadId) return
     setActiveThreadId(threadId)
-    setTyping(false)
+    setTyping(isThreadPending(threadId))
   }
 
   const requestDeleteThread = (threadId) => {
@@ -162,7 +173,7 @@ export default function Assistant() {
 
   const sendMessage = async (value = input) => {
     const text = value.trim()
-    if (!text || typing || !activeThread) return
+    if (!text || typing || replyPending || !activeThread) return
     stickToBottomRef.current = true
 
     const threadId = activeThread.id
@@ -193,12 +204,12 @@ export default function Assistant() {
     }
   }
 
-  const canStartChat = threads.every(threadHasMessages)
+  const canStartChat = !replyPending && threads.every(threadHasMessages)
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <Panel className="grid min-h-0 flex-1 overflow-hidden rounded-none border-0 shadow-none max-lg:grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[250px_minmax(0,1fr)]">
-        <ConversationSidebar canCreate={canStartChat} threads={threads} activeThreadId={activeThreadId} onCreate={startConversation} onSelect={selectThread} onDelete={requestDeleteThread} onReorder={reorderThreads} />
+        <ConversationSidebar canCreate={canStartChat} waitingForReply={replyPending} threads={threads} activeThreadId={activeThreadId} onCreate={startConversation} onSelect={selectThread} onDelete={requestDeleteThread} onReorder={reorderThreads} />
         <section className="flex min-h-0 min-w-0 flex-col overflow-hidden">
           <ChatHeader title={activeThread?.title} diploma={profile.diploma} group={profile.group} onDelete={activeThread ? () => requestDeleteThread(activeThread.id) : undefined} />
           <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -206,7 +217,7 @@ export default function Assistant() {
               <div className="mx-auto max-w-3xl space-y-6">
                 {activeThread?.messages.map((message) => <ChatMessage key={message.id} message={message} />)}
                 {typing && <TypingIndicator />}
-                {activeThread?.messages.length === 1 && suggestions.length > 0 && (
+                {activeThread?.messages.length === 1 && suggestions.length > 0 && !replyPending && (
                   <div className="pt-2">
                     <p className="mb-3 text-center text-[11px] font-bold uppercase tracking-[0.16em] text-slate-400">Try asking</p>
                     <div className="grid gap-2 sm:grid-cols-2">{suggestions.map((text) => <button key={text} onClick={() => sendMessage(text)} className="rounded-xl border border-slate-200 bg-white p-3 text-left text-xs font-semibold text-slate-600 transition hover:border-mint-400 hover:text-mint-500">{text}</button>)}</div>
@@ -220,7 +231,7 @@ export default function Assistant() {
               </button>
             )}
           </div>
-          <ChatComposer value={input} disabled={typing} onChange={setInput} onSend={() => sendMessage()} />
+          <ChatComposer value={input} disabled={typing || replyPending} onChange={setInput} onSend={() => sendMessage()} />
         </section>
       </Panel>
       {threadPendingDeletion && <Modal title="Delete conversation" onClose={() => setThreadPendingDeletion(null)}>

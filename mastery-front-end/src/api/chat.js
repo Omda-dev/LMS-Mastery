@@ -38,7 +38,19 @@ export const sendChatMessage = async (message, extras = {}) => {
 // The backend returns a url prefixed with /api, and the axios baseURL already
 // ends in /api, so the prefix has to come off — otherwise the request goes to
 // /api/api/... and 404s.
-const materialPath = (source) => String(source?.url || '').replace(/^\/?api\//, '/')
+const materialPath = (source) => {
+  const url = String(source?.url || '').trim()
+  if (url && url !== '#') {
+    return url.replace(/^\/?api\//, '/')
+  }
+
+  const id = String(source?.id || '')
+  if (/^\d+$/.test(id)) {
+    return `/materials/${id}/download`
+  }
+
+  return ''
+}
 
 const EXTENSION_TYPES = {
   pdf: 'application/pdf',
@@ -75,7 +87,7 @@ export const materialDownloadUrl = (source) => `${API_BASE_URL}${materialPath(so
 // directly would download it. Fetching it as a blob and re-typing that copy is
 // what lets it be displayed inside the portal.
 export const fetchChatMaterial = async (source) => {
-  if (!source?.url || source.url === '#') throw new Error('This material has no file attached.')
+  if (!materialPath(source)) throw new Error('This material has no file attached.')
 
   // arraybuffer rather than blob: it returns the bytes exactly as they are,
   // without depending on the type the server reported — which is what keeps a PDF
@@ -104,7 +116,7 @@ export const saveBlob = (blob, filename) => {
 }
 
 export const downloadChatMaterial = async (source) => {
-  if (!source.url || source.url === '#') return
+  if (!materialPath(source)) return
 
   const { blob } = await fetchChatMaterial(source)
   saveBlob(blob, source.title)

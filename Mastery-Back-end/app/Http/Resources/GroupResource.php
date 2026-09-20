@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Models\Group;
 use Carbon\Carbon;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -17,7 +18,7 @@ class GroupResource extends JsonResource
             'diploma_node_id' => $this->academic_node_id,
             'start_date' => $this->start_date?->toDateString(),
             'end_date' => $this->end_date?->toDateString(),
-            'status' => $this->status,
+            'status' => Group::normalizeLifecycleStatus($this->status),
             'diploma' => $this->when(
                 $this->relationLoaded('academicNode') && $this->academicNode,
                 fn () => [

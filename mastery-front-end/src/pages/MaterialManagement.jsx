@@ -17,7 +17,7 @@ const copyForRole = {
   },
   academic_administrator: {
     title: 'Learning materials',
-    description: 'Approve a material to index it for AI, or reject it so it never reaches the assistant. Delete removes the file immediately.',
+    description: 'Your uploads are indexed immediately. Instructor and Content uploads stay pending until you or a Content Reviewer approve them.',
   },
   system_administrator: {
     eyebrow: 'System administrator',

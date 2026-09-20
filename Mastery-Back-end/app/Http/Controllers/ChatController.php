@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\RoleEnum;
 use App\Http\Requests\SendChatMessageRequest;
+use App\Models\AiDocument;
 use App\Models\ChatLog;
 use App\Models\ChatMessage;
 use App\Models\LearningMaterial;
@@ -12,6 +13,7 @@ use App\Services\ChatbotService;
 use App\Services\PlatformSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class ChatController extends Controller
@@ -167,74 +169,17 @@ class ChatController extends Controller
         }
 
         $materialIds = $this->citedMaterialIds($payloadData) ?? [];
-        $materialRecordIds = array_values(array_filter(
-            $materialIds,
-            static fn (string $value): bool => Str::isUuid($value) || ctype_digit($value)
-        ));
-        $rawMaterialNames = array_values(array_diff($materialIds, $materialRecordIds));
-
-        // The AI service returns a compound label: "Module 1 — Session 1 Deck —
-        // file.pdf". The filename is the last part, and that is what matches
-        // learning_materials.
-        $extractFilename = static function (string $label): string {
-            if (str_contains($label, ' — ')) {
-                $parts = explode(' — ', $label);
-
-                return trim((string) array_pop($parts));
-            }
-
-            return trim(basename($label));
-        };
-
-        $cleanMaterialNames = array_values(array_unique(array_filter(
-            array_map($extractFilename, $rawMaterialNames)
-        )));
-        $allSearchNames = array_values(array_unique(
-            array_merge($rawMaterialNames, $cleanMaterialNames)
-        ));
-
-        $placementDiplomaId = $placement['diploma_id'] ?? null;
-        $placementGroupId = $placement['group_id'] ?? null;
-
-        $dbMaterials = $materialIds === [] ? collect() : LearningMaterial::query()
-            ->where(function ($query) use ($materialRecordIds, $allSearchNames): void {
-                if ($materialRecordIds !== []) {
-                    $query->whereIn('id', $materialRecordIds);
-                }
-                if ($allSearchNames !== []) {
-                    $method = $materialRecordIds === [] ? 'whereIn' : 'orWhereIn';
-                    $query->{$method}('name', $allSearchNames)
-                        ->orWhereIn('original_name', $allSearchNames);
-                }
-            })
-            ->whereIn('status', ['indexed', 'published'])
-            ->when(
-                $placementDiplomaId,
-                fn ($query) => $query->where('diploma_node_id', $placementDiplomaId),
-            )
-            ->where(function ($query) use ($placementGroupId): void {
-                $query->whereNull('group_id');
-                if ($placementGroupId) {
-                    $query->orWhere('group_id', $placementGroupId);
-                }
-            })
-            ->get();
+        $dbMaterials = $this->learningMaterialsForCitations($materialIds, $placement);
 
         $sources = collect($materialIds)
-            ->map(function (string $rawCitation) use ($dbMaterials, $extractFilename) {
-                $cleanName = $extractFilename($rawCitation);
-
-                $matched = $dbMaterials->first(
-                    fn ($material) => (string) $material->id === $rawCitation
-                        || strtolower((string) $material->name) === strtolower($cleanName)
-                        || strtolower((string) $material->original_name) === strtolower($cleanName)
-                        || strtolower((string) $material->name) === strtolower($rawCitation)
-                );
+            ->map(function (string $rawCitation) use ($dbMaterials) {
+                $cleanName = $this->citationFilename($rawCitation);
+                $matched = $this->matchCitedMaterial($rawCitation, $dbMaterials);
 
                 if ($matched) {
                     return [
                         'id' => (string) $matched->id,
-                        'title' => $matched->name,
+                        'title' => $matched->original_name ?: $matched->name,
                         'url' => '/api/materials/'.$matched->id.'/download',
                     ];
                 }
@@ -245,7 +190,7 @@ class ChatController extends Controller
                     'url' => '#',
                 ];
             })
-            ->unique('title')
+            ->unique(fn (array $source) => $source['url'] !== '#' ? $source['id'] : $source['title'])
             ->values()
             ->all();
 
@@ -320,7 +265,12 @@ class ChatController extends Controller
                     return (string) $item;
                 }
                 if (is_array($item)) {
-                    $value = $item['material_id'] ?? $item['id'] ?? $item['title'] ?? $item['name'] ?? null;
+                    $value = $item['material_id']
+                        ?? $item['source_file']
+                        ?? $item['id']
+                        ?? $item['title']
+                        ?? $item['name']
+                        ?? null;
 
                     return is_scalar($value) && $value !== '' ? (string) $value : null;
                 }
@@ -329,6 +279,132 @@ class ChatController extends Controller
             },
             $citations
         )));
+    }
+
+    /**
+     * Last path segment of a chatbot citation ("Module 1 — Session 1 — file.pdf").
+     */
+    private function citationFilename(string $label): string
+    {
+        $trimmed = trim($label);
+
+        foreach ([' — ', ' – ', ' - '] as $separator) {
+            if (str_contains($trimmed, $separator)) {
+                $parts = explode($separator, $trimmed);
+                $trimmed = trim((string) array_pop($parts));
+                break;
+            }
+        }
+
+        return basename(str_replace('\\', '/', $trimmed));
+    }
+
+    private function normalizeFilename(string $value): string
+    {
+        $base = mb_strtolower($this->citationFilename($value));
+
+        return preg_replace('/\s+/', '', $base) ?? $base;
+    }
+
+    /**
+     * @param  list<string>  $citations
+     * @param  array{diploma_id?: mixed, diploma_name?: mixed, group_id?: mixed}  $placement
+     * @return \Illuminate\Support\Collection<int, LearningMaterial>
+     */
+    private function learningMaterialsForCitations(array $citations, array $placement)
+    {
+        if ($citations === []) {
+            return collect();
+        }
+
+        $numericIds = array_values(array_filter($citations, static fn (string $value): bool => ctype_digit($value)));
+        $filenames = [];
+
+        foreach ($citations as $citation) {
+            if (Str::isUuid($citation) || ctype_digit($citation)) {
+                continue;
+            }
+
+            $filename = $this->citationFilename($citation);
+            if ($filename !== '') {
+                $filenames[] = $filename;
+            }
+        }
+
+        $uuids = array_values(array_filter($citations, static fn (string $value): bool => Str::isUuid($value)));
+        if ($uuids !== [] && Schema::hasTable('documents')) {
+            $fromDocuments = AiDocument::query()
+                ->whereIn('id', $uuids)
+                ->pluck('source_file')
+                ->filter()
+                ->all();
+            foreach ($fromDocuments as $sourceFile) {
+                $filenames[] = $this->citationFilename((string) $sourceFile);
+            }
+        }
+
+        $filenames = array_values(array_unique(array_filter($filenames)));
+        if ($numericIds === [] && $filenames === []) {
+            return collect();
+        }
+
+        $placementDiplomaId = $placement['diploma_id'] ?? null;
+        $diplomaName = mb_strtolower((string) ($placement['diploma_name'] ?? ''));
+
+        return LearningMaterial::query()
+            ->whereIn('status', ['indexed', 'published', 'ready'])
+            ->where(function ($query) use ($numericIds, $filenames): void {
+                if ($numericIds !== []) {
+                    $query->whereIn('id', $numericIds);
+                }
+
+                foreach ($filenames as $filename) {
+                    $lower = mb_strtolower($filename);
+                    $like = '%'.addcslashes($lower, '%_\\');
+                    $query->orWhereRaw('LOWER(original_name) = ?', [$lower])
+                        ->orWhereRaw('LOWER(name) = ?', [$lower])
+                        ->orWhereRaw('LOWER(original_name) LIKE ?', [$like]);
+                }
+            })
+            ->when($placementDiplomaId, function ($query) use ($placementDiplomaId, $diplomaName): void {
+                $query->where(function ($scoped) use ($placementDiplomaId, $diplomaName): void {
+                    $scoped->where('diploma_node_id', $placementDiplomaId)
+                        ->orWhereNull('diploma_node_id');
+
+                    if ($diplomaName !== '') {
+                        $scoped->orWhereRaw('LOWER(diploma) = ?', [$diplomaName]);
+                    }
+                });
+            })
+            ->get();
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, LearningMaterial>  $materials
+     */
+    private function matchCitedMaterial(string $rawCitation, $materials): ?LearningMaterial
+    {
+        $needle = $this->normalizeFilename($rawCitation);
+
+        $matched = $materials->first(function (LearningMaterial $material) use ($rawCitation, $needle): bool {
+            if ((string) $material->id === $rawCitation) {
+                return true;
+            }
+
+            foreach ([$material->original_name, $material->name] as $candidate) {
+                $normalized = $this->normalizeFilename((string) $candidate);
+                if ($normalized === '' || $needle === '') {
+                    continue;
+                }
+                if ($normalized === $needle || str_ends_with($normalized, $needle) || str_ends_with($needle, $normalized)) {
+                    return true;
+                }
+            }
+
+            return false;
+        });
+
+        return $matched instanceof LearningMaterial ? $matched : null;
     }
 
 }

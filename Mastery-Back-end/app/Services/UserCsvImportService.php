@@ -901,8 +901,9 @@ class UserCsvImportService
         if (! $group && $declaredDiploma) {
             $underDiploma = Group::query()
                 ->where('academic_node_id', $declaredDiploma->id)
-                ->whereRaw('lower(status) = ?', ['active'])
-                ->get();
+                ->get()
+                ->filter(fn (Group $candidate) => $candidate->isAssignable())
+                ->values();
             if ($underDiploma->count() === 1) {
                 $group = $underDiploma->first();
             } elseif ($underDiploma->isEmpty()) {
@@ -920,8 +921,8 @@ class UserCsvImportService
             return ['error' => 'Academic scope group is not linked to a diploma.', 'group' => null, 'diploma' => null];
         }
 
-        if (strtolower((string) $group->status) !== 'active') {
-            return ['error' => 'Group must be active.', 'group' => null, 'diploma' => null];
+        if (! $group->isAssignable()) {
+            return ['error' => 'Only active groups can be assigned.', 'group' => null, 'diploma' => null];
         }
 
         $diploma = AcademicNode::query()

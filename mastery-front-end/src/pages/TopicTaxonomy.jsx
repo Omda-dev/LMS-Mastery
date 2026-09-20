@@ -1,6 +1,7 @@
-import { BookOpen, Eye, Plus, RefreshCw } from 'lucide-react'
+import { BookOpen, Eye, Plus, RefreshCw, Upload } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { portalPaths } from '../api/portal'
+import { UploadMaterialForm } from '../components/forms/UploadMaterialForm'
 import {
   createTaxonomyItem,
   deleteTaxonomyItem,
@@ -38,7 +39,9 @@ const deletionErrorMessage = (error) => {
 export default function TopicTaxonomy({ pageParams }) {
   const { can } = useUser()
   const canManage = can(CAPABILITY.TAXONOMY_MANAGE)
+  const canUploadMaterials = canManage && can(CAPABILITY.MATERIAL_UPLOAD)
   const structure = useCollection(portalPaths.academicStructure)
+  const materials = useCollection(canUploadMaterials ? portalPaths.materials : null)
   const diplomas = structure.items.filter((item) => item.type === 'diploma' || item.kind === 'diploma')
   const [diplomaId, setDiplomaId] = useState(() => String(pageParams?.diploma_node_id || pageParams?.diplomaId || ''))
   const [taxonomy, setTaxonomy] = useState(null)
@@ -47,6 +50,7 @@ export default function TopicTaxonomy({ pageParams }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [editor, setEditor] = useState(null)
+  const [uploadOpen, setUploadOpen] = useState(false)
 
   useEffect(() => {
     if (!diplomas.length) return
@@ -81,6 +85,16 @@ export default function TopicTaxonomy({ pageParams }) {
 
   const groups = taxonomy?.groups || []
   const topics = useMemo(() => groups.flatMap((group) => group.children || []), [groups])
+  const activeUploadTopics = useMemo(
+    () => groups.flatMap((group) => (
+      String(group.status || 'active').toLowerCase() === 'retired'
+        ? []
+        : (group.children || [])
+          .filter((topic) => String(topic.status || 'active').toLowerCase() !== 'retired')
+          .map((topic) => ({ ...topic, groupName: group.name }))
+    )),
+    [groups],
+  )
   const approvedCount = topics.reduce((total, topic) => total + Number(topic.approved_questions_count || 0), 0)
   const gapsCount = topics.filter((topic) => topic.status === 'active' && Number(topic.approved_questions_count || 0) === 0).length
 
@@ -215,15 +229,53 @@ export default function TopicTaxonomy({ pageParams }) {
         />
       ))}</div>}
 
-      {!!taxonomy?.ungrouped_topics?.length && (
+      {canUploadMaterials && !!diplomaId && !loading && (
         <Panel className="mt-5 p-5">
-          <h3 className="font-bold text-ink-950">Legacy ungrouped topics</h3>
-          <p className="mt-1 text-xs text-slate-500">Move these topics into an active group before they are used.</p>
-          <div className="mt-4 flex flex-wrap gap-2">{taxonomy.ungrouped_topics.map((topic) => <button key={topic.id} type="button" disabled={!canManage} onClick={() => setEditor({ kind: 'topic', item: topic })} className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 disabled:cursor-default">{topic.name}</button>)}</div>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <h3 className="font-bold text-ink-950">Upload material</h3>
+              <p className="mt-1 text-xs text-slate-500">Pick one of this diploma’s topics, then upload the file onto it. Indexed files are available to students and the assistant.</p>
+            </div>
+            <button
+              type="button"
+              disabled={!activeUploadTopics.length || busy}
+              onClick={() => setUploadOpen(true)}
+              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-ink-900 px-4 text-xs font-bold text-white disabled:opacity-50"
+            >
+              <Upload size={14} /> Upload material
+            </button>
+          </div>
+          {activeUploadTopics.length ? (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {activeUploadTopics.map((topic) => (
+                <span key={topic.id} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
+                  {topic.groupName} · {topic.name}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-4 text-xs font-semibold text-amber-700">Add an active topic before uploading material onto this diploma.</p>
+          )}
         </Panel>
       )}
 
       <TopicEditor editor={editor} groups={groups} onClose={() => setEditor(null)} onSave={saveEditor} />
+      {canUploadMaterials && (
+        <UploadMaterialForm
+          open={uploadOpen}
+          onClose={() => setUploadOpen(false)}
+          onCreated={(created) => {
+            const rows = Array.isArray(created) ? created : [created]
+            materials.setItems((items) => [...rows, ...items])
+            setNotice('Learning material uploaded.')
+          }}
+          diplomas={diplomas}
+          taxonomyMode
+          fixedDiplomaId={diplomaId}
+          topicGroups={groups}
+          existingMaterials={materials.items}
+        />
+      )}
     </div>
   )
 }

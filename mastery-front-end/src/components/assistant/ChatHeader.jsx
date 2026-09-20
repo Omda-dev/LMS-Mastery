@@ -1,4 +1,4 @@
-import { Bot, ShieldCheck, Trash2 } from 'lucide-react'
+import { Bot, Trash2 } from 'lucide-react'
 
 export function ChatHeader({ title, diploma, group, onDelete }) {
   const scope = [diploma, group].filter(Boolean).join(' · ')
@@ -11,10 +11,9 @@ export function ChatHeader({ title, diploma, group, onDelete }) {
           <p className="truncate text-[10px] font-semibold text-emerald-600">{scope || 'No diploma or group assigned yet'}</p>
         </div>
       </div>
-      <div className="flex items-center gap-2">
-        <div className="hidden items-center gap-1.5 rounded-lg bg-rose-50 px-2.5 py-1 text-[10px] font-bold text-mint-500 sm:flex"><ShieldCheck size={12} />Grounded mode</div>
-        {onDelete && <button type="button" onClick={onDelete} aria-label="Delete current conversation" title="Delete current conversation" className="grid h-9 w-9 place-items-center rounded-lg border border-rose-100 text-rose-700 transition hover:bg-rose-50"><Trash2 size={15} /></button>}
-      </div>
+      {onDelete && (
+        <button type="button" onClick={onDelete} aria-label="Delete current conversation" title="Delete current conversation" className="grid h-9 w-9 place-items-center rounded-lg border border-rose-100 text-rose-700 transition hover:bg-rose-50"><Trash2 size={15} /></button>
+      )}
     </div>
   )
 }

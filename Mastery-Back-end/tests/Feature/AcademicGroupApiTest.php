@@ -220,9 +220,9 @@ class AcademicGroupApiTest extends TestCase
         ]);
         Sanctum::actingAs($admin, ['*']);
 
-        $this->patchJson("/api/academic/groups/{$group->id}", ['status' => 'planned'])
+        $this->patchJson("/api/academic/groups/{$group->id}", ['status' => 'end'])
             ->assertOk()
-            ->assertJsonPath('data.status', 'planned');
+            ->assertJsonPath('data.status', 'end');
 
         $this->patchJson("/api/academic/groups/{$group->id}", ['status' => 'active'])
             ->assertOk()

@@ -129,6 +129,7 @@ const notifyPending = () => pendingListeners.forEach((listener) => listener())
 export const markThreadPending = (threadId) => { pendingThreads.add(threadId); notifyPending() }
 export const clearThreadPending = (threadId) => { pendingThreads.delete(threadId); notifyPending() }
 export const isThreadPending = (threadId) => pendingThreads.has(threadId)
+export const hasPendingChat = () => pendingThreads.size > 0
 
 export function subscribePending(listener) {
   pendingListeners.add(listener)

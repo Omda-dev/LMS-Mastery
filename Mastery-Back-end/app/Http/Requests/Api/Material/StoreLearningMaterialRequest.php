@@ -50,6 +50,7 @@ class StoreLearningMaterialRequest extends FormRequest
             'group_id' => ['nullable', 'uuid', 'exists:groups,id'],
             'group_ids' => ['nullable', 'array'],
             'group_ids.*' => ['uuid', 'distinct', 'exists:groups,id'],
+            'topic_id' => ['nullable', 'uuid', 'exists:topics,id'],
             'diploma' => ['nullable', 'string', 'max:100'],
             'session' => ['nullable', 'string', 'max:100'],
             'group' => ['nullable', 'string', 'max:100'],

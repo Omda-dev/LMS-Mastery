@@ -11,6 +11,8 @@ use App\Http\Resources\LearningMaterialResource;
 use App\Models\AcademicNode;
 use App\Models\Group;
 use App\Models\LearningMaterial;
+use App\Models\Topic;
+use App\Models\User;
 use App\Services\AI\AiIngestionService;
 use App\Services\Notifications\InAppNotificationService;
 use Illuminate\Http\JsonResponse;
@@ -18,6 +20,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -100,6 +103,7 @@ class LearningMaterialController extends Controller
                 'deletionRequester',
                 'diplomaNode',
                 'sessionNode',
+                'topic',
                 'group',
             ])
             ->when(
@@ -164,6 +168,8 @@ class LearningMaterialController extends Controller
             $session,
         );
 
+        $topicId = $this->resolvedTopicId($validated['topic_id'] ?? null, $diploma);
+
         $files = $request->file('files') ?: ($request->file('file') ? [$request->file('file')] : []);
         $relativePaths = $request->input('relative_paths') ?: [];
 
@@ -214,6 +220,7 @@ class LearningMaterialController extends Controller
 
                     'diploma_node_id' => $diploma->id,
                     'session_node_id' => $targetSession->id,
+                    'topic_id' => $topicId,
                     'group_id' => $targetGroup?->id,
 
                     'diploma' => $diploma->title,
@@ -227,11 +234,14 @@ class LearningMaterialController extends Controller
             }
         }
 
-        if (
-            ! $request->user()->hasRole(
-                RoleEnum::ACADEMIC_ADMINISTRATOR->value
-            )
-        ) {
+        $autoPublish = $this->publishesMaterialsWithoutReview($request->user());
+
+        if ($autoPublish) {
+            @set_time_limit(330);
+            foreach ($createdMaterials as $material) {
+                $this->publishMaterialWithoutReview($material, $request->user());
+            }
+        } else {
             app(InAppNotificationService::class)->sendToRoles(
                 [RoleEnum::ACADEMIC_ADMINISTRATOR->value],
                 'approval',
@@ -248,9 +258,11 @@ class LearningMaterialController extends Controller
             ->whereIn('id', $ids)
             ->with([
                 'uploader',
+                'reviewer',
                 'deletionRequester',
                 'diplomaNode',
                 'sessionNode',
+                'topic',
                 'group',
             ])
             ->get();
@@ -261,7 +273,9 @@ class LearningMaterialController extends Controller
 
         return $this->success(
             $payload,
-            'Learning material uploaded and awaiting approval',
+            $autoPublish
+                ? 'Learning material uploaded successfully'
+                : 'Learning material uploaded and awaiting approval',
             201
         );
     }
@@ -322,6 +336,10 @@ class LearningMaterialController extends Controller
             $material->update($attributes);
 
             Storage::disk($oldDisk)->delete($oldPath);
+
+            if ($this->publishesMaterialsWithoutReview($request->user())) {
+                $this->publishMaterialWithoutReview($material, $request->user());
+            }
         } else {
             $material->update($attributes);
         }
@@ -403,17 +421,30 @@ class LearningMaterialController extends Controller
      */
     private function purgeAiDocuments(?string $sourceFile): void
     {
-        if (! $sourceFile) {
+        if (! $sourceFile || ! Schema::hasTable('documents')) {
             return;
         }
 
+        $escaped = addcslashes($sourceFile, '%_\\');
+
         try {
             DB::table('documents')
-                ->where('source_file', $sourceFile)
-                ->orWhere('source_file', 'like', '%'.$sourceFile)
+                ->where(function ($query) use ($sourceFile, $escaped): void {
+                    $query->where('source_file', $sourceFile)
+                        ->orWhere('source_file', 'like', '%'.$escaped);
+                })
                 ->delete();
         } catch (\Throwable $e) {
             Log::warning("[Materials] Could not purge AI documents for {$sourceFile}: ".$e->getMessage());
+        }
+    }
+
+    private function purgeDocumentsForMaterial(LearningMaterial $material): void
+    {
+        $this->purgeAiDocuments($material->original_name);
+
+        if ($material->name && $material->name !== $material->original_name) {
+            $this->purgeAiDocuments($material->name);
         }
     }
 
@@ -514,6 +545,7 @@ class LearningMaterialController extends Controller
                 abort_unless($locked, 404);
 
                 $locked->loadMissing('uploader');
+                $this->purgeDocumentsForMaterial($locked);
 
                 if (! $locked->delete()) {
                     throw new \RuntimeException('Learning material could not be deleted.');
@@ -665,6 +697,7 @@ class LearningMaterialController extends Controller
                 abort_unless($locked, 404);
 
                 $locked->loadMissing('uploader');
+                $this->purgeDocumentsForMaterial($locked);
 
                 if (! $locked->delete()) {
                     throw new \RuntimeException('Learning material could not be deleted.');
@@ -728,6 +761,7 @@ class LearningMaterialController extends Controller
             $materials->load('uploader');
 
             foreach ($materials as $material) {
+                $this->purgeDocumentsForMaterial($material);
                 $material->delete();
             }
 
@@ -786,17 +820,16 @@ class LearningMaterialController extends Controller
 
         $placement = $student->chatPlacement();
         $diplomaId = (string) ($placement['diploma_id'] ?? '');
-        $groupId = (string) ($placement['group_id'] ?? '');
 
-        if ($diplomaId === '' || (string) $material->diploma_node_id !== $diplomaId) {
+        if ($diplomaId === '') {
             return false;
         }
 
-        if ($material->group_id === null) {
+        if ((string) $material->diploma_node_id === $diplomaId) {
             return true;
         }
 
-        return $groupId !== '' && (string) $material->group_id === $groupId;
+        return $material->diploma_node_id === null;
     }
 
     /**
@@ -834,6 +867,31 @@ class LearningMaterialController extends Controller
                     ->orWhereRaw("LOWER(name) IN ({$placeholders})", $keys);
             })
             ->exists();
+    }
+
+    private function publishesMaterialsWithoutReview(?User $user): bool
+    {
+        return (bool) $user?->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+    }
+
+    /**
+     * Academic uploads skip the approval queue: mark reviewed and index immediately.
+     * Ingestion is attempted the same way as the Approve action; a timeout is the
+     * only failure that keeps the file out of the student/assistant pool.
+     */
+    private function publishMaterialWithoutReview(LearningMaterial $material, User $actor): void
+    {
+        $ingestResult = $this->ingestStoredMaterial($material);
+        $message = strtolower((string) ($ingestResult['message'] ?? ''));
+        $timedOut = ! ($ingestResult['ok'] ?? false)
+            && (str_contains($message, 'timeout') || str_contains($message, 'timed out'));
+
+        $material->update([
+            'status' => $timedOut ? 'failed' : 'indexed',
+            'processing_error' => $timedOut ? (string) ($ingestResult['message'] ?? 'Indexing timed out.') : null,
+            'reviewed_by' => $actor->id,
+            'reviewed_at' => now(),
+        ]);
     }
 
     /**
@@ -877,6 +935,27 @@ class LearningMaterialController extends Controller
             sessionName: $material->session ?? $session?->title,
             forceReindex: true,
         );
+    }
+
+    /**
+     * Taxonomy uploads tag a leaf topic; other uploads may omit it.
+     */
+    private function resolvedTopicId(?string $topicId, AcademicNode $diploma): ?string
+    {
+        if (! $topicId) {
+            return null;
+        }
+
+        $topic = Topic::query()
+            ->leafTopics()
+            ->active()
+            ->where('id', $topicId)
+            ->where('diploma_node_id', $diploma->id)
+            ->first();
+
+        abort_unless($topic, 422, 'Choose an active topic in this diploma.');
+
+        return $topic->id;
     }
 
     /**
