@@ -20,11 +20,178 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+class InsufficientSourceContentError(Exception):
+    """Raised when no approved educational content exists for the requested sessions."""
+    pass
+
+
 class ContentFetcher:
     """
     Fetches curriculum content, materials, and questions from PostgreSQL.
     All session/course lookups are delegated to CurriculumResolver.
     """
+
+    # ── Grounded Content Retrieval Layer ──────────────────────────────────────
+
+    @staticmethod
+    def fetch_grounded_session_content(
+        session_ids: List[str],
+        module_id: str,
+        limit_chunks: int = 30
+    ) -> Dict[str, Any]:
+        """
+        Retrieves approved educational content strictly for the given session_ids & module_id.
+        Sources:
+          1. materials & material_chunks (course_session_id in session_ids)
+          2. documents (session_id in session_ids)
+          3. session_topics & topics (curriculum topics linked to the sessions)
+        Raises InsufficientSourceContentError if no content exists for the sessions.
+        """
+        if not session_ids:
+            raise InsufficientSourceContentError("No session IDs provided for content retrieval.")
+
+        str_sids = [str(s).strip() for s in session_ids if str(s).strip()]
+        chunks_collected: List[Dict[str, Any]] = []
+        seen_texts = set()
+
+        # 1. Query material_chunks joined with materials
+        try:
+            mc_rows = execute_query("""
+                SELECT 
+                    mc.id::text AS chunk_id,
+                    mc.content,
+                    mc.chunk_index,
+                    m.title AS material_title,
+                    m.type AS material_type,
+                    cs.id::text AS session_id,
+                    cs.sequence AS session_sequence
+                FROM material_chunks mc
+                JOIN materials m ON m.id = mc.material_id
+                JOIN course_sessions cs ON cs.id = m.course_session_id
+                WHERE (cs.id::text = ANY(%s) OR cs.crm_external_id = ANY(%s))
+                  AND m.status IN ('published', 'approved', 'active')
+                  AND mc.content IS NOT NULL AND length(trim(mc.content)) > 0
+                ORDER BY mc.chunk_index ASC
+                LIMIT %s;
+            """, (str_sids, str_sids, limit_chunks))
+            for r in (mc_rows or []):
+                t = (r.get("content") or "").strip()
+                if t and t not in seen_texts:
+                    seen_texts.add(t)
+                    chunks_collected.append({
+                        "id": r["chunk_id"],
+                        "source": f"material_chunk: {r.get('material_title', 'material')}",
+                        "session_id": r.get("session_id"),
+                        "text": t
+                    })
+        except Exception as e:
+            logger.debug("[ContentFetcher] material_chunks query error: %s", e)
+
+        # 2. Query materials directly (full content if not chunked)
+        if len(chunks_collected) < limit_chunks:
+            try:
+                m_rows = execute_query("""
+                    SELECT 
+                        m.id::text AS material_id,
+                        m.title,
+                        m.content,
+                        cs.id::text AS session_id
+                    FROM materials m
+                    JOIN course_sessions cs ON cs.id = m.course_session_id
+                    WHERE (cs.id::text = ANY(%s) OR cs.crm_external_id = ANY(%s))
+                      AND m.status IN ('published', 'approved', 'active')
+                      AND m.content IS NOT NULL AND length(trim(m.content)) > 0
+                    ORDER BY m.created_at DESC
+                    LIMIT %s;
+                """, (str_sids, str_sids, limit_chunks - len(chunks_collected)))
+                for r in (m_rows or []):
+                    t = (r.get("content") or "").strip()
+                    if t and t not in seen_texts:
+                        seen_texts.add(t)
+                        chunks_collected.append({
+                            "id": r["material_id"],
+                            "source": f"material: {r.get('title', 'material')}",
+                            "session_id": r.get("session_id"),
+                            "text": t
+                        })
+            except Exception as e:
+                logger.debug("[ContentFetcher] materials query error: %s", e)
+
+        # 3. Query documents table
+        if len(chunks_collected) < limit_chunks:
+            try:
+                doc_rows = execute_query("""
+                    SELECT 
+                        id::text AS doc_id,
+                        source_file,
+                        content,
+                        session_id
+                    FROM documents
+                    WHERE session_id = ANY(%s)
+                      AND content IS NOT NULL AND length(trim(content)) > 0
+                    ORDER BY created_at DESC
+                    LIMIT %s;
+                """, (str_sids, limit_chunks - len(chunks_collected)))
+                for r in (doc_rows or []):
+                    t = (r.get("content") or "").strip()
+                    if t and t not in seen_texts:
+                        seen_texts.add(t)
+                        chunks_collected.append({
+                            "id": r["doc_id"],
+                            "source": f"document: {r.get('source_file', 'doc')}",
+                            "session_id": r.get("session_id"),
+                            "text": t
+                        })
+            except Exception as e:
+                logger.debug("[ContentFetcher] documents query error: %s", e)
+
+        # 4. Session topics and descriptions
+        topic_info: List[Dict[str, Any]] = []
+        try:
+            top_rows = execute_query("""
+                SELECT 
+                    t.id::text AS topic_id,
+                    t.name AS topic_name,
+                    t.description AS topic_description,
+                    cs.id::text AS session_id
+                FROM session_topics st
+                JOIN topics t ON t.id = st.topic_id
+                JOIN course_sessions cs ON cs.id = st.course_session_id
+                WHERE (cs.id::text = ANY(%s) OR cs.crm_external_id = ANY(%s));
+            """, (str_sids, str_sids))
+            for r in (top_rows or []):
+                topic_info.append(r)
+                desc = (r.get("topic_description") or "").strip()
+                if desc and desc not in seen_texts:
+                    seen_texts.add(desc)
+                    chunks_collected.append({
+                        "id": f"topic_{r['topic_id']}",
+                        "source": f"curriculum_topic: {r.get('topic_name')}",
+                        "session_id": r.get("session_id"),
+                        "text": f"Topic: {r.get('topic_name')}\n{desc}"
+                    })
+        except Exception as e:
+            logger.debug("[ContentFetcher] session_topics query error: %s", e)
+
+        # Strict check: If zero chunks found, raise InsufficientSourceContentError
+        if not chunks_collected:
+            raise InsufficientSourceContentError(
+                f"No approved educational content or materials found for session IDs: {', '.join(str_sids)}"
+            )
+
+        combined_text = "\n\n---\n\n".join(
+            f"### [Source: {c['source']} | Session: {c['session_id']}]\n{c['text']}"
+            for c in chunks_collected
+        )
+
+        return {
+            "module_id": module_id,
+            "session_ids": str_sids,
+            "total_chunks": len(chunks_collected),
+            "chunks": chunks_collected,
+            "combined_content": combined_text,
+            "topic_info": topic_info
+        }
 
     # ── Courses / Modules ─────────────────────────────────────────────────────
 

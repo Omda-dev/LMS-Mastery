@@ -115,18 +115,25 @@ def _build_question_prompts(ctx: ExamGenerationContext) -> tuple:
 
     system_prompt = (
         "You are an expert AI education assistant and exam author for an LMS mastery system. "
-        "Generate targeted, rigorous practice exam questions strictly aligned with the specified curriculum. "
+        "Generate questions EXCLUSIVELY from the provided educational curriculum content below. "
+        "Do not introduce facts, examples, definitions, terminology, explanations, or knowledge that are not supported by the provided content. "
+        "Treat your pretrained general knowledge as strictly forbidden for educational facts. "
+        "For coding questions, the tested programming concepts, language syntax, and methods must be grounded strictly in the provided content, "
+        "while problem scenarios, function names, and unit test assertions are synthesized to test those exact concepts. "
+        "Explore distinct conceptual angles, practical application scenarios, and varying difficulty nuances strictly matching the blueprint breakdown. "
         "You must return ONLY a JSON object with a 'questions' array. Do not output markdown codeblocks outside JSON."
     )
 
-    user_prompt = f"""## Scope
+    user_prompt = f"""## Educational Source Content (Strict Grounding)
 Course/Module: {scope_desc}{aim_clause}{rag_block}
+Session Run ID: {uuid.uuid4().hex[:8]}
 
-## Requirements
-Generate exactly {ctx.total_questions} questions with this breakdown:
+## Blueprint Requirements
+Generate exactly {ctx.total_questions} unique, creative questions strictly grounded in the content above with this breakdown:
 - MCQ questions: {ctx.mcq_count}
 - Coding questions: {ctx.coding_count}
 {diff_block}
+Ensure every question is directly verifiable against the provided educational content above. Do not rely on external facts.
 
 ## Output Format
 Return strictly a JSON object:
@@ -232,7 +239,7 @@ class ExamGenerator:
     def _try_groq(cls, ctx: ExamGenerationContext) -> Optional[List[Dict]]:
         system_prompt, user_prompt = _build_question_prompts(ctx)
         try:
-            result = GroqClient.generate_json(system_prompt, user_prompt)
+            result = GroqClient.generate_json(system_prompt, user_prompt, temperature=0.7)
             if isinstance(result, dict):
                 qs = result.get("questions") or result.get("items") or []
                 if qs:
@@ -292,7 +299,7 @@ class ExamGenerator:
                     WHERE q.status IN ('approved', 'published')
                       AND q.content IS NOT NULL
                       AND q.topic_id = ANY(%s::uuid[])
-                    ORDER BY q.created_at DESC
+                    ORDER BY RANDOM()
                     LIMIT %s;
                 """, (uid_str, ctx.total_questions * 3))
             else:
@@ -311,7 +318,7 @@ class ExamGenerator:
                     LEFT JOIN topics t ON t.id = q.topic_id
                     WHERE q.status IN ('approved', 'published')
                       AND q.content IS NOT NULL
-                    ORDER BY q.created_at DESC
+                    ORDER BY RANDOM()
                     LIMIT %s;
                 """, (ctx.total_questions * 3,))
 
@@ -397,9 +404,17 @@ class ExamGenerator:
 
         mark = int(raw.get("mark") or (4 if canon_type == "code" else 2))
 
+        raw_id = str(raw.get("id") or "")
+        if not raw_id or raw_id.lower().startswith("q") or len(raw_id) <= 4:
+            gen_id = f"sg_q_{uuid.uuid4().hex[:8]}"
+        else:
+            gen_id = f"{raw_id}_{uuid.uuid4().hex[:4]}"
+
         return {
             "task_index":       int(raw.get("task_index") or (idx + 1)),
-            "id":               str(raw.get("id") or f"gen_{uuid.uuid4().hex[:8]}"),
+            "id":               gen_id,
+            "ai_question_id":   gen_id,
+            "topic_id":         cid or "1",
             "module_id":        cid or "1",
             "session_id":       sid if sid else None,
             "type":             canon_type,
@@ -516,24 +531,79 @@ class ExamGenerator:
 
         hard_target = ctx.hard_count if ctx.hard_count is not None else round(target_total * 0.20)
 
-        # Generate MCQ questions
-        for i in range(mcq_target):
-            is_hard = (i >= (mcq_target - hard_target)) if hard_target > coding_target else False
-            diff = "hard" if is_hard else "medium"
-            questions.append({
-                "id": f"q_det_mcq_{i+1}_{uuid.uuid4().hex[:6]}",
-                "question_text": f"Which statement best describes the fundamental architectural principle of {topic_name} (Concept {i+1})?",
-                "question_type": "mcq",
-                "type": "mcq",
-                "difficulty": diff,
-                "options": [
+        # Varied curriculum question patterns
+        mcq_patterns = [
+            {
+                "stem": "Which statement best describes the core architectural principle of {topic}?",
+                "opts": [
                     "It provides modular state encapsulation and strict component boundaries.",
                     "It requires global state mutation across unlinked components.",
                     "It bypasses all lifecycle validations entirely.",
                     "It can only be executed in synchronous blocking single-thread mode."
                 ],
-                "correct_answer": "It provides modular state encapsulation and strict component boundaries.",
-                "explanation": f"Modular encapsulation ensures maintainability, isolation, and predictable behavior in {topic_name}.",
+                "ans": "It provides modular state encapsulation and strict component boundaries.",
+                "exp": "Modular encapsulation ensures maintainability, isolation, and predictable behavior."
+            },
+            {
+                "stem": "When designing high-performance routines in {topic}, which practice is recommended?",
+                "opts": [
+                    "Minimize redundant computations and leverage efficient algorithmic complexity.",
+                    "Allocate arbitrary memory buffers on every execution loop.",
+                    "Disable error handling and exceptions to minimize overhead.",
+                    "Hardcode dynamic runtime dependencies directly into global variables."
+                ],
+                "ans": "Minimize redundant computations and leverage efficient algorithmic complexity.",
+                "exp": "Optimizing algorithmic complexity and reducing allocations prevents performance bottlenecks."
+            },
+            {
+                "stem": "How should unexpected edge cases and anomalous data be handled in {topic}?",
+                "opts": [
+                    "Validate inputs at domain boundaries and handle failures with graceful fallbacks.",
+                    "Silently ignore unexpected values without logging or raising errors.",
+                    "Immediately terminate the entire system process without state cleanup.",
+                    "Permit undefined behavior and proceed with partial execution."
+                ],
+                "ans": "Validate inputs at domain boundaries and handle failures with graceful fallbacks.",
+                "exp": "Defensive input validation prevents cascading failures across dependent subsystems."
+            },
+            {
+                "stem": "What is the primary advantage of decoupling modules in {topic}?",
+                "opts": [
+                    "Enhances unit testability, component maintainability, and code reusability.",
+                    "Couples data models tightly to specific display components.",
+                    "Forces all subroutines to share a single shared memory structure.",
+                    "Eliminates the need for code reviews and documentation."
+                ],
+                "ans": "Enhances unit testability, component maintainability, and code reusability.",
+                "exp": "Decoupled architectures simplify automated testing and allow independent subsystem evolution."
+            },
+            {
+                "stem": "Which scenario indicates an anti-pattern when implementing {topic}?",
+                "opts": [
+                    "Deeply nested side-effects modifying out-of-scope variables unpredictably.",
+                    "Defining pure helper functions with deterministic outputs.",
+                    "Writing descriptive unit test assertions covering edge cases.",
+                    "Documenting public interfaces with type hints and contracts."
+                ],
+                "ans": "Deeply nested side-effects modifying out-of-scope variables unpredictably.",
+                "exp": "Uncontrolled side-effects make code execution non-deterministic and prone to regression bugs."
+            }
+        ]
+
+        # Generate MCQ questions
+        for i in range(mcq_target):
+            pat = mcq_patterns[i % len(mcq_patterns)]
+            is_hard = (i >= (mcq_target - hard_target)) if hard_target > coding_target else False
+            diff = "hard" if is_hard else "medium"
+            questions.append({
+                "id": f"q_det_mcq_{i+1}_{uuid.uuid4().hex[:6]}",
+                "question_text": pat["stem"].format(topic=topic_name),
+                "question_type": "mcq",
+                "type": "mcq",
+                "difficulty": diff,
+                "options": pat["opts"],
+                "correct_answer": pat["ans"],
+                "explanation": f"{pat['exp']} (Curriculum focus: {topic_name})",
                 "mark": 2
             })
 
@@ -544,13 +614,13 @@ class ExamGenerator:
             diff = "hard" if j >= (coding_target - needed_hard_in_coding) else "medium"
             questions.append({
                 "id": f"q_det_code_{j+1}_{uuid.uuid4().hex[:6]}",
-                "question_text": f"Implement a core function demonstrating key principles and algorithmic logic of {topic_name}.",
+                "question_text": f"Implement a core function demonstrating key principles and edge-case handling for {topic_name}.",
                 "question_type": "coding",
                 "type": "coding",
                 "difficulty": diff,
                 "starter_code": "def solution(items):\n    # TODO: Implement solution\n    pass",
                 "correct_answer": "def solution(items):\n    return [x for x in items if x is not None]",
-                "explanation": f"Tests core algorithms and edge-case handling for {topic_name}.",
+                "explanation": f"Tests core algorithmic design and edge-case validation for {topic_name}.",
                 "mark": 4
             })
 

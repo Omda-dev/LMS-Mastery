@@ -40,9 +40,16 @@ class AiPracticeExamController extends Controller
             $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
             $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
 
+            $rawTopicId = $q['topic_id'] ?? $q['module_id'] ?? null;
+            $topicId = null;
+            if ($rawTopicId && \App\Models\Topic::where('id', $rawTopicId)->exists()) {
+                $topicId = $rawTopicId;
+            }
+
             $question = Question::updateOrCreate(
                 ['ai_question_id' => $aiQuestionId],
                 [
+                    'topic_id' => $topicId,
                     'content' => $q['question_text'],
                     'type' => $type,
                     'difficulty' => $difficulty,
@@ -61,6 +68,7 @@ class AiPracticeExamController extends Controller
             $imported[] = [
                 'id' => $question->id,
                 'ai_question_id' => $question->ai_question_id,
+                'topic_id' => $question->topic_id,
                 'content' => $question->content,
                 'type' => $question->type?->value ?? $question->type,
                 'difficulty' => $question->difficulty?->value ?? $question->difficulty,

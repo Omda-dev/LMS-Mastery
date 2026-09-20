@@ -295,6 +295,94 @@ class TestDailyPlanContract(unittest.TestCase):
         self.assertEqual(res.status, "success")
         self.assertGreater(len(res.priority_practice_sets), 0)
 
+    def test_laravel_context_builder_payload_normalization(self):
+        """
+        Verify incoming payload with 9 Laravel context keys is properly normalized:
+        - student.available_minutes (dynamic, not static 240)
+        - pinned_items prioritized at P0 (mapped to 0) and not trimmed
+        - weak_mastery mapped to priority tiers
+        - session IDs deduplicated
+        - priorities strictly in {0, 1, 2}
+        """
+        raw_laravel_context = {
+            "date": "2026-09-21",
+            "student": {
+                "id": "std_uuid_999",
+                "student_id": "std_uuid_999",
+                "available_minutes": 150
+            },
+            "sessions": [
+                {"id": "sess_p1", "module_id": "1"},
+                {"id": "sess_p2", "module_id": "2"},
+                {"id": "sess_p3", "module_id": "3"}
+            ],
+            "pinned_items": [
+                {
+                    "session_id": "sess_p1",
+                    "module_id": "1",
+                    "estimated_minutes": 45,
+                    "activity_type": "practice",
+                    "reason": "Must complete pending assignment"
+                }
+            ],
+            "weak_mastery": [
+                {"topic_id": "top_closure", "topic_name": "Closures & Scopes", "score": 30}
+            ],
+            "candidate_items": [],
+            "unfinished_items": [],
+            "upcoming_exams": []
+        }
+
+        req = DailyPlanRequest(**raw_laravel_context)
+        self.assertEqual(req.estimated_minutes, 150)
+        self.assertEqual(req.student_id, "std_uuid_999")
+        self.assertIn("sess_p1", req.session_ids)
+
+        res = DailyPlanService.generate_plan(req)
+        data = res.model_dump()
+
+        self.assertEqual(data["status"], "success")
+        self.assertLessEqual(data["planned_minutes"], 150)
+        self.assertIn("items", data)
+        self.assertIn("plan_items", data)
+        self.assertGreater(len(data["items"]), 0)
+
+        # Verify pinned item is present, marked pinned, and has priority 0
+        pinned_item = next((it for it in data["items"] if it.get("is_pinned")), None)
+        self.assertIsNotNone(pinned_item, "Pinned item must be present in items")
+        self.assertEqual(pinned_item["session_id"], "sess_p1")
+        self.assertEqual(pinned_item["priority"], 0)
+        self.assertTrue(pinned_item["is_pinned"])
+
+        # Check PostgreSQL CHECK constraint: priority in (0, 1, 2)
+        for it in data["items"]:
+            self.assertIn(it["priority"], (0, 1, 2))
+            self.assertLessEqual(it["estimated_minutes"], 150)
+
+        # Check deduplication: no duplicate session IDs
+        seen_sids = set()
+        for it in data["items"]:
+            sid = it.get("session_id")
+            if sid:
+                self.assertNotIn(sid, seen_sids, f"Duplicate session_id {sid} detected")
+                seen_sids.add(sid)
+
+    def test_smart_group_cloned_blueprint_alias(self):
+        """Verify SmartGroupResponse contains both exam_template_cloned and cloned_blueprint."""
+        payload = {
+            "assessment_type": "Exam",
+            "exam_id": "fake_blueprint_exam_id",
+            "module_ids": ["c0a80123-4567-89ab-cdef-012345678901"],
+            "session_ids": ["s0a80123-4567-89ab-cdef-012345678902"]
+        }
+        req = SmartGroupRequest(**payload)
+        res = SmartGroupService.generate_practice_exam(req)
+        data = res.model_dump()
+
+        self.assertEqual(data["status"], "success")
+        self.assertIn("cloned_blueprint", data)
+        self.assertIn("exam_template_cloned", data)
+
 
 if __name__ == "__main__":
     unittest.main()

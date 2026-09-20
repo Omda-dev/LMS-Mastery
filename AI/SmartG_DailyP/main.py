@@ -14,10 +14,16 @@ if CURRENT_DIR not in sys.path:
 from app.config import settings
 from app.database.connection import is_db_available, execute_query
 from app.schemas.daily_plan import DailyPlanRequest, DailyPlanResponse
-from app.schemas.smart_group import SmartGroupRequest, SmartGroupResponse
+from app.schemas.smart_group import (
+    SmartGroupRequest,
+    SmartGroupResponse,
+    QuestionGenerationRequest,
+    QuestionGenerationResponse
+)
 from app.services.plan_service import DailyPlanService
 from app.services.smart_group_service import SmartGroupService
-from app.services.content_fetcher import ContentFetcher
+from app.services.question_generator_service import QuestionGeneratorService
+from app.services.content_fetcher import ContentFetcher, InsufficientSourceContentError
 from app.services.curriculum_resolver import CurriculumResolver
 from app.services.validator import InputValidator
 from app.services.backend_client import BackendDispatcher
@@ -222,6 +228,12 @@ try:
         tags=["Daily Study Plan"],
         include_in_schema=False
     )
+    @app.post(
+        "/api/v1/planning/generate",
+        response_model=DailyPlanResponse,
+        tags=["Daily Study Plan"],
+        include_in_schema=False
+    )
     async def generate_daily_plan(req: DailyPlanRequest):
         """
         Generates Personalized Daily Study Plan returning:
@@ -353,6 +365,42 @@ try:
             }
         }
 
+    # ── Dedicated Question Generation Endpoint ───────────────────────────────
+
+    @app.post(
+        "/api/v1/questions/generate",
+        response_model=QuestionGenerationResponse,
+        tags=["Question Generation"],
+        summary="Generate Questions from Module & Sessions strictly grounded in content",
+        description="Generates dynamic exam questions strictly from the selected module & sessions using blueprint rules as source of truth."
+    )
+    @app.post(
+        "/api/ai/questions/generate",
+        response_model=QuestionGenerationResponse,
+        tags=["Question Generation"],
+        include_in_schema=False
+    )
+    async def generate_questions_endpoint(req: QuestionGenerationRequest):
+        """
+        Generates questions strictly from the selected module & session content in PostgreSQL,
+        governed by the specified blueprint rules (exam_id_or_blueprint_id).
+        """
+        try:
+            return QuestionGeneratorService.generate_questions(req)
+        except ValueError as ve:
+            msg = str(ve)
+            if "BLUEPRINT_NOT_FOUND" in msg:
+                raise HTTPException(status_code=404, detail=msg)
+            elif "INVALID_SESSION_RELATIONSHIP" in msg or "INSUFFICIENT_SOURCE_CONTENT" in msg:
+                raise HTTPException(status_code=422, detail=msg)
+            else:
+                raise HTTPException(status_code=422, detail=msg)
+        except InsufficientSourceContentError as ise:
+            raise HTTPException(status_code=422, detail=f"INSUFFICIENT_SOURCE_CONTENT: {str(ise)}")
+        except Exception as e:
+            logger.exception("Error in generate_questions_endpoint: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
     # ── Backend Sync Endpoints ───────────────────────────────────────────────
 
     @app.post(
@@ -379,6 +427,38 @@ try:
             }
         except Exception as e:
             logger.exception("Error in sync_practice_exam_to_backend: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post(
+        "/api/v1/sync/questions",
+        tags=["Backend Integration"],
+        summary="Generate and Sync Questions directly to Laravel Backend"
+    )
+    async def sync_questions_to_backend(
+        req: QuestionGenerationRequest,
+        backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
+        token: Optional[str] = Query(None, description="Sanctum token for AI service account")
+    ):
+        """
+        Generates questions strictly grounded in module & session content and dispatches them
+        directly to Laravel Backend via POST /api/ai/practice-exams (persisting into questions table).
+        """
+        try:
+            gen_res = QuestionGeneratorService.generate_questions(req)
+            payload = gen_res.model_dump() if hasattr(gen_res, "model_dump") else gen_res.dict()
+            sync_res = BackendDispatcher.send_practice_exam(payload, backend_url=backend_url, token=token)
+            return {
+                "generated_questions": payload,
+                "backend_sync": sync_res
+            }
+        except ValueError as ve:
+            msg = str(ve)
+            status_code = 404 if "BLUEPRINT_NOT_FOUND" in msg else 422
+            raise HTTPException(status_code=status_code, detail=msg)
+        except InsufficientSourceContentError as ise:
+            raise HTTPException(status_code=422, detail=f"INSUFFICIENT_SOURCE_CONTENT: {str(ise)}")
+        except Exception as e:
+            logger.exception("Error in sync_questions_to_backend: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post(
@@ -462,9 +542,10 @@ if __name__ == "__main__":
         print("=================================================================")
         print(">> Starting Studio with FastAPI on http://127.0.0.1:8003")
         print(">> Docs available at http://127.0.0.1:8003/docs")
-        print("=================================================================")
-        uvicorn.run(app, host="127.0.0.1", port=8003)
-    else:
+        try:
+            uvicorn.run("main:app", host="127.0.0.1", port=8003, reload=True)
+        except Exception:
+            uvicorn.run(app, host="127.0.0.1", port=8003)
         # Fallback to Python standard library http.server with full API handling
         import http.server
         import socketserver
@@ -612,6 +693,21 @@ if __name__ == "__main__":
                         self._send_json(res.model_dump() if hasattr(res, "model_dump") else res.dict())
                     except Exception as e:
                         logger.exception("Fallback server error in smart group: %s", e)
+                        self._send_json({"status": "error", "message": str(e)}, status=500)
+
+                elif parsed.path in ("/api/v1/questions/generate", "/api/ai/questions/generate"):
+                    try:
+                        req = QuestionGenerationRequest(**data)
+                        res = QuestionGeneratorService.generate_questions(req)
+                        self._send_json(res.model_dump() if hasattr(res, "model_dump") else res.dict())
+                    except ValueError as ve:
+                        msg = str(ve)
+                        status_code = 404 if "BLUEPRINT_NOT_FOUND" in msg else 422
+                        self._send_json({"status": "error", "message": msg}, status=status_code)
+                    except InsufficientSourceContentError as ise:
+                        self._send_json({"status": "error", "message": f"INSUFFICIENT_SOURCE_CONTENT: {str(ise)}"}, status=422)
+                    except Exception as e:
+                        logger.exception("Fallback server error in question generator: %s", e)
                         self._send_json({"status": "error", "message": str(e)}, status=500)
                 else:
                     self.send_error(404, "Endpoint not found")

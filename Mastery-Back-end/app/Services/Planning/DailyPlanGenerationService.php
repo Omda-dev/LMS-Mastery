@@ -67,7 +67,7 @@ class DailyPlanGenerationService
             if ($validation['valid'] && ! empty($validation['items'])) {
                 $selectedItems = $validation['items'];
             } else {
-                Log::info('DailyPlanGenerationService: AI response invalid or exceeded capacity, using deterministic fallback', [
+                Log::warning('DailyPlanGenerationService: AI response invalid or exceeded capacity, using deterministic fallback', [
                     'errors' => $validation['errors'],
                 ]);
             }

@@ -22,13 +22,14 @@ class DailyPlanAiClient
             return null;
         }
 
-        $baseUrl = rtrim((string) config('daily_plan.base_url', 'http://127.0.0.1:8001'), '/');
+        $baseUrl = rtrim((string) config('daily_plan.base_url', 'http://127.0.0.1:8003'), '/');
         $endpoint = $baseUrl . '/api/daily-plan/generate';
         $timeout = (int) config('daily_plan.timeout', 30);
 
         try {
             $response = Http::timeout($timeout)
                 ->acceptJson()
+                ->withHeaders(['X-Mastery-Service' => 'DailyPlanner'])
                 ->post($endpoint, $context);
 
             if (! $response->successful()) {
@@ -39,9 +40,14 @@ class DailyPlanAiClient
             }
 
             $body = $response->json();
-            if (! is_array($body) || ! isset($body['items']) || ! is_array($body['items'])) {
+            $items = is_array($body) ? ($body['items'] ?? $body['plan_items'] ?? null) : null;
+            if (! is_array($body) || ! is_array($items)) {
                 Log::warning('DailyPlanAiClient: Upstream response missing required items array structure');
                 return null;
+            }
+
+            if (! isset($body['items'])) {
+                $body['items'] = $items;
             }
 
             return $body;

@@ -343,7 +343,7 @@ class DailyPlanService:
                         module_name=raw_item.get("module_name") or retrieved_data["topics"].get(str(raw_item.get("module_id")), {}).get("name"),
                         session_id=str(raw_item.get("session_id")) if raw_item.get("session_id") else (all_sessions[0] if all_sessions else None),
                         activity_type=str(raw_item.get("activity_type", "material")),
-                        duration_minutes=int(raw_item.get("duration_minutes", 45)),
+                        duration_minutes=max(10, int(raw_item.get("duration_minutes", 45))),
                         priority=p_val,
                         reason=str(raw_item.get("reason", "Targeted study session")),
                         material_source=raw_item.get("material_source") or "Retrieved DB Context"
@@ -461,6 +461,9 @@ class DailyPlanService:
         }
 
         daily_plan_items: List[DailyPlanItem] = []
+        seen_sessions = set()
+        unused_sessions = [str(s) for s in all_sessions if s]
+
         for s_item in schedule_items:
             act_type = (s_item.activity_type or "study_session").lower()
             if "exam" in act_type:
@@ -472,19 +475,103 @@ class DailyPlanService:
             else:
                 canonical_act = "study_session"
 
+            # Check session deduplication: DailyPlanValidator rejects duplicate session_ids
+            resolved_session_id = str(s_item.session_id) if s_item.session_id else None
+            if resolved_session_id:
+                if resolved_session_id in seen_sessions:
+                    alternate = next((s for s in unused_sessions if s not in seen_sessions), None)
+                    resolved_session_id = alternate
+                if resolved_session_id:
+                    seen_sessions.add(resolved_session_id)
+
+            # Check module_id: DailyPlanValidator requires null or valid integer > 0
+            resolved_module_id = None
+            if s_item.module_id is not None:
+                m_str = str(s_item.module_id)
+                if m_str.isdigit() and int(m_str) > 0:
+                    resolved_module_id = int(m_str)
+
+            # Check if this session is pinned in incoming context or schedule item
+            is_pinned = False
+            if s_item.material_source == "pinned_items":
+                is_pinned = True
+            elif resolved_session_id and getattr(req, "pinned_items", None):
+                is_pinned = any(
+                    str(p.get("session_id") or p.get("plan_item_id") or "") == str(resolved_session_id)
+                    for p in req.pinned_items if isinstance(p, dict)
+                )
+
+            # Map priority: pinned items are strictly 0, others map 1..3 -> 0..2
+            if is_pinned:
+                clamped_priority = 0
+            elif s_item.priority is not None:
+                p_int = int(s_item.priority)
+                clamped_priority = min(2, max(0, p_int - 1 if p_int > 0 else 0))
+            else:
+                clamped_priority = 1
+
             daily_plan_items.append(DailyPlanItem(
-                session_id=s_item.session_id,
-                module_id=s_item.module_id,
+                session_id=resolved_session_id,
+                module_id=resolved_module_id,
                 title=s_item.module_name or f"Study Activity: {canonical_act.replace('_', ' ').title()}",
                 activity_type=canonical_act,
                 estimated_minutes=s_item.duration_minutes,
                 duration_minutes=s_item.duration_minutes,
-                priority=s_item.priority,
-                is_pinned=False,
+                priority=clamped_priority,
+                is_pinned=is_pinned,
                 status="pending",
                 notes=s_item.reason or s_item.material_source or "Daily learning activity",
                 reason=s_item.reason
             ))
+
+        # Ensure all pinned items from request are present in daily_plan_items
+        if getattr(req, "pinned_items", None) and isinstance(req.pinned_items, list):
+            for pinned in reversed(req.pinned_items):
+                if not isinstance(pinned, dict):
+                    continue
+                p_sid = str(pinned.get("session_id") or pinned.get("plan_item_id") or "")
+                if p_sid and p_sid not in seen_sessions:
+                    p_mid = None
+                    if pinned.get("module_id") is not None:
+                        try:
+                            val = int(pinned["module_id"])
+                            if val > 0:
+                                p_mid = val
+                        except (ValueError, TypeError):
+                            p_mid = None
+                    p_dur = int(pinned.get("estimated_minutes") or pinned.get("duration_minutes") or 30)
+                    p_act = str(pinned.get("activity_type") or "practice")
+                    daily_plan_items.insert(0, DailyPlanItem(
+                        session_id=p_sid,
+                        module_id=p_mid,
+                        title=f"Pinned Task: {p_act.replace('_', ' ').title()}",
+                        activity_type=p_act,
+                        estimated_minutes=p_dur,
+                        duration_minutes=p_dur,
+                        priority=0,
+                        is_pinned=True,
+                        status="pending",
+                        notes=pinned.get("notes") or pinned.get("reason") or "Pinned learning activity",
+                        reason=pinned.get("reason") or "Mandatory pinned task"
+                    ))
+                    seen_sessions.add(p_sid)
+
+        # Guarantee total duration does not exceed student capacity
+        cap_mins = max(10, req.estimated_minutes)
+        total_item_mins = sum(it.estimated_minutes for it in daily_plan_items)
+        if total_item_mins > cap_mins:
+            overflow = total_item_mins - cap_mins
+            for it in reversed(daily_plan_items):
+                if overflow <= 0:
+                    break
+                if it.is_pinned:
+                    continue  # Pinned tasks are mandatory and should not be trimmed
+                deduct = min(max(0, it.estimated_minutes - 10), overflow)
+                if deduct > 0:
+                    it.estimated_minutes -= deduct
+                    it.duration_minutes -= deduct
+                    overflow -= deduct
+            total_allocated = sum(it.estimated_minutes for it in daily_plan_items)
 
         target_date_str = req.target_date or req.date or datetime.date.today().isoformat()
 
@@ -616,9 +703,43 @@ class DailyPlanService:
                 )
             ]
 
-        # Template plans per priority rank based on its percentage budget
         session_counter = 1
-        for rank, budget_info in sorted(budgets.items()):
+        pinned_allocated = 0
+
+        # Prepend pinned items first as P0 / P1
+        if getattr(req, "pinned_items", None) and isinstance(req.pinned_items, list):
+            for pinned in req.pinned_items:
+                if not isinstance(pinned, dict):
+                    continue
+                p_sid = str(pinned.get("session_id") or pinned.get("plan_item_id") or "")
+                p_mid = str(pinned.get("module_id") or (req.module_ids[0] if req.module_ids else "1"))
+                p_dur = int(pinned.get("estimated_minutes") or pinned.get("duration_minutes") or 30)
+                p_act = str(pinned.get("activity_type") or "practice")
+                p_reason = str(pinned.get("reason") or "Pinned mandatory learning task")
+                p_mod_name = retrieved_data.get("topics", {}).get(p_mid, {}).get("name") or f"Module {p_mid}"
+
+                items.append(ScheduleItem(
+                    day=f"Today ({target_date_str}) - Session {session_counter}",
+                    module_id=p_mid,
+                    module_name=p_mod_name,
+                    session_id=p_sid if p_sid else None,
+                    activity_type=p_act,
+                    duration_minutes=p_dur,
+                    priority=1,
+                    reason=f"[Pinned] {p_reason}",
+                    material_source="pinned_items"
+                ))
+                session_counter += 1
+                pinned_allocated += p_dur
+
+        # Adjust budgets with remaining capacity
+        effective_budgets = budgets
+        if pinned_allocated > 0 and len(budgets) > 0:
+            remaining_cap = max(20, req.estimated_minutes - pinned_allocated)
+            effective_budgets = compute_priority_time_budgets(len(budgets), remaining_cap)
+
+        # Template plans per priority rank based on its percentage budget
+        for rank, budget_info in sorted(effective_budgets.items()):
             target_mins = budget_info["minutes"]
             pct = budget_info["percentage"]
 

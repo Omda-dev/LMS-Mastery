@@ -1,7 +1,7 @@
 from typing import List, Optional, Dict, Any, Literal, Union
 
 try:
-    from pydantic import BaseModel, Field
+    from pydantic import BaseModel, Field, model_validator
     HAS_PYDANTIC = True
 except ImportError:
     HAS_PYDANTIC = False
@@ -58,16 +58,40 @@ class SmartGroupRequest(BaseModel):
     """
     assessment_type: Literal["Exam", "Assignment"] = "Exam"
     exam_id: Optional[str] = None
+    exam_id_or_blueprint_id: Optional[str] = None
+    blueprint_id: Optional[str] = None
     assignment_id: Optional[str] = None
     module_ids: List[Union[str, int]] = Field(default_factory=list)
     session_ids: List[Union[str, int]] = Field(default_factory=list)
     course_id: Optional[Union[str, int]] = None
     module_id: Optional[Union[str, int]] = None
+    topic_id: Optional[Union[str, int]] = None
     session_id: Optional[Union[str, int]] = None
     student_ids: Optional[List[str]] = Field(default_factory=list)
     group_id: Optional[str] = None
     group_aim: Optional[str] = None
     targets: List[ModuleSessionTarget] = Field(default_factory=list)
+    total_questions: Optional[int] = None
+
+    def __init__(self, **data):
+        # Guarantee topic_id == module_id
+        if "topic_id" in data and "module_id" not in data:
+            data["module_id"] = data["topic_id"]
+        elif "module_id" in data and "topic_id" not in data:
+            data["topic_id"] = data["module_id"]
+
+        # Sync exam_id_or_blueprint_id
+        if "exam_id" in data and "exam_id_or_blueprint_id" not in data:
+            data["exam_id_or_blueprint_id"] = data["exam_id"]
+        elif "blueprint_id" in data and "exam_id_or_blueprint_id" not in data:
+            data["exam_id_or_blueprint_id"] = data["blueprint_id"]
+        elif "exam_id_or_blueprint_id" in data:
+            if "exam_id" not in data:
+                data["exam_id"] = data["exam_id_or_blueprint_id"]
+            if "blueprint_id" not in data:
+                data["blueprint_id"] = data["exam_id_or_blueprint_id"]
+
+        super().__init__(**data)
 
 
 class GeneratedQuestion(BaseModel):
@@ -77,6 +101,7 @@ class GeneratedQuestion(BaseModel):
     """
     task_index: Optional[int] = None
     id: str
+    topic_id: Optional[Union[str, int]] = None
     module_id: Optional[Union[str, int]] = None
     session_id: Optional[Union[str, int]] = None
     type: str = "single_choice"
@@ -101,6 +126,12 @@ class GeneratedQuestion(BaseModel):
     created_at: Optional[str] = None
 
     def __init__(self, **data):
+        # Guarantee topic_id is identical to module_id
+        if "module_id" in data and "topic_id" not in data:
+            data["topic_id"] = data["module_id"]
+        elif "topic_id" in data and "module_id" not in data:
+            data["module_id"] = data["topic_id"]
+
         # Sync type and question_type
         if "question_type" in data and "type" not in data:
             data["type"] = data["question_type"]
@@ -124,6 +155,8 @@ class GeneratedQuestion(BaseModel):
         # Sync module_id and target_module_id
         if "target_module_id" in data and "module_id" not in data:
             data["module_id"] = data["target_module_id"]
+            if "topic_id" not in data:
+                data["topic_id"] = data["target_module_id"]
         elif "module_id" in data and "target_module_id" not in data:
             data["target_module_id"] = data["module_id"]
 
@@ -168,6 +201,7 @@ class SmartGroupResponse(BaseModel):
     validation_warnings: List[str] = Field(default_factory=list)
     group_aim: str = "Targeted remediation"
     exam_template_cloned: Optional[Dict[str, Any]] = None
+    cloned_blueprint: Optional[Dict[str, Any]] = None
     duplicate_detection: Dict[str, Any] = Field(default_factory=dict)
     retrieved_content_summary: Dict[str, Any] = Field(default_factory=dict)
     assignment_status: str = "assigned"
@@ -177,4 +211,79 @@ class SmartGroupResponse(BaseModel):
             data["questions_count"] = len(data["questions"])
         if "questions_count" in data and "generated_questions_count" not in data:
             data["generated_questions_count"] = data["questions_count"]
+        if "exam_template_cloned" in data and "cloned_blueprint" not in data:
+            data["cloned_blueprint"] = data["exam_template_cloned"]
+        elif "cloned_blueprint" in data and "exam_template_cloned" not in data:
+            data["exam_template_cloned"] = data["cloned_blueprint"]
         super().__init__(**data)
+
+
+class QuestionGenerationRequest(BaseModel):
+    """
+    Dedicated Request Schema for Module & Session Driven AI Question Generation.
+    Strictly requires:
+      - module_id (or topic_id)
+      - session_ids (non-empty list of sessions)
+      - exam_id_or_blueprint_id (or exam_id, blueprint_id)
+    Optional:
+      - total_questions (scales blueprint counts proportionally if specified)
+    """
+    module_id: Union[str, int]
+    session_ids: List[Union[str, int]]
+    exam_id_or_blueprint_id: str
+    total_questions: Optional[int] = None
+    topic_id: Optional[Union[str, int]] = None
+    exam_id: Optional[str] = None
+    blueprint_id: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_and_sync_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+
+        # Guarantee topic_id == module_id
+        if "topic_id" in data and "module_id" not in data:
+            data["module_id"] = data["topic_id"]
+        elif "module_id" in data and "topic_id" not in data:
+            data["topic_id"] = data["module_id"]
+
+        # Sync exam_id_or_blueprint_id from exam_id or blueprint_id
+        if data.get("exam_id") and not data.get("exam_id_or_blueprint_id"):
+            data["exam_id_or_blueprint_id"] = data["exam_id"]
+        elif data.get("blueprint_id") and not data.get("exam_id_or_blueprint_id"):
+            data["exam_id_or_blueprint_id"] = data["blueprint_id"]
+        elif data.get("exam_id_or_blueprint_id"):
+            if not data.get("exam_id"):
+                data["exam_id"] = data["exam_id_or_blueprint_id"]
+            if not data.get("blueprint_id"):
+                data["blueprint_id"] = data["exam_id_or_blueprint_id"]
+
+        # Strict validation: exam_id_or_blueprint_id is mandatory and cannot be empty
+        bp_val = str(data.get("exam_id_or_blueprint_id") or "").strip()
+        if not bp_val:
+            raise ValueError("exam_id_or_blueprint_id is mandatory and cannot be empty")
+        data["exam_id_or_blueprint_id"] = bp_val
+
+        # Strict validation: session_ids must be a non-empty list
+        sids = data.get("session_ids")
+        if not sids or not isinstance(sids, list) or len(sids) == 0:
+            raise ValueError("session_ids must be a non-empty list of session IDs")
+
+        return data
+
+
+class QuestionGenerationResponse(BaseModel):
+    """
+    Response schema for dynamic, content-grounded AI Question Generation.
+    """
+    status: str = "success"
+    module_id: Union[str, int]
+    topic_id: Union[str, int]
+    session_ids: List[Union[str, int]]
+    exam_id_or_blueprint_id: str
+    total_questions: int
+    blueprint_applied: Dict[str, Any]
+    content_summary: Dict[str, Any]
+    questions: List[GeneratedQuestion]
+

@@ -198,6 +198,7 @@ class SmartGroupService:
             group_aim=req.group_aim or "Targeted group mastery remediation",
             generated_questions_count=len(questions),
             exam_template_cloned=cloned_template,
+            cloned_blueprint=cloned_template,
             duplicate_detection={
                 "engine_used": generator_engine,
                 "source_questions_checked": source_questions_checked,

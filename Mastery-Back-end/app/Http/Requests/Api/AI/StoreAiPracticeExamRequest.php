@@ -39,6 +39,7 @@ class StoreAiPracticeExamRequest extends FormRequest
             'questions.*.correct_answer' => ['nullable'],
             'questions.*.explanation' => ['nullable', 'string'],
             'questions.*.module_id' => ['nullable'],
+            'questions.*.topic_id' => ['nullable'],
             'questions.*.session_id' => ['nullable'],
             'questions.*.target_module_id' => ['nullable'],
             'questions.*.target_session_id' => ['nullable'],

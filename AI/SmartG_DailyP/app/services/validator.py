@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
 
 from app.services.curriculum_resolver import CurriculumResolver
+from app.database.connection import execute_query
 
 logger = logging.getLogger(__name__)
 
@@ -309,3 +310,81 @@ class InputValidator:
                 )
 
         return result
+
+    @staticmethod
+    def validate_question_generation_request(req) -> ValidationResult:
+        """
+        Validates QuestionGenerationRequest for dynamic, content-grounded generation.
+        Checks:
+          - module_id (or topic_id) exists in topics/courses/modules.
+          - session_ids is non-empty.
+          - each session_id exists in course_sessions / sessions_chatbot.
+          - each session_id belongs to module_id (INVALID_SESSION_RELATIONSHIP).
+          - exam_id_or_blueprint_id exists in assessments or blueprints (BLUEPRINT_NOT_FOUND).
+        """
+        result = ValidationResult()
+
+        raw_mid = getattr(req, "module_id", None) or getattr(req, "topic_id", None)
+        if not raw_mid:
+            result.add_error("module_id is required.")
+        else:
+            module_obj = CurriculumResolver.get_module(str(raw_mid)) or CurriculumResolver.get_course(str(raw_mid))
+            if not module_obj:
+                # Also check topics table directly since module_id == topic_id
+                topic_rows = execute_query(
+                    "SELECT id::text, name FROM topics WHERE id::text = %s OR crm_external_id = %s LIMIT 1;",
+                    (str(raw_mid), str(raw_mid))
+                )
+                if topic_rows:
+                    result.resolved_course_ids.append(topic_rows[0]["id"])
+                else:
+                    result.add_error(f"Module (topic) '{raw_mid}' not found in database.")
+            else:
+                result.resolved_course_ids.append(module_obj["id"])
+
+        raw_sids = getattr(req, "session_ids", []) or []
+        if not raw_sids:
+            result.add_error("session_ids must be a non-empty list.")
+        else:
+            for sid in raw_sids:
+                s_str = str(sid).strip()
+                sess_obj = CurriculumResolver.get_session(s_str)
+                if sess_obj:
+                    sess_id = sess_obj["id"]
+                    sess_cid = sess_obj.get("course_id") or sess_obj.get("module_id")
+                else:
+                    # Check course_sessions directly
+                    cs_rows = execute_query(
+                        "SELECT id::text, course_id::text FROM course_sessions WHERE id::text = %s OR crm_external_id = %s LIMIT 1;",
+                        (s_str, s_str)
+                    )
+                    if cs_rows:
+                        sess_id = cs_rows[0]["id"]
+                        sess_cid = cs_rows[0]["course_id"]
+                    else:
+                        sess_id = s_str
+                        sess_cid = None
+
+                result.resolved_session_ids.append(sess_id)
+
+                # Validate session belongs to module_id
+                if result.resolved_course_ids:
+                    target_cid = result.resolved_course_ids[0]
+                    belongs = CurriculumResolver.validate_session_belongs_to_course(target_cid, s_str)
+                    if not belongs:
+                        result.add_error(
+                            f"Session '{s_str}' does not belong to module '{raw_mid}'. (INVALID_SESSION_RELATIONSHIP)"
+                        )
+
+        bp_id = getattr(req, "exam_id_or_blueprint_id", None) or getattr(req, "exam_id", None) or getattr(req, "blueprint_id", None)
+        if not bp_id:
+            result.add_error("exam_id_or_blueprint_id is required.")
+        else:
+            bp_spec = CurriculumResolver.get_assessment_blueprint(str(bp_id))
+            if not bp_spec:
+                result.add_error(f"Exam or Blueprint '{bp_id}' not found in database. (BLUEPRINT_NOT_FOUND)")
+            else:
+                result.resolved_assessment_id = bp_spec.get("source_assessment_id") or str(bp_id)
+
+        return result
+

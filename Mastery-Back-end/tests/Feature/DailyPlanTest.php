@@ -829,6 +829,18 @@ class DailyPlanTest extends TestCase
             ->assertJsonPath('data.date', '2026-09-15')
             ->assertJsonPath('data.items.0.session_id', $session->id)
             ->assertJsonPath('data.items.0.module_id', 10);
+
+        Http::assertSent(function ($request) use ($student) {
+            $body = $request->data();
+
+            return str_ends_with($request->url(), '/api/daily-plan/generate')
+                && $request->hasHeader('X-Mastery-Service', 'DailyPlanner')
+                && ($body['student']['student_id'] ?? null) === $student->id
+                && ($body['student']['available_minutes'] ?? null) === 120
+                && array_key_exists('sessions', $body)
+                && array_key_exists('weak_mastery', $body)
+                && array_key_exists('pinned_items', $body);
+        });
     }
 
     public function test_done_action_marks_item_completed(): void

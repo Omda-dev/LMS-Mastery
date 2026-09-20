@@ -595,6 +595,66 @@ class CurriculumResolver:
                 (assessment_id, assessment_id, assessment_id, assessment_id)
             )
             if not bp_rows:
+                # Check Laravel primary tables: blueprints, blueprint_topic_rules, blueprint_difficulty_rules, blueprint_type_rules
+                lar_bp = execute_query("""
+                    SELECT 
+                        b.id::text AS blueprint_id,
+                        b.name AS blueprint_name,
+                        b.total_marks,
+                        a.id::text AS assessment_id,
+                        a.title AS assessment_title,
+                        a.type AS assessment_type
+                    FROM blueprints b
+                    LEFT JOIN assessments a ON a.blueprint_id = b.id
+                    WHERE b.id::text = %s OR a.id::text = %s
+                    LIMIT 1;
+                """, (assessment_id, assessment_id))
+                if lar_bp:
+                    bp_data = lar_bp[0]
+                    b_id = bp_data["blueprint_id"]
+                    type_r = execute_query("SELECT question_type, question_count FROM blueprint_type_rules WHERE blueprint_id::text = %s;", (b_id,)) or []
+                    diff_r = execute_query("SELECT difficulty, question_count FROM blueprint_difficulty_rules WHERE blueprint_id::text = %s;", (b_id,)) or []
+                    topic_r = execute_query("SELECT topic_id::text, weight, question_count FROM blueprint_topic_rules WHERE blueprint_id::text = %s;", (b_id,)) or []
+
+                    type_counts = {}
+                    mcq_count = 0
+                    coding_count = 0
+                    for r in type_r:
+                        qt = str(r.get("question_type") or "").strip().lower()
+                        cnt = int(r.get("question_count", 0))
+                        type_counts[qt] = cnt
+                        if qt in ("code", "coding"):
+                            coding_count += cnt
+                        else:
+                            mcq_count += cnt
+
+                    diff_counts = {"easy": 0, "medium": 0, "hard": 0}
+                    for r in diff_r:
+                        df = str(r.get("difficulty") or "medium").strip().lower()
+                        if df == "normal":
+                            df = "medium"
+                        diff_counts[df] = int(r.get("question_count", 0))
+
+                    total_q = sum(type_counts.values()) or sum(diff_counts.values()) or sum(int(r.get("question_count", 0)) for r in topic_r) or 10
+                    if mcq_count == 0 and coding_count == 0:
+                        mcq_count = total_q
+
+                    return {
+                        "source_assessment_id": bp_data.get("assessment_id") or assessment_id,
+                        "blueprint_id": b_id,
+                        "template_title": bp_data.get("assessment_title") or bp_data.get("blueprint_name") or f"Blueprint {b_id}",
+                        "assessment_type": bp_data.get("assessment_type") or "exam",
+                        "total_marks": float(bp_data.get("total_marks") or 20),
+                        "total_questions": total_q,
+                        "mcq_count": mcq_count,
+                        "coding_count": coding_count,
+                        "easy_count": diff_counts["easy"],
+                        "medium_count": diff_counts["medium"],
+                        "hard_count": diff_counts["hard"],
+                        "type_breakdown": type_counts,
+                        "difficulty_breakdown": diff_counts,
+                        "rows": topic_r
+                    }
                 return None
 
             bp = bp_rows[0]
