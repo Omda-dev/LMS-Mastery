@@ -103,7 +103,9 @@ class DailyPlanContextBuilder
                 'priority' => 0, // Unfinished carries forward with high priority
                 'status' => 'pending',
                 'original_plan_date' => $item->plan?->plan_date?->toDateString(),
-                'is_pinned' => (bool) $item->is_pinned,
+                'is_pinned' => $this->isInstructorPinned($item),
+                'pinned_by' => $item->pinned_by,
+                'pinned_at' => $item->pinned_at?->toIso8601String(),
             ];
         })->values()->all();
     }
@@ -129,19 +131,27 @@ class DailyPlanContextBuilder
                 'estimated_minutes' => $item->estimated_minutes,
                 'priority' => $item->priority ?? 0,
                 'status' => 'pending',
-                'is_pinned' => (bool) $item->is_pinned,
+                'is_pinned' => $this->isInstructorPinned($item),
+                'pinned_by' => $item->pinned_by,
+                'pinned_at' => $item->pinned_at?->toIso8601String(),
             ];
         })->values()->all();
     }
 
     /**
      * Pinned items that have not yet been completed.
+     *
+     * Only a pin an instructor actually made counts. A row carrying is_pinned
+     * with no pinned_by has nobody who can lift it: the student is refused both
+     * skip and delete, and unpin is staff-only. Feeding such a row back into the
+     * context is what let one stray pin reappear on every regenerated plan.
      */
     private function getActivePinnedItems(Student $student): array
     {
         $items = DailyPlanItem::query()
             ->whereHas('plan', fn ($q) => $q->where('student_id', $student->id))
             ->where('is_pinned', true)
+            ->whereNotNull('pinned_by')
             ->where('status', '!=', DailyPlanItemStatus::COMPLETED->value)
             ->get();
 
@@ -156,9 +166,19 @@ class DailyPlanContextBuilder
                 'priority' => 0,
                 'status' => 'pending',
                 'is_pinned' => true,
+                // Carried so a copy made for another day still names its author.
+                'pinned_by' => $item->pinned_by,
                 'pinned_at' => $item->pinned_at?->toIso8601String(),
             ];
         })->values()->all();
+    }
+
+    /**
+     * A pin is only in force while the instructor who made it is on record.
+     */
+    private function isInstructorPinned(DailyPlanItem $item): bool
+    {
+        return (bool) $item->is_pinned && $item->pinned_by !== null;
     }
 
     /**

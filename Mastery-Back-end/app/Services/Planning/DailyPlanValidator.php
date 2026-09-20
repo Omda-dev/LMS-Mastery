@@ -124,8 +124,15 @@ class DailyPlanValidator
 
             // Authoritative pinned state: AI cannot set or remove pinned state
             $isPinned = false;
+            $pinnedBy = null;
+            $pinnedAt = null;
             if ($sessionId !== null && isset($pinnedLookup[(string) $sessionId])) {
                 $isPinned = true;
+                // The author travels with the pin. A pinned row with no author
+                // cannot be lifted by anyone, since skip and delete are refused
+                // for the student and unpin is staff-only.
+                $pinnedBy = $pinnedLookup[(string) $sessionId]['pinned_by'] ?? null;
+                $pinnedAt = $pinnedLookup[(string) $sessionId]['pinned_at'] ?? null;
             }
 
             // The topic comes from the context the backend built, never from the
@@ -151,6 +158,8 @@ class DailyPlanValidator
                 'priority' => $authoritativePriority,
                 'estimated_minutes' => $estimatedMinutes,
                 'is_pinned' => $isPinned,
+                'pinned_by' => $pinnedBy,
+                'pinned_at' => $pinnedAt,
                 'status' => 'pending',
             ];
         }

@@ -187,6 +187,10 @@ class DailyPlanGenerationService
                 'estimated_minutes' => (int) ($pinned['estimated_minutes'] ?? 30),
                 'priority' => 0,
                 'is_pinned' => true,
+                // A copy made for a later day keeps the instructor who pinned it,
+                // so it can be unpinned like the original rather than outliving it.
+                'pinned_by' => $pinned['pinned_by'] ?? null,
+                'pinned_at' => $pinned['pinned_at'] ?? null,
                 'is_unfinished' => false,
                 'sort_weight' => -100, // Top priority
             ];
@@ -208,6 +212,8 @@ class DailyPlanGenerationService
                 'estimated_minutes' => (int) ($unfinished['estimated_minutes'] ?? 30),
                 'priority' => 0,
                 'is_pinned' => (bool) ($unfinished['is_pinned'] ?? false),
+                'pinned_by' => $unfinished['pinned_by'] ?? null,
+                'pinned_at' => $unfinished['pinned_at'] ?? null,
                 'is_unfinished' => true,
                 'sort_weight' => -50,
             ];
@@ -228,6 +234,8 @@ class DailyPlanGenerationService
                 'estimated_minutes' => (int) ($shifted['estimated_minutes'] ?? 30),
                 'priority' => $shifted['priority'] ?? 0,
                 'is_pinned' => (bool) ($shifted['is_pinned'] ?? false),
+                'pinned_by' => $shifted['pinned_by'] ?? null,
+                'pinned_at' => $shifted['pinned_at'] ?? null,
                 'is_unfinished' => false,
                 'sort_weight' => -25,
             ];
@@ -282,11 +290,16 @@ class DailyPlanGenerationService
             if ($candidate['is_pinned'] || ($accumulatedMinutes + $itemDuration <= $capacity)) {
                 $packed[] = [
                     'session_id' => $candidate['session_id'],
+                    // Carried here too: without it a deterministic plan reaches
+                    // the student with no topic, and Practice cannot filter.
+                    'topic_id' => $candidate['topic_id'] ?? null,
                     'module_id' => $candidate['module_id'],
                     'activity_type' => $candidate['activity_type'],
                     'priority' => $candidate['priority'],
                     'estimated_minutes' => $itemDuration,
                     'is_pinned' => $candidate['is_pinned'],
+                    'pinned_by' => $candidate['pinned_by'] ?? null,
+                    'pinned_at' => $candidate['pinned_at'] ?? null,
                     'status' => 'pending',
                 ];
                 $accumulatedMinutes += $itemDuration;
