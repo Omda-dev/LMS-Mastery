@@ -5,8 +5,8 @@ import {
   getGroupSessions,
   getInstructorGroups,
   groupSessionsPath,
-  sessionMaterialUrl,
 } from '../api/instructor'
+import { materialFileUrl } from '../api/materialLinks'
 import { EmptyState, PageIntro, Panel, Pill, SectionHeader, TableSkeleton } from '../components/ui'
 import { useRemoteList } from './InstructorShared'
 
@@ -95,7 +95,7 @@ function SessionContent({ session }) {
           </div>
           <div className="flex shrink-0 gap-1">
             <a
-              href={sessionMaterialUrl(material.id, { inline: true })}
+              href={materialFileUrl(material.id, { inline: true })}
               target="_blank"
               rel="noreferrer"
               title="Open"
@@ -104,7 +104,7 @@ function SessionContent({ session }) {
               <Eye size={13} />
             </a>
             <a
-              href={sessionMaterialUrl(material.id)}
+              href={materialFileUrl(material.id)}
               title="Download"
               className="grid h-7 w-7 place-items-center rounded-lg border border-slate-200 text-slate-500 transition hover:border-slate-300 hover:text-ink-950"
             >

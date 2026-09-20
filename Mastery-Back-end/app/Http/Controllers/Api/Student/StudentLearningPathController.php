@@ -7,6 +7,7 @@ use App\Actions\Student\UpdateStudentSessionProgress;
 use App\Http\Controllers\Controller;
 use App\Models\CourseSession;
 use App\Models\Group;
+use App\Models\LearningMaterial;
 use App\Models\PlaylistItem;
 use App\Services\Chatbot\ChatbotService;
 use App\Services\LearningPathService;
@@ -68,6 +69,7 @@ class StudentLearningPathController extends Controller
                 'title' => $playlistItem->title,
                 'duration_seconds' => $playlistItem->duration_seconds,
             ] : null,
+            'materials' => $this->sessionMaterials($group, $session),
         ], 'Session details retrieved successfully');
     }
 
@@ -203,5 +205,43 @@ class StudentLearningPathController extends Controller
         $slug = Str::slug((string) $title, '_');
 
         return $slug !== '' ? $slug : 'default_diploma';
+    }
+
+    /**
+     * The files a student may open alongside this session's video.
+     *
+     * The two conditions mirror LearningMaterialController::download exactly —
+     * the approved statuses, and a material that is either diploma-wide or this
+     * group's. Listing anything looser would hand the student a link that the
+     * download endpoint then refuses with 403.
+     *
+     * Materials are filed against the academic session node, so a session with
+     * no academic_node_id recorded has none rather than borrowing another
+     * session's.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function sessionMaterials(Group $group, CourseSession $session): array
+    {
+        if (! $session->academic_node_id) {
+            return [];
+        }
+
+        return LearningMaterial::query()
+            ->where('session_node_id', $session->academic_node_id)
+            ->whereIn('status', ['indexed', 'published'])
+            ->where(fn ($query) => $query
+                ->whereNull('group_id')
+                ->orWhere('group_id', $group->id))
+            ->orderBy('name')
+            ->get()
+            ->map(fn (LearningMaterial $material) => [
+                'id' => $material->id,
+                'name' => $material->name,
+                'mime_type' => $material->mime_type,
+                'size_bytes' => $material->size_bytes,
+            ])
+            ->values()
+            ->all();
     }
 }

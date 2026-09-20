@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Download, FileText, Loader2 } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   completeSession,
@@ -6,8 +6,56 @@ import {
   getSessionVideo,
   learningPathErrorMessage,
 } from '../../api/learningPath'
+import { formatMaterialSize, materialFileUrl } from '../../api/materialLinks'
 import { ListSkeleton, Modal } from '../ui'
 import { useVideoProgress } from './useVideoProgress'
+
+// The files staff attached to this session. The backend only lists what this
+// student is allowed to open, so anything here is safe to link to.
+function SessionMaterials({ materials }) {
+  const items = Array.isArray(materials) ? materials : []
+  if (!items.length) return null
+
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-4">
+      <h3 className="mb-3 flex items-center gap-1.5 text-xs font-bold text-ink-950">
+        <FileText size={14} className="text-blue-600" />
+        Session materials
+        <span className="font-semibold text-slate-400">({items.length})</span>
+      </h3>
+      <ul className="space-y-2">
+        {items.map((material) => (
+          <li key={material.id} className="flex items-center gap-3 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600">
+              <FileText size={15} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-bold text-ink-950">{material.name}</p>
+              {formatMaterialSize(material.size_bytes) && (
+                <p className="text-[11px] text-slate-500">{formatMaterialSize(material.size_bytes)}</p>
+              )}
+            </div>
+            <a
+              href={materialFileUrl(material.id, { inline: true })}
+              target="_blank"
+              rel="noreferrer"
+              className="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 transition hover:border-mint-400 hover:text-mint-700"
+            >
+              Open
+            </a>
+            <a
+              href={materialFileUrl(material.id)}
+              title="Download"
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:border-mint-400 hover:text-mint-700"
+            >
+              <Download size={13} />
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 
 // The player pulls in YouTube's API, so it is only fetched once a student opens
 // a session they can actually watch.
@@ -136,6 +184,8 @@ export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
                 </button>
               )}
             </div>
+
+            <SessionMaterials materials={details?.materials} />
 
             {/* The modal only opens for a session the student may access, so the
                 assistant is never offered for a locked one. The backend checks
