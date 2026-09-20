@@ -117,6 +117,7 @@ export default function Dashboard({ onNavigate }) {
   const [deleteItem, setDeleteItem] = useState(null)
   const [deleteError, setDeleteError] = useState(null)
   const [deleting, setDeleting] = useState(false)
+  const [regenerateOpen, setRegenerateOpen] = useState(false)
 
   // Fetch plan for selected date
   const loadPlan = useCallback(async (date) => {
@@ -154,6 +155,10 @@ export default function Dashboard({ onNavigate }) {
   }, [])
 
   // Force regenerate plan
+  // Regenerating replaces the whole plan for the date, so the work already
+  // recorded on it — items marked done, skipped with a reason, shifted here
+  // from another day — goes with it. One misplaced click was enough to lose
+  // all of it, hence the confirmation.
   const handleRegenerate = async () => {
     setRegenerating(true)
     setError(null)
@@ -161,10 +166,12 @@ export default function Dashboard({ onNavigate }) {
     try {
       const data = await generateDailyPlan(selectedDate)
       setPlan(data)
+      setRegenerateOpen(false)
       setActionMessage('Plan regenerated successfully for ' + formatHumanDate(selectedDate))
       setTimeout(() => setActionMessage(null), 4000)
     } catch (err) {
       setError(err?.message || 'Failed to regenerate study plan.')
+      setRegenerateOpen(false)
     } finally {
       setRegenerating(false)
     }
@@ -441,7 +448,7 @@ export default function Dashboard({ onNavigate }) {
 
           <button
             type="button"
-            onClick={handleRegenerate}
+            onClick={() => setRegenerateOpen(true)}
             disabled={regenerating || loading}
             className="flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-black disabled:opacity-50"
           >
@@ -1043,6 +1050,68 @@ export default function Dashboard({ onNavigate }) {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {regenerateOpen && (
+        <Modal title="Rebuild This Plan?" onClose={() => setRegenerateOpen(false)}>
+          <div className="flex flex-col gap-4">
+            <p className="text-xs leading-5 text-slate-600">
+              This rebuilds <span className="font-bold text-ink-950">{formatHumanDate(selectedDate)}</span> from
+              your current sessions, upcoming exams and weak topics.
+            </p>
+
+            {(() => {
+              // Measured against the endpoint rather than assumed: a rebuild
+              // leaves completed items completed, keeps a skip and its reason,
+              // and keeps pinned items. Only pending work is recalculated. The
+              // count is named so the reassurance is about this plan, not a
+              // general promise.
+              const items = plan?.items || []
+              const settled = items.filter((it) => (
+                it.status === ITEM_STATUS.COMPLETED || it.status === ITEM_STATUS.SKIPPED || it.is_pinned
+              )).length
+
+              if (!settled) {
+                return (
+                  <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">
+                    Nothing on this plan has been marked yet, so there is nothing to keep or lose.
+                  </p>
+                )
+              }
+
+              return (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5">
+                  <p className="text-xs font-bold text-emerald-900">
+                    Your progress is kept.
+                  </p>
+                  <p className="mt-1 text-[11px] leading-5 text-emerald-800">
+                    {settled} item{settled === 1 ? '' : 's'} you have already completed, skipped, or that
+                    your instructor pinned {settled === 1 ? 'stays' : 'stay'} exactly as {settled === 1 ? 'it is' : 'they are'}.
+                    Only the work still pending is recalculated.
+                  </p>
+                </div>
+              )
+            })()}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRegenerateOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={regenerating}
+                onClick={handleRegenerate}
+                className="rounded-xl bg-ink-900 px-5 py-2 text-xs font-bold text-white transition hover:bg-black disabled:opacity-50"
+              >
+                {regenerating ? 'Rebuilding…' : 'Rebuild Plan'}
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
 
