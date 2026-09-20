@@ -2,7 +2,7 @@ import os
 import sys
 import json
 import logging
-from typing import Optional
+from typing import Optional, Dict, Any
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(CURRENT_DIR, "index.html")
@@ -20,6 +20,7 @@ from app.services.smart_group_service import SmartGroupService
 from app.services.content_fetcher import ContentFetcher
 from app.services.curriculum_resolver import CurriculumResolver
 from app.services.validator import InputValidator
+from app.services.backend_client import BackendDispatcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("main")
@@ -64,7 +65,7 @@ def get_db_health_status():
 
 try:
     import uvicorn
-    from fastapi import FastAPI, HTTPException, Query
+    from fastapi import FastAPI, HTTPException, Query, Body
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import FileResponse, JSONResponse
 
@@ -351,6 +352,104 @@ try:
                 "session_ids": ["s0a80123-4567-89ab-cdef-012345678902"]
             }
         }
+
+    # ── Backend Sync Endpoints ───────────────────────────────────────────────
+
+    @app.post(
+        "/api/v1/sync/practice-exam",
+        tags=["Backend Integration"],
+        summary="Generate and Sync Practice Exam to Laravel Backend"
+    )
+    async def sync_practice_exam_to_backend(
+        req: SmartGroupRequest,
+        backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
+        token: Optional[str] = Query(None, description="Sanctum token for AI service account")
+    ):
+        """
+        Generates practice exam questions and dispatches them directly to Laravel Backend
+        via POST /api/ai/practice-exams.
+        """
+        try:
+            exam_res = SmartGroupService.generate_practice_exam(req)
+            payload = exam_res.model_dump() if hasattr(exam_res, "model_dump") else exam_res.dict()
+            sync_res = BackendDispatcher.send_practice_exam(payload, backend_url=backend_url, token=token)
+            return {
+                "generated_exam": payload,
+                "backend_sync": sync_res
+            }
+        except Exception as e:
+            logger.exception("Error in sync_practice_exam_to_backend: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post(
+        "/api/v1/sync/daily-plan",
+        tags=["Backend Integration"],
+        summary="Generate and Sync Daily Plan to Laravel Backend"
+    )
+    async def sync_daily_plan_to_backend(
+        req: DailyPlanRequest,
+        backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
+        token: Optional[str] = Query(None, description="Sanctum token for AI service account")
+    ):
+        """
+        Generates personalized daily study plan and dispatches it directly to Laravel Backend
+        via POST /api/ai/daily-plans.
+        """
+        try:
+            plan_res = DailyPlanService.generate_plan(req)
+            payload = plan_res.model_dump() if hasattr(plan_res, "model_dump") else plan_res.dict()
+            sync_res = BackendDispatcher.send_daily_plan(payload, backend_url=backend_url, token=token)
+            return {
+                "generated_plan": payload,
+                "backend_sync": sync_res
+            }
+        except Exception as e:
+            logger.exception("Error in sync_daily_plan_to_backend: %s", e)
+    @app.post(
+        "/api/v1/sync/dispatch-exam",
+        tags=["Backend Integration"],
+        summary="Dispatch Already-Generated Practice Exam to Laravel Backend"
+    )
+    async def dispatch_exam_to_backend(
+        payload: Dict[str, Any] = Body(...),
+        backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
+        token: Optional[str] = Query(None, description="Sanctum token for AI service account")
+    ):
+        """
+        Takes an already-generated practice exam payload and syncs it to Laravel Backend.
+        """
+        try:
+            sync_res = BackendDispatcher.send_practice_exam(payload, backend_url=backend_url, token=token)
+            return {
+                "success": sync_res.get("success", True) if isinstance(sync_res, dict) and "success" in sync_res else True,
+                "backend_sync": sync_res
+            }
+        except Exception as e:
+            logger.exception("Error in dispatch_exam_to_backend: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post(
+        "/api/v1/sync/dispatch-daily-plan",
+        tags=["Backend Integration"],
+        summary="Dispatch Already-Generated Daily Plan to Laravel Backend"
+    )
+    async def dispatch_daily_plan_to_backend(
+        payload: Dict[str, Any] = Body(...),
+        backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
+        token: Optional[str] = Query(None, description="Sanctum token for AI service account")
+    ):
+        """
+        Takes an already-generated daily plan payload and syncs it to Laravel Backend.
+        """
+        try:
+            sync_res = BackendDispatcher.send_daily_plan(payload, backend_url=backend_url, token=token)
+            return {
+                "success": sync_res.get("success", True) if isinstance(sync_res, dict) and "success" in sync_res else True,
+                "backend_sync": sync_res
+            }
+        except Exception as e:
+            logger.exception("Error in dispatch_daily_plan_to_backend: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
 
     USE_FASTAPI = True
 

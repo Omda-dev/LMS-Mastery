@@ -39,8 +39,8 @@ class ModuleSessionTarget(BaseModel):
     Hierarchical course -> sessions target.
     Preserves the Module -> Session relationship explicitly.
     """
-    course_id: str
-    session_ids: List[str] = Field(default_factory=list)
+    course_id: Union[str, int]
+    session_ids: List[Union[str, int]] = Field(default_factory=list)
     course_name: Optional[str] = None
 
 
@@ -59,11 +59,11 @@ class SmartGroupRequest(BaseModel):
     assessment_type: Literal["Exam", "Assignment"] = "Exam"
     exam_id: Optional[str] = None
     assignment_id: Optional[str] = None
-    module_ids: List[str] = Field(default_factory=list)
-    session_ids: List[str] = Field(default_factory=list)
-    course_id: Optional[str] = None
-    module_id: Optional[str] = None
-    session_id: Optional[str] = None
+    module_ids: List[Union[str, int]] = Field(default_factory=list)
+    session_ids: List[Union[str, int]] = Field(default_factory=list)
+    course_id: Optional[Union[str, int]] = None
+    module_id: Optional[Union[str, int]] = None
+    session_id: Optional[Union[str, int]] = None
     student_ids: Optional[List[str]] = Field(default_factory=list)
     group_id: Optional[str] = None
     group_aim: Optional[str] = None
@@ -77,8 +77,8 @@ class GeneratedQuestion(BaseModel):
     """
     task_index: Optional[int] = None
     id: str
-    module_id: Optional[str] = None
-    session_id: Optional[str] = None
+    module_id: Optional[Union[str, int]] = None
+    session_id: Optional[Union[str, int]] = None
     type: str = "single_choice"
     question_type: str = "single_choice"
     subtype: Optional[str] = None
@@ -86,16 +86,16 @@ class GeneratedQuestion(BaseModel):
     language: str = "en"
     mark: int = 2
     question_text: str
-    answer: Optional[Union[str, List[str]]] = None
-    correct_answer: Optional[Union[str, List[str]]] = None
+    answer: Optional[Union[str, List[str], Dict[str, Any]]] = None
+    correct_answer: Optional[Union[str, List[str], Dict[str, Any]]] = None
     options: Optional[List[str]] = Field(default_factory=list)
     explanation: Optional[str] = None
     rubric: Optional[Dict[str, Any]] = None
     coding_config: Optional[Dict[str, Any]] = None
     starter_code: Optional[str] = None
     source_chunk_ids: List[str] = Field(default_factory=list)
-    target_module_id: Optional[str] = None
-    target_session_id: Optional[str] = None
+    target_module_id: Optional[Union[str, int]] = None
+    target_session_id: Optional[Union[str, int]] = None
     source_reference: Optional[str] = None
     status: str = "approved"
     created_at: Optional[str] = None
@@ -161,9 +161,9 @@ class SmartGroupResponse(BaseModel):
     estimated_duration_minutes: int = 45
     questions_count: int = 0
     generated_questions_count: int = 0
-    courses_covered: List[str] = Field(default_factory=list)
-    modules_covered: List[str] = Field(default_factory=list)
-    sessions_covered: List[str] = Field(default_factory=list)
+    courses_covered: List[Union[str, int]] = Field(default_factory=list)
+    modules_covered: List[Union[str, int]] = Field(default_factory=list)
+    sessions_covered: List[Union[str, int]] = Field(default_factory=list)
     questions: List[GeneratedQuestion] = Field(default_factory=list)
     validation_warnings: List[str] = Field(default_factory=list)
     group_aim: str = "Targeted remediation"

@@ -45,10 +45,10 @@ except ImportError:
 class PriorityItem(BaseModel):
     priority: int = Field(default=1, ge=0, le=5, description="Priority rank (1=highest, 2=medium, 3=lower)")
     category: Optional[str] = None
-    module_ids: Optional[List[str]] = Field(default_factory=list)
-    module_id: Optional[str] = None
-    session_ids: Optional[List[str]] = Field(default_factory=list)
-    session_id: Optional[str] = None
+    module_ids: Optional[List[Union[str, int]]] = Field(default_factory=list)
+    module_id: Optional[Union[str, int]] = None
+    session_ids: Optional[List[Union[str, int]]] = Field(default_factory=list)
+    session_id: Optional[Union[str, int]] = None
     reason: Optional[str] = None
 
 
@@ -65,16 +65,16 @@ class DailyPlanRequest(BaseModel):
     As well as extended fields for date, student context, and curriculum scope.
     """
     priority: List[PriorityItem] = Field(default_factory=list)
-    module_ids: List[str] = Field(default_factory=list)
-    session_ids: List[str] = Field(default_factory=list)
+    module_ids: List[Union[str, int]] = Field(default_factory=list)
+    session_ids: List[Union[str, int]] = Field(default_factory=list)
     estimated_minutes: int = Field(ge=10, le=3000, default=240)
     target_date: Optional[str] = None
     date: Optional[str] = None
     student_id: Optional[str] = None
     learning_mode: Optional[str] = None
-    course_id: Optional[str] = None
-    module_id: Optional[str] = None
-    session_id: Optional[str] = None
+    course_id: Optional[Union[str, int]] = None
+    module_id: Optional[Union[str, int]] = None
+    session_id: Optional[Union[str, int]] = None
     source_exam_ids: List[str] = Field(default_factory=list)
     source_assignment_ids: List[str] = Field(default_factory=list)
 
@@ -94,8 +94,8 @@ class DailyPlanItem(BaseModel):
     """
     Output Plan Item directly consumed by Laravel Backend DailyPlanValidator & GenerationService.
     """
-    session_id: Optional[str] = None
-    module_id: Optional[Any] = None
+    session_id: Optional[Union[str, int]] = None
+    module_id: Optional[Union[str, int]] = None
     title: str = "Study Activity"
     activity_type: str = "study_session"  # study_session, practice, exam_prep, revision
     estimated_minutes: int = 30
@@ -127,8 +127,8 @@ class QuestionItem(BaseModel):
     """
     task_index: Optional[int] = None
     id: str
-    module_id: Optional[str] = None
-    session_id: Optional[str] = None
+    module_id: Optional[Union[str, int]] = None
+    session_id: Optional[Union[str, int]] = None
     type: str = "single_choice"
     question_type: str = "single_choice"
     subtype: Optional[str] = None
@@ -136,16 +136,16 @@ class QuestionItem(BaseModel):
     language: str = "en"
     mark: int = 2
     question_text: str
-    answer: Optional[Union[str, List[str]]] = None
-    correct_answer: Optional[Union[str, List[str]]] = None
+    answer: Optional[Union[str, List[str], Dict[str, Any]]] = None
+    correct_answer: Optional[Union[str, List[str], Dict[str, Any]]] = None
     options: Optional[List[str]] = Field(default_factory=list)
     explanation: Optional[str] = None
     rubric: Optional[Dict[str, Any]] = None
     coding_config: Optional[Dict[str, Any]] = None
     starter_code: Optional[str] = None
     source_chunk_ids: List[str] = Field(default_factory=list)
-    target_module_id: Optional[str] = None
-    target_session_id: Optional[str] = None
+    target_module_id: Optional[Union[str, int]] = None
+    target_session_id: Optional[Union[str, int]] = None
     source_reference: Optional[str] = None
     status: str = "approved"
     created_at: Optional[str] = None
@@ -197,9 +197,9 @@ class QuestionItem(BaseModel):
 class PriorityPracticeSet(BaseModel):
     priority: int
     practice_title: str
-    module_id: str
+    module_id: Union[str, int]
     module_name: Optional[str] = None
-    session_id: Optional[str] = None
+    session_id: Optional[Union[str, int]] = None
     nominal_questions: int = 10
     total_questions: int = 10
     mcq_count: int = 8
@@ -212,9 +212,9 @@ class PriorityPracticeSet(BaseModel):
 
 class ScheduleItem(BaseModel):
     day: str
-    module_id: str
+    module_id: Union[str, int]
     module_name: Optional[str] = None
-    session_id: Optional[str] = None
+    session_id: Optional[Union[str, int]] = None
     activity_type: str
     duration_minutes: int = Field(ge=10, le=360)
     priority: int
@@ -238,8 +238,8 @@ class DailyPlanResponse(BaseModel):
     priority_practice_sets: List[PriorityPracticeSet] = Field(default_factory=list)
     reasoning_summary: Optional[str] = None
     ai_planning_rationale: Optional[str] = None
-    modules_prioritized: List[str] = Field(default_factory=list)
-    sessions_targeted: List[str] = Field(default_factory=list)
+    modules_prioritized: List[Union[str, int]] = Field(default_factory=list)
+    sessions_targeted: List[Union[str, int]] = Field(default_factory=list)
     priority_rules_applied: int = 0
     priority_time_budgets: Optional[Dict[str, Any]] = None
     validation_warnings: List[str] = Field(default_factory=list)

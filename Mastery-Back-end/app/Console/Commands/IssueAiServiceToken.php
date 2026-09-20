@@ -29,7 +29,11 @@ class IssueAiServiceToken extends Command
 
         $token = $user->createToken(
             AiServiceAccount::TOKEN_NAME,
-            [AiServiceAccount::ABILITY_PROPOSE_SMART_GROUP],
+            [
+                AiServiceAccount::ABILITY_PROPOSE_SMART_GROUP,
+                AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM,
+                AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN,
+            ],
         )->plainTextToken;
 
         $this->newLine();

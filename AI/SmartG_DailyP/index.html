@@ -235,6 +235,9 @@
               Execution Output
             </h3>
             <div class="flex items-center gap-2">
+              <button id="sgSyncBackendBtn" style="display:none;" onclick="syncSmartGroupToBackend()" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 transition-colors shadow-xs">
+                <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> <span>Sync to Backend DB</span>
+              </button>
               <button id="sgCopyResponseBtn" style="display:none;" onclick="copyBackendResponse('smart_group')" class="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold flex items-center gap-1 transition-colors">
                 <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Backend JSON
               </button>
@@ -487,6 +490,9 @@
               Generated Daily Schedule
             </h3>
             <div class="flex items-center gap-2">
+              <button id="dpSyncBackendBtn" style="display:none;" onclick="syncDailyPlanToBackend()" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 transition-colors shadow-xs">
+                <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> <span>Sync to Backend DB</span>
+              </button>
               <button id="dpCopyResponseBtn" style="display:none;" onclick="copyBackendResponse('daily_plan')" class="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold flex items-center gap-1 transition-colors">
                 <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Backend JSON
               </button>
@@ -898,6 +904,8 @@
         window.currentSmartGroupData = data;
         const sgCopyBtn = document.getElementById('sgCopyResponseBtn');
         if (sgCopyBtn) sgCopyBtn.style.display = 'inline-flex';
+        const sgSyncBtn = document.getElementById('sgSyncBackendBtn');
+        if (sgSyncBtn) sgSyncBtn.style.display = 'inline-flex';
 
         btn.disabled = false;
         btn.innerHTML = `<i data-lucide="play" class="w-4 h-4 fill-white"></i> Generate Smart Group Practice Exam`;
@@ -1042,6 +1050,16 @@
 
     function resetSmartGroupForm() {
       document.getElementById('smartGroupForm').reset();
+      window.currentSmartGroupData = null;
+      const sgCopyBtn = document.getElementById('sgCopyResponseBtn');
+      if (sgCopyBtn) sgCopyBtn.style.display = 'none';
+      const sgSyncBtn = document.getElementById('sgSyncBackendBtn');
+      if (sgSyncBtn) sgSyncBtn.style.display = 'none';
+      const badge = document.getElementById('sgStatusBadge');
+      if (badge) {
+        badge.textContent = 'Ready';
+        badge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium';
+      }
       state.smartGroup.moduleIds = [];
       state.smartGroup.sessionIds = [];
       renderSgModules();
@@ -1623,6 +1641,8 @@
         window.currentDailyPlanData = data;
         const dpCopyBtn = document.getElementById('dpCopyResponseBtn');
         if (dpCopyBtn) dpCopyBtn.style.display = 'inline-flex';
+        const dpSyncBtn = document.getElementById('dpSyncBackendBtn');
+        if (dpSyncBtn) dpSyncBtn.style.display = 'inline-flex';
         renderDailyPlanOverview();
       } catch (err) {
         btn.disabled = false;
@@ -2092,6 +2112,15 @@
     function resetDailyPlanForm() {
       document.getElementById('dailyPlanForm').reset();
       window.currentDailyPlanData = null;
+      const dpCopyBtn = document.getElementById('dpCopyResponseBtn');
+      if (dpCopyBtn) dpCopyBtn.style.display = 'none';
+      const dpSyncBtn = document.getElementById('dpSyncBackendBtn');
+      if (dpSyncBtn) dpSyncBtn.style.display = 'none';
+      const badge = document.getElementById('dpStatusBadge');
+      if (badge) {
+        badge.textContent = 'Ready';
+        badge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium';
+      }
       state.dailyPlan.priorities = [];
       state.dailyPlan.moduleIds = [];
       state.dailyPlan.sessionIds = [];
@@ -2128,6 +2157,90 @@
       }).catch(() => {
         prompt("Copy response JSON:", text);
       });
+    }
+
+    async function syncSmartGroupToBackend() {
+      if (!window.currentSmartGroupData) {
+        showToast("No generated practice exam to sync!");
+        return;
+      }
+      const btn = document.getElementById('sgSyncBackendBtn');
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Syncing to DB...`;
+      lucide.createIcons();
+
+      try {
+        const res = await fetch('/api/v1/sync/dispatch-exam', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(window.currentSmartGroupData)
+        });
+        const result = await res.json();
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        lucide.createIcons();
+
+        if (result.success && result.backend_sync && result.backend_sync.success) {
+          const count = result.backend_sync.data?.imported_count || (window.currentSmartGroupData.questions || []).length;
+          showToast(`Successfully saved ${count} questions to backend DB!`);
+          const badge = document.getElementById('sgStatusBadge');
+          if (badge) {
+            badge.textContent = `Synced to DB (${count} Qs)`;
+            badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold";
+          }
+        } else {
+          const errMsg = result.backend_sync?.error || result.error || 'Failed to sync to backend';
+          alert("Backend sync failed: " + errMsg);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        lucide.createIcons();
+        alert("Sync error: " + err.message);
+      }
+    }
+
+    async function syncDailyPlanToBackend() {
+      if (!window.currentDailyPlanData) {
+        showToast("No generated daily plan to sync!");
+        return;
+      }
+      const btn = document.getElementById('dpSyncBackendBtn');
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Syncing to DB...`;
+      lucide.createIcons();
+
+      try {
+        const res = await fetch('/api/v1/sync/dispatch-daily-plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(window.currentDailyPlanData)
+        });
+        const result = await res.json();
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        lucide.createIcons();
+
+        if (result.success && result.backend_sync && result.backend_sync.success) {
+          const d = result.backend_sync.data || {};
+          showToast(`Plan saved to DB! (Items: ${d.items_count || 0}, Questions: ${d.practice_questions_imported || 0})`);
+          const badge = document.getElementById('dpStatusBadge');
+          if (badge) {
+            badge.textContent = `Synced to DB (Plan: ${d.plan_id ? d.plan_id.substring(0, 8) + '...' : 'Saved'})`;
+            badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold";
+          }
+        } else {
+          const errMsg = result.backend_sync?.error || result.error || 'Failed to sync to backend';
+          alert("Backend sync failed: " + errMsg);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        lucide.createIcons();
+        alert("Sync error: " + err.message);
+      }
     }
 
     function copyPayload(elId) {

@@ -288,6 +288,15 @@ Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::A
     ->post('ai/smart-groups', [AiSmartGroupController::class, 'store'])
     ->name('ai.smart-groups.store');
 
+Route::middleware(['auth:sanctum'])
+    ->prefix('ai')
+    ->group(function () {
+        Route::post('practice-exams', [\App\Http\Controllers\Api\AI\AiPracticeExamController::class, 'store'])
+            ->name('ai.practice-exams.store');
+        Route::post('daily-plans', [\App\Http\Controllers\Api\AI\AiDailyPlanController::class, 'store'])
+            ->name('ai.daily-plans.store');
+    });
+
 Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
     Route::get('/telemetry', [\App\Http\Controllers\Api\Chatbot\ChatbotTelemetryController::class, 'index']);
     Route::post('/threads', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'store']);
