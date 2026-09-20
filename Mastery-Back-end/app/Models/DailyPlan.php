@@ -17,6 +17,8 @@ class DailyPlan extends Model
         'capacity_minutes',
         'total_minutes',
         'status',
+        'ai_rationale',
+        'priority_budgets',
     ];
 
     protected function casts(): array
@@ -25,6 +27,7 @@ class DailyPlan extends Model
             'plan_date' => 'date',
             'capacity_minutes' => 'integer',
             'total_minutes' => 'integer',
+            'priority_budgets' => 'array',
         ];
     }
 

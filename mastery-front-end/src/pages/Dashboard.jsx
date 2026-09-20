@@ -600,6 +600,35 @@ export default function Dashboard({ onNavigate }) {
         </div>
       )}
 
+      {/* Why the day looks like this. Only present when a planner produced the
+          plan — the deterministic engine explains itself through the priority
+          badges instead, and an invented sentence would be worse than none. */}
+      {plan?.ai_rationale && (
+        <div className="mb-5 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4">
+          <p className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
+            <Sparkles size={14} className="text-indigo-600" />
+            Why today looks like this
+          </p>
+          <p className="mt-1.5 text-xs leading-5 text-indigo-900/90">{plan.ai_rationale}</p>
+
+          {plan.priority_budgets && Object.keys(plan.priority_budgets).length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {Object.entries(plan.priority_budgets).map(([name, budget]) => (
+                <div key={name} className="rounded-xl border border-indigo-100 bg-white px-3 py-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    {name}
+                    {budget?.percentage_label ? ` · ${budget.percentage_label}` : ''}
+                  </p>
+                  <p className="text-xs font-bold text-indigo-700">
+                    {budget?.time_label || `${budget?.allocated_minutes ?? 0} mins`}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Plan Items Panel */}
       <Panel>
         <SectionHeader
@@ -748,6 +777,13 @@ export default function Dashboard({ onNavigate }) {
                         </>
                       )}
                     </div>
+
+                    {/* Why this item is on the plan. The planner writes one per
+                        item; the deterministic engine does not, so the line is
+                        simply absent rather than filled with a guess. */}
+                    {item.notes && (
+                      <p className="mt-1.5 text-[11px] leading-5 text-slate-500">{item.notes}</p>
+                    )}
                   </div>
 
                   {/* Actions Column */}

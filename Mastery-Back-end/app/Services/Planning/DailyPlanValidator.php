@@ -80,6 +80,8 @@ class DailyPlanValidator
             $activityType = (string) ($item['activity_type'] ?? 'practice');
             $title = trim((string) ($item['title'] ?? ''));
             $title = $title !== '' ? mb_substr($title, 0, 255) : null;
+            $notes = trim((string) ($item['notes'] ?? $item['reason'] ?? ''));
+            $notes = $notes !== '' ? $notes : null;
 
             // Validate estimated duration
             if ($estimatedMinutes <= 0 || $estimatedMinutes > 480) {
@@ -143,6 +145,7 @@ class DailyPlanValidator
                 // it takes. Capped to the column width; a blank one falls back
                 // to the session name at render time.
                 'title' => $title,
+                'notes' => $notes,
                 'module_id' => $moduleId ? (int) $moduleId : null,
                 'activity_type' => $activityType,
                 'priority' => $authoritativePriority,

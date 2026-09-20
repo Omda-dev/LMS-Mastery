@@ -60,12 +60,25 @@ class DailyPlanGenerationService
 
         // 2. Attempt AI generation if enabled
         $selectedItems = null;
+        $aiRationale = null;
+        $priorityBudgets = null;
         $aiPayload = $this->aiClient->generate($context);
 
         if ($aiPayload !== null) {
             $validation = $this->validator->validate($aiPayload, $student, $date, $context);
             if ($validation['valid'] && ! empty($validation['items'])) {
                 $selectedItems = $validation['items'];
+
+                // Only kept when the plan itself was kept: reasoning that
+                // explains a discarded plan would describe work the student
+                // never sees.
+                $rationale = trim((string) (
+                    $aiPayload['ai_planning_rationale'] ?? $aiPayload['reasoning_summary'] ?? ''
+                ));
+                $aiRationale = $rationale !== '' ? $rationale : null;
+
+                $budgets = $aiPayload['priority_time_budgets'] ?? null;
+                $priorityBudgets = is_array($budgets) && $budgets !== [] ? $budgets : null;
             } else {
                 Log::warning('DailyPlanGenerationService: AI response invalid or exceeded capacity, using deterministic fallback', [
                     'errors' => $validation['errors'],
@@ -79,7 +92,7 @@ class DailyPlanGenerationService
         }
 
         // 4. Authoritatively persist the plan and items
-        return DB::transaction(function () use ($student, $date, $capacity, $selectedItems) {
+        return DB::transaction(function () use ($student, $date, $capacity, $selectedItems, $aiRationale, $priorityBudgets) {
             $plan = DailyPlan::query()->firstOrNew([
                 'student_id' => $student->id,
                 'plan_date' => $date,
@@ -87,6 +100,8 @@ class DailyPlanGenerationService
 
             $plan->capacity_minutes = $capacity;
             $plan->status = 'active';
+            $plan->ai_rationale = $aiRationale;
+            $plan->priority_budgets = $priorityBudgets;
 
             // Calculate total planned minutes
             $totalMinutes = array_sum(array_column($selectedItems, 'estimated_minutes'));
@@ -130,6 +145,7 @@ class DailyPlanGenerationService
                     'scheduled_date' => $date,
                     'activity_type' => $item['activity_type'] ?? 'practice',
                     'title' => $item['title'] ?? null,
+                    'notes' => $item['notes'] ?? null,
                     'priority' => $item['priority'] ?? null,
                     'estimated_minutes' => $item['estimated_minutes'] ?? 30,
                     'status' => DailyPlanItemStatus::PENDING->value,
