@@ -11,6 +11,14 @@ import { API_BASE_URL } from './axiosInstance'
 export const materialFileUrl = (materialId, { inline = false } = {}) =>
   `${API_BASE_URL}/materials/${materialId}/download${inline ? '?inline=1' : ''}`
 
+// Sanctum decides a request is a session request by looking at its Referer or
+// Origin, so a material link must keep sending one. `noreferrer` strips it, the
+// request falls through to token auth with no token, and the tab shows
+// {"message":"Unauthenticated."} instead of the file. `noopener` alone gives
+// the same protection against the opened tab reaching back through
+// window.opener.
+export const MATERIAL_LINK_REL = 'noopener'
+
 export const formatMaterialSize = (bytes) => {
   const size = Number(bytes)
   if (!Number.isFinite(size) || size <= 0) return ''

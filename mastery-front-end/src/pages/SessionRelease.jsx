@@ -6,7 +6,7 @@ import {
   getInstructorGroups,
   groupSessionsPath,
 } from '../api/instructor'
-import { materialFileUrl } from '../api/materialLinks'
+import { MATERIAL_LINK_REL, materialFileUrl } from '../api/materialLinks'
 import { EmptyState, PageIntro, Panel, Pill, SectionHeader, TableSkeleton } from '../components/ui'
 import { useRemoteList } from './InstructorShared'
 
@@ -97,7 +97,7 @@ function SessionContent({ session }) {
             <a
               href={materialFileUrl(material.id, { inline: true })}
               target="_blank"
-              rel="noreferrer"
+              rel={MATERIAL_LINK_REL}
               title="Open"
               className="grid h-7 w-7 place-items-center rounded-lg border border-slate-200 text-slate-500 transition hover:border-slate-300 hover:text-ink-950"
             >

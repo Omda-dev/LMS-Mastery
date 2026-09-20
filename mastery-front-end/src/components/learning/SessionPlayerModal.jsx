@@ -6,7 +6,7 @@ import {
   getSessionVideo,
   learningPathErrorMessage,
 } from '../../api/learningPath'
-import { formatMaterialSize, materialFileUrl } from '../../api/materialLinks'
+import { formatMaterialSize, MATERIAL_LINK_REL, materialFileUrl } from '../../api/materialLinks'
 import { ListSkeleton, Modal } from '../ui'
 import { useVideoProgress } from './useVideoProgress'
 
@@ -38,7 +38,7 @@ function SessionMaterials({ materials }) {
             <a
               href={materialFileUrl(material.id, { inline: true })}
               target="_blank"
-              rel="noreferrer"
+              rel={MATERIAL_LINK_REL}
               className="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 transition hover:border-mint-400 hover:text-mint-700"
             >
               Open
