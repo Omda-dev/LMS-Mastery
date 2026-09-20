@@ -13,7 +13,6 @@ use App\Http\Resources\AssessmentFormResource;
 use App\Models\Assessment;
 use App\Models\AssessmentForm;
 use App\Models\AssessmentGroupForm;
-use App\Models\Question;
 use App\Services\Assessment\AssemblySeedResolver;
 use App\Services\Assessment\DeterministicAssemblyService;
 use App\Services\Security\AuditService;
@@ -291,26 +290,6 @@ class AssessmentAssemblyController extends Controller
     public function readiness(): JsonResponse
     {
         Gate::authorize('viewAny', Assessment::class);
-        $rows = Question::query()
-            ->where('status', QuestionStatus::APPROVED->value)
-            ->with('topic:id,name')
-            ->get()
-            ->groupBy(fn (Question $question): string => implode('|', [
-                $question->topic_id,
-                (string) ($question->getRawOriginal('difficulty') ?: 'unknown'),
-                (string) ($question->getRawOriginal('type') ?: 'unknown'),
-            ]))
-            ->map(function ($questions) {
-                $question = $questions->first();
-
-                return [
-                    'topic_id' => $question->topic_id,
-                    'topic_name' => $question->topic?->name,
-                    'difficulty' => (string) ($question->getRawOriginal('difficulty') ?: 'unknown'),
-                    'question_type' => (string) ($question->getRawOriginal('type') ?: 'unknown'),
-                    'approved_count' => $questions->count(),
-                ];
-            })->values();
 
         // Backward compatible: `items` is byte-for-byte the same
         // APPROVED-only payload as before this addition. `pending_ai` is
@@ -319,9 +298,45 @@ class AssessmentAssemblyController extends Controller
         // substituted for `approved_count`, and never influences which
         // questions DeterministicAssemblyService selects.
         return $this->success([
-            'items' => $rows,
+            'items' => $this->approvedReadiness(),
             'pending_ai' => $this->pendingAiReadiness(),
         ], 'Approved bank readiness retrieved successfully');
+    }
+
+    /**
+     * Same (topic_id, difficulty, type) grouping the previous implementation
+     * produced by fetching every APPROVED question and grouping in PHP —
+     * now aggregated with GROUP BY/COUNT so only the (small) number of
+     * grouped rows crosses the DB boundary instead of the entire approved
+     * bank (performance investigation: bank/readiness confirmed bottleneck).
+     * difficulty/type are read as raw column values via COALESCE/NULLIF
+     * (bypassing the enum cast a model read would apply — 'unknown' is not
+     * a valid enum case and would fail to hydrate), matching the previous
+     * getRawOriginal(...) ?: 'unknown' fallback exactly.
+     *
+     * @return Collection<int, array{topic_id: ?string, topic_name: ?string, difficulty: string, question_type: string, approved_count: int}>
+     */
+    private function approvedReadiness(): Collection
+    {
+        return DB::table('questions')
+            ->leftJoin('topics', 'topics.id', '=', 'questions.topic_id')
+            ->where('questions.status', QuestionStatus::APPROVED->value)
+            ->selectRaw(
+                'questions.topic_id as topic_id, topics.name as topic_name, '
+                ."COALESCE(NULLIF(questions.difficulty, ''), 'unknown') as difficulty, "
+                ."COALESCE(NULLIF(questions.type, ''), 'unknown') as question_type, "
+                .'COUNT(*) as approved_count'
+            )
+            ->groupBy('questions.topic_id', 'topics.name')
+            ->groupByRaw("COALESCE(NULLIF(questions.difficulty, ''), 'unknown'), COALESCE(NULLIF(questions.type, ''), 'unknown')")
+            ->get()
+            ->map(fn ($row) => [
+                'topic_id' => $row->topic_id,
+                'topic_name' => $row->topic_name,
+                'difficulty' => $row->difficulty,
+                'question_type' => $row->question_type,
+                'approved_count' => (int) $row->approved_count,
+            ])->values();
     }
 
     /**
@@ -337,31 +352,37 @@ class AssessmentAssemblyController extends Controller
      * way" to filling a gap. Never affects assembly eligibility, which
      * remains exclusively APPROVED, unchanged, in DeterministicAssemblyService.
      *
+     * Aggregated in SQL (COUNT(*) FILTER (WHERE ...), Postgres-specific
+     * conditional aggregation) instead of fetching every pending-AI
+     * question row and counting twice per group in PHP — same grouping,
+     * same per-status counts, just computed by the database.
+     *
      * @return Collection<int, array{topic_id: ?string, topic_name: ?string, difficulty: string, question_type: string, draft_count: int, in_review_count: int}>
      */
     private function pendingAiReadiness(): Collection
     {
-        return Question::query()
-            ->whereIn('source', [QuestionSource::AI->value, QuestionSource::AI_GENERATED->value])
-            ->whereIn('status', [QuestionStatus::DRAFT->value, QuestionStatus::IN_REVIEW->value])
-            ->with('topic:id,name')
+        return DB::table('questions')
+            ->leftJoin('topics', 'topics.id', '=', 'questions.topic_id')
+            ->whereIn('questions.source', [QuestionSource::AI->value, QuestionSource::AI_GENERATED->value])
+            ->whereIn('questions.status', [QuestionStatus::DRAFT->value, QuestionStatus::IN_REVIEW->value])
+            ->selectRaw(
+                'questions.topic_id as topic_id, topics.name as topic_name, '
+                ."COALESCE(NULLIF(questions.difficulty, ''), 'unknown') as difficulty, "
+                ."COALESCE(NULLIF(questions.type, ''), 'unknown') as question_type, "
+                .'COUNT(*) FILTER (WHERE questions.status = ?) as draft_count, '
+                .'COUNT(*) FILTER (WHERE questions.status = ?) as in_review_count',
+                [QuestionStatus::DRAFT->value, QuestionStatus::IN_REVIEW->value]
+            )
+            ->groupBy('questions.topic_id', 'topics.name')
+            ->groupByRaw("COALESCE(NULLIF(questions.difficulty, ''), 'unknown'), COALESCE(NULLIF(questions.type, ''), 'unknown')")
             ->get()
-            ->groupBy(fn (Question $question): string => implode('|', [
-                $question->topic_id,
-                (string) ($question->getRawOriginal('difficulty') ?: 'unknown'),
-                (string) ($question->getRawOriginal('type') ?: 'unknown'),
-            ]))
-            ->map(function ($questions) {
-                $question = $questions->first();
-
-                return [
-                    'topic_id' => $question->topic_id,
-                    'topic_name' => $question->topic?->name,
-                    'difficulty' => (string) ($question->getRawOriginal('difficulty') ?: 'unknown'),
-                    'question_type' => (string) ($question->getRawOriginal('type') ?: 'unknown'),
-                    'draft_count' => $questions->where('status', QuestionStatus::DRAFT)->count(),
-                    'in_review_count' => $questions->where('status', QuestionStatus::IN_REVIEW)->count(),
-                ];
-            })->values();
+            ->map(fn ($row) => [
+                'topic_id' => $row->topic_id,
+                'topic_name' => $row->topic_name,
+                'difficulty' => $row->difficulty,
+                'question_type' => $row->question_type,
+                'draft_count' => (int) $row->draft_count,
+                'in_review_count' => (int) $row->in_review_count,
+            ])->values();
     }
 }

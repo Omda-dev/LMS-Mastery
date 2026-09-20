@@ -18,11 +18,13 @@ final class AssessmentGenerationBatchPlan
     /**
      * @param  list<array{topic_id: string, topic_name: ?string, difficulty: string, requested: int, approved: int, pending_ai: int, missing: int, take: int}>  $topicDifficultyAllocations
      * @param  list<array{question_type: string, requested: int, approved: int, pending_ai: int, missing: int, take: int}>  $typeAllocations
+     * @param  list<array{topic_id: string, topic_name: ?string, difficulty: string, question_type: string, requested: int, available: int, missing: int, take: int}>  $jointAllocations
      */
     public function __construct(
         public readonly array $topicDifficultyAllocations,
         public readonly array $typeAllocations,
         public readonly int $batchSize,
+        public readonly array $jointAllocations = [],
     ) {
     }
 

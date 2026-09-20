@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { listAcademicScopeOptions, updateUserAcademicScope } from '../../api/auth'
 import { portalPaths, fetchCollection } from '../../api/portal'
 import { GroupForm } from '../../components/forms/GroupForm'
-import { StructureForm } from '../../components/forms/StructureForm'
+import { allCatalogDiplomasCreated, StructureForm } from '../../components/forms/StructureForm'
 import { DiplomaSessions } from '../../components/academic/DiplomaSessions'
 import { Can } from '../../components/auth'
 import { OpenTopicTaxonomyButton } from '../../components/topics'
@@ -61,6 +61,7 @@ export const AcademicOverview = ({ onNavigate }) => {
   const structure = structureRemote.items
   const addStructure = (item) => structureRemote.setItems((current) => [item, ...current])
   const [structureOpen, setStructureOpen] = useState(false)
+  const canAddDiploma = !structureRemote.loading && !allCatalogDiplomasCreated(structure)
   const diplomaCount = structure.filter((item) => item.type === 'diploma' || item.kind === 'diploma' || item.course_nodes || item.session_list).length || structure.length
   const courseCount = structure.reduce((sum, diploma) => sum + (diploma.course_nodes?.length || 0), 0)
 
@@ -84,7 +85,7 @@ export const AcademicOverview = ({ onNavigate }) => {
             subtitle="Diploma → sessions."
             action={(
               <div className="flex gap-3">
-                <Can permission={CAPABILITY.STRUCTURE_CREATE}><button type="button" onClick={() => setStructureOpen(true)} className="text-xs font-bold text-teal-700">Add structure</button></Can>
+                <Can permission={CAPABILITY.STRUCTURE_CREATE}>{canAddDiploma && <button type="button" onClick={() => setStructureOpen(true)} className="text-xs font-bold text-teal-700">Add structure</button>}</Can>
                 <button type="button" onClick={() => onNavigate('academic-structure')} className="text-xs font-bold text-teal-700">Manage</button>
                 {canReachTaxonomy && <OpenTopicTaxonomyButton onNavigate={onNavigate} className="text-xs font-bold text-teal-700" />}
               </div>
@@ -102,7 +103,7 @@ export const AcademicOverview = ({ onNavigate }) => {
             </div>
           )}
       </Panel>
-      <StructureForm open={structureOpen} onClose={() => setStructureOpen(false)} onCreated={addStructure} />
+      {canAddDiploma && <StructureForm open={structureOpen} onClose={() => setStructureOpen(false)} onCreated={addStructure} existingDiplomas={structure} />}
     </div>
   )
 }
@@ -129,6 +130,7 @@ export const AcademicStructure = ({ onNavigate }) => {
   }
   const [formOpen, setFormOpen] = useState(false)
   const [groupOpen, setGroupOpen] = useState(false)
+  const canAddDiploma = canManage && !remote.loading && !allCatalogDiplomasCreated(items)
 
   return (
     <div className="animate-in">
@@ -147,7 +149,7 @@ export const AcademicStructure = ({ onNavigate }) => {
             {canManage && (
               <>
                 <button type="button" onClick={() => setGroupOpen(true)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700">Add group</button>
-                <button type="button" onClick={() => setFormOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Add diploma & sessions</button>
+                {canAddDiploma && <button type="button" onClick={() => setFormOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Add diploma & sessions</button>}
               </>
             )}
           </div>
@@ -166,7 +168,19 @@ export const AcademicStructure = ({ onNavigate }) => {
         {!remote.loading && !items.length && <EmptyState icon={Network} title="Empty tree" description="Add a diploma name and the sessions that will be taught." />}
           {!!items.length && (
             <div className="space-y-3 px-5 py-5 sm:px-6">
-              {items.map((item) => <DiplomaSessions key={item.id || item.code || item.name} item={item} canManage={canManage} onChanged={update} onDeleted={remove} />)}
+              {items.map((item) => (
+                <DiplomaSessions
+                  key={item.id || item.code || item.name}
+                  item={item}
+                  canManage={canManage}
+                  siblingDiplomaNames={items
+                    .filter((entry) => entry.id !== item.id)
+                    .map((entry) => entry.name || entry.title)
+                    .filter(Boolean)}
+                  onChanged={update}
+                  onDeleted={remove}
+                />
+              ))}
             </div>
           )}
         </Panel>
@@ -182,7 +196,7 @@ export const AcademicStructure = ({ onNavigate }) => {
           )}
         </Panel>
       </div>
-      {canManage && <StructureForm open={formOpen} onClose={() => setFormOpen(false)} onCreated={add} />}
+      {canManage && canAddDiploma && <StructureForm open={formOpen} onClose={() => setFormOpen(false)} onCreated={add} existingDiplomas={items} />}
       {canManage && <GroupForm open={groupOpen} onClose={() => setGroupOpen(false)} diplomas={items} onCreated={addGroup} />}
     </div>
   )

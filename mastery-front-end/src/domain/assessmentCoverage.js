@@ -165,8 +165,51 @@ export function coverageBreakdownLabel(coverage) {
  * @param {ReturnType<typeof computePoolCoverage>} coverage
  * @returns {Array<{key: string, kind: 'topic_difficulty'|'question_type', topicId: ?string, topicName: ?string, difficulty: ?string, questionType: ?string, requested: number, available: number, missing: number}>}
  */
-export function combinedGapRows(coverage) {
+export function combinedGapRows(coverage, { pendingAiCells } = {}) {
   if (!coverage) return []
+
+  // Authoritative backend coverage response (AssessmentCoverageService)
+  if (Array.isArray(coverage.gaps)) {
+    const pendingCells = Array.isArray(pendingAiCells) ? pendingAiCells : []
+    return coverage.gaps.map((gap, index) => {
+      const topicId = gap.topic_id && gap.topic_id !== 'any' ? String(gap.topic_id) : null
+      const topicName = gap.topic_name && gap.topic_name !== 'any' && gap.topic_name !== 'Any' ? gap.topic_name : null
+      const difficulty = gap.difficulty && gap.difficulty !== 'any' ? gap.difficulty : null
+      const questionType = gap.question_type && gap.question_type !== 'any' ? gap.question_type : null
+
+      const awaitingReview = pendingCells.length > 0
+        ? pendingCells
+            .filter((c) => {
+              const matchTopic = !topicId || String(c.topic_id) === topicId
+              const matchDiff = !difficulty || c.difficulty === difficulty
+              const matchType = !questionType || c.question_type === questionType
+              return matchTopic && matchDiff && matchType
+            })
+            .reduce((acc, c) => ({
+              draft: acc.draft + (Number(c.draft_count) || 0),
+              inReview: acc.inReview + (Number(c.in_review_count) || 0),
+            }), { draft: 0, inReview: 0 })
+        : (gap.awaitingReview || { draft: 0, inReview: 0 })
+
+      const isJoint = Boolean(topicName && difficulty && questionType)
+      const kind = isJoint ? 'joint' : (topicName || difficulty ? 'topic_difficulty' : 'question_type')
+
+      return {
+        key: `gap-${topicId || 'any'}-${difficulty || 'any'}-${questionType || 'any'}-${index}`,
+        kind,
+        topicId,
+        topicName,
+        difficulty,
+        questionType,
+        requested: Number(gap.requested) || 0,
+        available: Number(gap.available) || 0,
+        missing: Number(gap.missing) || 0,
+        reason: gap.reason,
+        awaitingReview,
+      }
+    })
+  }
+
   const topicRows = (coverage.topicDifficultyGaps || []).map((r) => ({
     key: `td-${r.topicId}-${r.difficulty}`,
     kind: 'topic_difficulty',
@@ -211,19 +254,25 @@ const noun = (count, singular, plural = `${singular}s`) => (count === 1 ? singul
  * "needs your acceptance" — this function has no way to know the current
  * viewer is the generating user).
  *
- * @param {{kind: 'topic_difficulty'|'question_type', topicName: ?string, difficulty: ?string, questionType: ?string, awaitingReview: ?{draft: number, inReview: number}}} row a combinedGapRows() row
+ * @param {{kind: 'joint'|'topic_difficulty'|'question_type', topicName: ?string, difficulty: ?string, questionType: ?string, awaitingReview: ?{draft: number, inReview: number}}} row a combinedGapRows() row
  */
 export function describeAwaitingReview(row) {
   const draft = num(row?.awaitingReview?.draft)
   const inReview = num(row?.awaitingReview?.inReview)
   if (!draft && !inReview) return ''
 
-  // Only ever the dimensions the row itself is scoped to — a type-only row
-  // never invents a topic/difficulty, matching combinedGapRows() itself.
-  const qualifier = row.kind === 'topic_difficulty'
-    ? (DIFFICULTY_LABELS[row.difficulty] || row.difficulty || '')
-    : (QUESTION_TYPE_LABELS[row.questionType] || row.questionType || '')
-  const topicSuffix = row.kind === 'topic_difficulty' && row.topicName ? ` for ${row.topicName}` : ''
+  let qualifier = ''
+  if (row.kind === 'joint' || (row.difficulty && row.questionType)) {
+    const dLabel = DIFFICULTY_LABELS[row.difficulty] || row.difficulty || ''
+    const qLabel = QUESTION_TYPE_LABELS[row.questionType] || row.questionType || ''
+    qualifier = [dLabel, qLabel].filter(Boolean).join(' ')
+  } else if (row.kind === 'topic_difficulty') {
+    qualifier = DIFFICULTY_LABELS[row.difficulty] || row.difficulty || ''
+  } else {
+    qualifier = QUESTION_TYPE_LABELS[row.questionType] || row.questionType || ''
+  }
+
+  const topicSuffix = (row.kind === 'topic_difficulty' || row.kind === 'joint' || row.topicName) && row.topicName ? ` for ${row.topicName}` : ''
   const subject = (count) => `${qualifier ? `${qualifier} ` : ''}${noun(count, 'question')}${topicSuffix}`
 
   if (draft && inReview) {
@@ -249,11 +298,20 @@ export function describeAwaitingReview(row) {
 export function describeGapRow(row) {
   if (!row) return ''
 
-  const summary = row.kind === 'topic_difficulty'
-    ? `${row.missing} more approved ${DIFFICULTY_LABELS[row.difficulty] || row.difficulty} ${noun(row.missing, 'question')} `
+  let summary = ''
+  if (row.kind === 'joint' || (row.difficulty && row.questionType)) {
+    const dLabel = DIFFICULTY_LABELS[row.difficulty] || row.difficulty || ''
+    const qLabel = QUESTION_TYPE_LABELS[row.questionType] || row.questionType || ''
+    const qualifier = [dLabel, qLabel].filter(Boolean).join(' ')
+    summary = `${row.missing} more approved ${qualifier} ${noun(row.missing, 'question')} `
+      + `${noun(row.missing, 'is', 'are')} required${row.topicName ? ` for ${row.topicName}` : ''}.`
+  } else if (row.kind === 'topic_difficulty') {
+    summary = `${row.missing} more approved ${DIFFICULTY_LABELS[row.difficulty] || row.difficulty} ${noun(row.missing, 'question')} `
       + `${noun(row.missing, 'is', 'are')} required for ${row.topicName || 'this topic'}.`
-    : `${row.missing} more approved ${QUESTION_TYPE_LABELS[row.questionType] || row.questionType} ${noun(row.missing, 'question')} `
+  } else {
+    summary = `${row.missing} more approved ${QUESTION_TYPE_LABELS[row.questionType] || row.questionType} ${noun(row.missing, 'question')} `
       + `${noun(row.missing, 'is', 'are')} required.`
+  }
 
   const note = describeAwaitingReview(row)
   return note ? `${summary} ${note}` : summary
@@ -295,16 +353,49 @@ export function describeCombinatorialExhaustionMessage(totalMarks) {
  * assemble() call (e.g. the combinatorial-search case describeAssemblyFailure
  * below reports as `combinatorial_exhaustion`) even when this says ready.
  *
- * @param {ReturnType<typeof computePoolCoverage>|null} coverage
- * @param {{hasBlueprint: boolean}} options
+ * @param {object|null} coverage
+ * @param {{hasBlueprint?: boolean, loading?: boolean, error?: boolean}} options
  */
-export function resolveReadinessState(coverage, { hasBlueprint } = {}) {
+export function resolveReadinessState(coverage, { hasBlueprint, loading, error } = {}) {
+  if (loading) {
+    return { ready: false, blocked: true, issueCount: null, label: 'Checking coverage…' }
+  }
+  if (error) {
+    return { ready: false, blocked: true, issueCount: null, label: 'Coverage check failed' }
+  }
   if (!hasBlueprint) {
     return { ready: false, blocked: true, issueCount: null, label: 'No blueprint saved' }
   }
   if (!coverage) {
     return { ready: false, blocked: true, issueCount: null, label: 'Blueprint has no rows yet' }
   }
+
+  // Authoritative backend coverage response (AssessmentCoverageService)
+  if ('is_covered' in coverage) {
+    if (coverage.is_covered) {
+      return { ready: true, blocked: false, issueCount: 0, label: 'Ready to assemble' }
+    }
+
+    if (coverage.total_requested === 0 && (!coverage.gaps || coverage.gaps.length === 0)) {
+      return { ready: false, blocked: true, issueCount: null, label: 'Blueprint has no rows yet' }
+    }
+
+    const issueCount = (Number(coverage.summary?.total_missing) > 0)
+      ? Number(coverage.summary.total_missing)
+      : (Array.isArray(coverage.gaps) && coverage.gaps.length > 0)
+        ? coverage.gaps.length
+        : (Array.isArray(coverage.conflicts) && coverage.conflicts.length > 0)
+          ? coverage.conflicts.length
+          : 1
+
+    return {
+      ready: false,
+      blocked: false,
+      issueCount,
+      label: `${issueCount} issue${issueCount === 1 ? '' : 's'} to fix`,
+    }
+  }
+
   const issueCount = coverage.gapCount
   if (issueCount === 0) {
     return { ready: true, blocked: false, issueCount: 0, label: 'Ready to assemble' }
@@ -376,4 +467,26 @@ export function describeAssemblyFailure(coverage, details = {}) {
   const result = { kind: 'combinatorial_exhaustion' }
   if (coverage?.totalMarks) result.totalMarks = coverage.totalMarks
   return result
+}
+
+export function formatCoverageDiagnostic(coverage) {
+  if (!coverage || typeof coverage !== 'object') return null
+
+  const isCovered = Boolean(coverage.is_covered)
+  const totalMissing = coverage.summary?.total_missing
+    ?? Math.max(0, (Number(coverage.total_requested) || 0) - (Number(coverage.total_eligible) || 0))
+  const gapCount = Array.isArray(coverage.gaps) ? coverage.gaps.length : 0
+  const conflictCount = Array.isArray(coverage.conflicts) ? coverage.conflicts.length : 0
+  const missingLabel = `${totalMissing} question${totalMissing === 1 ? '' : 's'} missing`
+
+  return {
+    isCovered,
+    totalMissing,
+    gapCount,
+    conflictCount,
+    indicator: isCovered ? 'Blueprint coverage: Covered' : `Blueprint coverage: ${missingLabel}`,
+    summaryText: isCovered
+      ? 'Approved questions in the Question Bank fully satisfy the blueprint requirements.'
+      : `Total missing: ${totalMissing} • Definitive gaps: ${gapCount}${conflictCount > 0 ? ` • Conflicts: ${conflictCount}` : ''}`,
+  }
 }

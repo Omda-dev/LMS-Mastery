@@ -8,6 +8,7 @@ use App\Models\AssemblyRun;
 use App\Models\Assessment;
 use App\Models\AssessmentForm;
 use App\Models\Attempt;
+use App\Models\Group;
 use App\Models\Question;
 use App\Models\Student;
 use App\Models\Topic;
@@ -658,5 +659,184 @@ class AssessmentAssemblyApiTest extends TestCase
             'default_points' => 1,
             'status' => $status,
         ]);
+    }
+
+    public function test_assembly_excludes_questions_used_in_previous_assessment_for_same_group(): void
+    {
+        $admin = $this->academicAdmin();
+        $topic = Topic::create(['name' => 'Algorithms']);
+        $this->question($admin, $topic, 'Q1', 'approved');
+        $this->question($admin, $topic, 'Q2', 'approved');
+        $this->question($admin, $topic, 'Q3', 'approved');
+        $this->question($admin, $topic, 'Q4', 'approved');
+
+        $groupA = Group::create(['name' => 'Group A', 'status' => 'active']);
+
+        // Assessment 1 for Group A (requires 2 questions)
+        $assessment1 = $this->assessment($admin);
+        $blueprint1 = $assessment1->blueprint()->create(['total_marks' => 2]);
+        $blueprint1->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint1->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+        $assessment1->groups()->sync([$groupA->id]);
+
+        $service = app(DeterministicAssemblyService::class);
+        $res1 = $service->assemble($assessment1, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 100,
+        ]);
+        $usedIn1 = $res1['forms']->first()->formQuestions->pluck('question_id')->all();
+        $this->assertCount(2, $usedIn1);
+
+        // Assessment 2 for Group A (requires 2 questions)
+        $assessment2 = $this->assessment($admin);
+        $blueprint2 = $assessment2->blueprint()->create(['total_marks' => 2]);
+        $blueprint2->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint2->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+        $assessment2->groups()->sync([$groupA->id]);
+
+        $res2 = $service->assemble($assessment2, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 100,
+        ]);
+        $usedIn2 = $res2['forms']->first()->formQuestions->pluck('question_id')->all();
+        $this->assertCount(2, $usedIn2);
+
+        // All questions in Assessment 2 must be strictly distinct from Assessment 1
+        $this->assertEmpty(array_intersect($usedIn1, $usedIn2));
+    }
+
+    public function test_assembly_allows_questions_used_in_previous_assessment_for_different_group(): void
+    {
+        $admin = $this->academicAdmin();
+        $topic = Topic::create(['name' => 'Data Structures']);
+        $this->question($admin, $topic, 'Q1', 'approved');
+        $this->question($admin, $topic, 'Q2', 'approved');
+
+        $groupA = Group::create(['name' => 'Group A', 'status' => 'active']);
+        $groupB = Group::create(['name' => 'Group B', 'status' => 'active']);
+
+        // Assessment 1 for Group A (uses the only 2 available questions)
+        $assessment1 = $this->assessment($admin);
+        $blueprint1 = $assessment1->blueprint()->create(['total_marks' => 2]);
+        $blueprint1->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint1->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+        $assessment1->groups()->sync([$groupA->id]);
+
+        $service = app(DeterministicAssemblyService::class);
+        $res1 = $service->assemble($assessment1, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 200,
+        ]);
+        $usedIn1 = $res1['forms']->first()->formQuestions->pluck('question_id')->all();
+        $this->assertCount(2, $usedIn1);
+
+        // Assessment 2 for Group B (requires 2 questions)
+        $assessment2 = $this->assessment($admin);
+        $blueprint2 = $assessment2->blueprint()->create(['total_marks' => 2]);
+        $blueprint2->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint2->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+        $assessment2->groups()->sync([$groupB->id]);
+
+        // Must succeed using Q1 and Q2 because Group B has never used them
+        $res2 = $service->assemble($assessment2, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 200,
+        ]);
+        $usedIn2 = $res2['forms']->first()->formQuestions->pluck('question_id')->all();
+        $this->assertCount(2, $usedIn2);
+        $this->assertEqualsCanonicalizing($usedIn1, $usedIn2);
+    }
+
+    public function test_reassembling_current_assessment_does_not_exclude_its_own_existing_questions(): void
+    {
+        $admin = $this->academicAdmin();
+        $topic = Topic::create(['name' => 'Networks']);
+        $this->question($admin, $topic, 'Q1', 'approved');
+        $this->question($admin, $topic, 'Q2', 'approved');
+
+        $groupA = Group::create(['name' => 'Group A', 'status' => 'active']);
+
+        // Assessment 1 for Group A (only 2 questions exist)
+        $assessment1 = $this->assessment($admin);
+        $blueprint1 = $assessment1->blueprint()->create(['total_marks' => 2]);
+        $blueprint1->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint1->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+        $assessment1->groups()->sync([$groupA->id]);
+
+        $service = app(DeterministicAssemblyService::class);
+        $res1 = $service->assemble($assessment1, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 300,
+        ]);
+        $this->assertCount(1, $res1['forms']);
+
+        // Re-assemble the same assessment with a different seed (triggers re-generation)
+        $res2 = $service->assemble($assessment1, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 301,
+        ]);
+        $this->assertCount(1, $res2['forms']);
+        $this->assertCount(2, $res2['forms']->first()->formQuestions);
+    }
+
+    public function test_assembly_for_ungrouped_assessment_keeps_existing_behavior_with_no_exclusion(): void
+    {
+        $admin = $this->academicAdmin();
+        $topic = Topic::create(['name' => 'Databases']);
+        $this->question($admin, $topic, 'Q1', 'approved');
+        $this->question($admin, $topic, 'Q2', 'approved');
+
+        // Two ungrouped assessments (zero groups assigned)
+        $assessment1 = $this->assessment($admin);
+        $blueprint1 = $assessment1->blueprint()->create(['total_marks' => 2]);
+        $blueprint1->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint1->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+
+        $assessment2 = $this->assessment($admin);
+        $blueprint2 = $assessment2->blueprint()->create(['total_marks' => 2]);
+        $blueprint2->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint2->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+
+        $service = app(DeterministicAssemblyService::class);
+        $res1 = $service->assemble($assessment1, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 400,
+        ]);
+        $this->assertCount(1, $res1['forms']);
+
+        $res2 = $service->assemble($assessment2, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 400,
+        ]);
+        $this->assertCount(1, $res2['forms']);
+        $this->assertCount(2, $res2['forms']->first()->formQuestions);
+    }
+
+    public function test_assembly_reports_bank_gap_when_all_eligible_questions_for_group_were_previously_used(): void
+    {
+        $admin = $this->academicAdmin();
+        $topic = Topic::create(['name' => 'Operating Systems']);
+        $this->question($admin, $topic, 'Q1', 'approved');
+        $this->question($admin, $topic, 'Q2', 'approved');
+
+        $groupA = Group::create(['name' => 'Group A', 'status' => 'active']);
+
+        // Assessment 1 uses the only 2 questions in the bank
+        $assessment1 = $this->assessment($admin);
+        $blueprint1 = $assessment1->blueprint()->create(['total_marks' => 2]);
+        $blueprint1->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint1->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+        $assessment1->groups()->sync([$groupA->id]);
+
+        $service = app(DeterministicAssemblyService::class);
+        $service->assemble($assessment1, $admin, [
+            'audience_key' => 'local-scope', 'form_count' => 1, 'seed' => 500,
+        ]);
+
+        // Assessment 2 for Group A also needs 2 questions, but none are left for Group A
+        $assessment2 = $this->assessment($admin);
+        $blueprint2 = $assessment2->blueprint()->create(['total_marks' => 2]);
+        $blueprint2->rows()->create(['topic_id' => $topic->id, 'easy_count' => 0, 'medium_count' => 2, 'hard_count' => 0]);
+        $blueprint2->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 2]);
+        $assessment2->groups()->sync([$groupA->id]);
+
+        Sanctum::actingAs($admin, ['*']);
+        $this->postJson("/api/assessments/{$assessment2->id}/assemble", [
+            'audience_key' => 'local-scope',
+        ])
+            ->assertStatus(409)
+            ->assertJsonPath('code', 'bank_gap');
     }
 }

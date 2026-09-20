@@ -5,13 +5,17 @@ namespace App\Http\Controllers\Api\Instructor;
 use App\Actions\Grading\CorrectGrade;
 use App\Actions\Grading\FinalizeAttemptGrading;
 use App\Actions\Grading\GradeWithRubric;
+use App\Enums\GradeProposalStatus;
 use App\Enums\GradingSource;
 use App\Enums\GradingStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Instructor\CorrectGradeRequest;
 use App\Http\Requests\Api\Instructor\GradeAttemptAnswerRequest;
 use App\Http\Resources\AttemptAnswerResource;
+use App\Http\Resources\AttemptResource;
+use App\Models\Attempt;
 use App\Models\AttemptAnswer;
+use App\Models\Student;
 use App\Support\InstructorScopeGuard;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -78,6 +82,34 @@ class GradingController extends Controller
                 'total' => $answers->total(),
             ],
         ], 'Grading queue retrieved successfully');
+    }
+
+    public function studentAttempts(Request $request, Student $student): JsonResponse
+    {
+        abort_unless(
+            $this->scopeGuard->canAccessStudent($request->user(), $student),
+            403,
+            'Forbidden.'
+        );
+
+        $attempts = Attempt::query()
+            ->where('student_id', $student->id)
+            ->with([
+                'assessment.blueprint',
+                'answers.attempt.student.user',
+                'answers.attempt.assessment',
+                'answers.formItem.questionVersion',
+                'answers.assessmentFormQuestion.question',
+                'answers.questionVersion',
+                'answers.gradeProposals' => fn ($q) => $q->where('status', GradeProposalStatus::PENDING->value)->latest(),
+            ])
+            ->latest('started_at')
+            ->latest('created_at')
+            ->get();
+
+        return $this->success([
+            'items' => AttemptResource::collection($attempts)->resolve(),
+        ], 'Student attempts retrieved successfully');
     }
 
     public function grade(

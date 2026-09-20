@@ -35,6 +35,8 @@
     { "key": "placement_id", "value": "" },
     { "key": "thread_id", "value": "" },
     { "key": "notification_id", "value": "" },
+    { "key": "ai_question_id", "value": "ai_q_postman_001" },
+    { "key": "ai_plan_date", "value": "2026-09-20" },
     { "key": "diploma_id", "value": "" },
     { "key": "course_id", "value": "" },
     { "key": "reset_token", "value": "" }
@@ -71,7 +73,73 @@
       ]
     },
     {
-      "name": "03 - Student",
+      "name": "03 - AI Integration",
+      "item": [
+        {
+          "name": "Store AI Practice Exam",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"assessment_type\": \"Exam\",\n  \"title\": \"Postman AI Practice Exam\",\n  \"group_aim\": \"Practice JavaScript fundamentals\",\n  \"module_ids\": [\"1\"],\n  \"session_ids\": [\"1_1\"],\n  \"questions\": [\n    {\n      \"id\": \"{{ai_question_id}}\",\n      \"question_text\": \"What does Array.prototype.map return?\",\n      \"type\": \"single_choice\",\n      \"difficulty\": \"medium\",\n      \"options\": [\"A new array\", \"The same array\", \"A boolean\", \"An object\"],\n      \"answer\": \"A new array\",\n      \"explanation\": \"map() returns a new array.\",\n      \"mark\": 2,\n      \"module_id\": \"1\",\n      \"session_id\": \"1_1\"\n    }\n  ]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{base_url}}/api/ai/practice-exams"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                  "var json = pm.response.json();",
+                  "pm.expect(json.success).to.eql(true);",
+                  "pm.expect(json.data.imported_count).to.eql(1);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Store AI Daily Plan",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"student_id\": \"{{user_id}}\",\n  \"plan_date\": \"{{ai_plan_date}}\",\n  \"capacity_minutes\": 90,\n  \"items\": [\n    {\n      \"session_id\": \"1_1\",\n      \"module_id\": 1,\n      \"title\": \"JavaScript Functions Practice\",\n      \"activity_type\": \"practice\",\n      \"estimated_minutes\": 90,\n      \"priority\": 1,\n      \"notes\": \"Postman AI plan item\"\n    }\n  ],\n  \"priority_practice_sets\": [\n    {\n      \"priority\": 1,\n      \"practice_title\": \"Functions Practice\",\n      \"questions\": [\n        {\n          \"id\": \"{{ai_question_id}}_daily\",\n          \"question_text\": \"What is a closure in JavaScript?\",\n          \"type\": \"single_choice\",\n          \"options\": [\"A function bundled with lexical scope\", \"A loop\", \"A DOM element\"],\n          \"correct_answer\": \"A function bundled with lexical scope\",\n          \"explanation\": \"Closures retain access to their lexical scope.\"\n        }\n      ]\n    }\n  ]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{base_url}}/api/ai/daily-plans"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                  "var json = pm.response.json();",
+                  "pm.expect(json.success).to.eql(true);",
+                  "pm.expect(json.data.items_count).to.eql(1);",
+                  "pm.expect(json.data.practice_questions_imported).to.eql(1);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 - Student",
       "item": [
         { "name": "Student Profile", "request": { "method": "GET", "url": "{{base_url}}/api/student/profile" } },
         { "name": "Update Student Profile", "request": { "method": "PATCH", "body": { "mode": "raw", "raw": "{\n  \"name\": \"Updated Student\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/student/profile" } },

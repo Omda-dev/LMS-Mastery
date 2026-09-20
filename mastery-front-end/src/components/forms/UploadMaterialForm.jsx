@@ -67,7 +67,18 @@ const ProcessingExplainer = () => (
   </div>
 )
 
-export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], sessions = [] }) => {
+const materialFileKey = (value) => String(value || '').trim().toLowerCase()
+const materialAlreadyStored = (existingMaterials, fileName) => {
+  const key = materialFileKey(fileName)
+  if (!key) return false
+  return existingMaterials.some((item) => (
+    materialFileKey(item?.original_name) === key
+    || materialFileKey(item?.name) === key
+    || materialFileKey(item?.title) === key
+  ))
+}
+
+export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], sessions = [], existingMaterials = [] }) => {
   const { user, activeRole } = useUser()
   const [step, setStep] = useState('form') // 'form' | 'confirm'
   const [mode, setMode] = useState('single') // 'single' | 'folder'
@@ -254,9 +265,20 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
         setError('File is larger than 50 MB.')
         return
       }
+      if (materialAlreadyStored(existingMaterials, file.name)) {
+        setError('already exists')
+        return
+      }
     } else if (!folderFiles.length) {
       setError('No supported learning-material files were found in this folder.')
       return
+    } else {
+      const duplicateInFolder = folderFiles.find((item, index) => folderFiles.some((other, otherIndex) => otherIndex !== index && materialFileKey(other.name) === materialFileKey(item.name)))
+      const alreadyStored = folderFiles.find((item) => materialAlreadyStored(existingMaterials, item.name))
+      if (duplicateInFolder || alreadyStored) {
+        setError('already exists')
+        return
+      }
     }
 
     setError('')
@@ -321,7 +343,8 @@ export const UploadMaterialForm = ({ open, onClose, onCreated, diplomas = [], se
       const fieldErrors = uploadError.errors && typeof uploadError.errors === 'object'
         ? Object.values(uploadError.errors).flat().filter(Boolean).join(' ')
         : ''
-      setError(fieldErrors || uploadError.message || 'Upload failed. Please try again.')
+      const message = fieldErrors || uploadError.message || 'Upload failed. Please try again.'
+      setError(/already exists/i.test(message) ? 'already exists' : message)
       setSubmitting(false)
     }
   }

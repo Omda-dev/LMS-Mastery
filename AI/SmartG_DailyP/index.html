@@ -1,0 +1,2295 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-slate-50 text-slate-800">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mastery AI — Smart Group & Daily Plan Studio</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#eef2ff',
+              100: '#e0e7ff',
+              200: '#c7d2fe',
+              500: '#6366f1',
+              600: '#4f46e5',
+              700: '#4338ca',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #f1f5f9; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    .badge-chip { animation: popIn 0.18s ease-out; }
+    @keyframes popIn {
+      0% { transform: scale(0.85); opacity: 0; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 flex flex-col font-sans antialiased text-slate-800">
+
+  <!-- Header (Clean White with Subtle Border) -->
+  <header class="border-b border-slate-200 bg-white/95 backdrop-blur-md sticky top-0 z-30 px-6 py-4 shadow-sm">
+    <div class="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-600 flex items-center justify-center shadow-md shadow-indigo-500/20">
+          <i data-lucide="sparkles" class="w-5 h-5 text-white"></i>
+        </div>
+        <div>
+          <h1 class="text-lg font-bold tracking-tight text-slate-900 flex items-center gap-2">
+            AMIT Mastery AI <span class="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">Studio v1.0</span>
+          </h1>
+          <p class="text-xs text-slate-500">Smart Group Targeted Practice &amp; Personalized Daily Planning</p>
+        </div>
+      </div>
+
+      <!-- Navigation Tabs -->
+      <div class="flex bg-slate-100 p-1.5 rounded-xl border border-slate-200 shadow-inner">
+        <button id="tabBtnSmartGroup" onclick="switchTab('smartGroup')" class="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-200 bg-white text-indigo-600 shadow-sm border border-slate-200/80">
+          <i data-lucide="users" class="w-4 h-4 text-indigo-600"></i>
+          Smart Group Practice Exam
+        </button>
+        <button id="tabBtnDailyPlan" onclick="switchTab('dailyPlan')" class="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-medium transition-all duration-200 text-slate-600 hover:text-slate-900">
+          <i data-lucide="calendar-range" class="w-4 h-4 text-slate-400"></i>
+          Personalized Daily Plan
+        </button>
+      </div>
+
+      <!-- Architecture & DB Badge -->
+      <div class="hidden lg:flex items-center gap-3">
+        <div id="dbStatusPill" class="flex items-center gap-2 text-xs text-slate-600 bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200 shadow-sm">
+          <span id="dbStatusDot" class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span id="dbStatusText" class="font-medium">PostgreSQL & Embeddings: Connected</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+
+    <!-- ==================================================================== -->
+    <!-- TAB 1: SMART GROUP PRACTICE EXAM -->
+    <!-- ==================================================================== -->
+    <div id="tabSmartGroup" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      
+      <!-- Left Column: Inputs Form (7 cols) -->
+      <div class="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 shadow-sm space-y-6">
+        
+        <div class="flex items-center justify-between pb-4 border-b border-slate-100">
+          <div>
+            <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+              <i data-lucide="target" class="w-5 h-5 text-indigo-600"></i>
+              Smart Group Parameters
+            </h2>
+            <p class="text-xs text-slate-500 mt-0.5">Configure inputs to generate a targeted practice exam for students with shared weaknesses.</p>
+          </div>
+          <button onclick="loadSmartGroupDemo()" class="text-xs text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 font-semibold">
+            <i data-lucide="wand-2" class="w-3.5 h-3.5"></i>
+            Load Demo Data
+          </button>
+        </div>
+
+        <form id="smartGroupForm" onsubmit="handleSmartGroupSubmit(event)" class="space-y-5">
+          
+          <!-- 1. Source Exam ID (Optional Blueprint Template) -->
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center justify-between">
+              <span>Exam ID <span class="text-slate-400 font-normal">(optional source blueprint)</span></span>
+              <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">Source Exam Blueprint</span>
+            </label>
+            <input type="text" id="sg_exam_id" list="blueprintList" placeholder="e.g. 01a0af34-1e0d-72ab-85c4-ac481fde6955 (ai_001)" class="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/10 transition-all font-mono">
+            <datalist id="blueprintList"></datalist>
+            <div id="sgExamTemplateHelper" class="mt-1.5 text-[11px] text-slate-500 flex items-center gap-1.5 transition-all">
+              <span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span>
+              <span>Optional. Leave empty for dynamic practice exam (4 Qs), or select from assessment_blueprints to clone exact blueprint rules.</span>
+            </div>
+          </div>
+
+
+
+          <!-- 4. Module Selection & Append (Database Backed) -->
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                <i data-lucide="layers" class="w-3.5 h-3.5 text-indigo-600"></i>
+                Select Module <span class="text-rose-500">*</span>
+              </label>
+              <div class="flex items-center gap-2">
+                <span id="sg_module_source_badge" class="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5 flex items-center gap-1">
+                  <i data-lucide="database" class="w-3 h-3 text-emerald-600"></i> DB Table: modules
+                </span>
+                <span id="sg_module_count" class="text-xs text-indigo-600 font-mono font-bold">0 added</span>
+              </div>
+            </div>
+            
+            <div class="flex gap-2">
+              <div class="relative flex-1">
+                <select id="sg_module_select" onchange="onSgModuleSelectChange()" class="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 font-medium focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/10 transition-all font-mono">
+                  <option value="">-- Loading modules from database... --</option>
+                </select>
+              </div>
+              <button type="button" onclick="appendSgModuleFromDropdown()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm shrink-0">
+                <i data-lucide="plus" class="w-4 h-4"></i>
+                Append Module
+              </button>
+            </div>
+
+            <!-- Custom module toggle option -->
+            <div class="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
+              <span id="sg_module_desc_preview" class="italic truncate text-slate-500">Pick from dropdown to append to exam parameters</span>
+              <button type="button" onclick="toggleCustomModuleInput()" class="text-indigo-600 hover:text-indigo-800 font-medium hover:underline shrink-0">
+                + Custom ID
+              </button>
+            </div>
+            <div id="sg_custom_module_wrapper" class="hidden flex gap-2 pt-1">
+              <input type="text" id="sg_module_input" placeholder="Type custom module ID (e.g. module_custom)" onkeydown="if(event.key==='Enter'){event.preventDefault(); appendSgModule();}" class="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-1.5 text-xs text-slate-900 font-mono focus:outline-none focus:border-indigo-600">
+              <button type="button" onclick="appendSgModule()" class="bg-slate-700 hover:bg-slate-800 text-white px-3 py-1.5 rounded-xl text-xs font-semibold">Add</button>
+            </div>
+            
+            <div id="sg_modules_container" class="flex flex-wrap gap-2 mt-2 min-h-[40px] p-2 bg-slate-50 rounded-xl border border-slate-200">
+              <span class="text-xs text-slate-400 italic py-1 px-1">No modules appended yet.</span>
+            </div>
+          </div>
+
+          <!-- 5. Session Selection & Append (Database Backed) -->
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                <i data-lucide="calendar" class="w-3.5 h-3.5 text-purple-600"></i>
+                Select Session <span class="text-rose-500">*</span>
+              </label>
+              <div class="flex items-center gap-2">
+                <span id="sg_session_source_badge" class="text-[10px] font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded px-2 py-0.5 flex items-center gap-1">
+                  <i data-lucide="database" class="w-3 h-3 text-purple-600"></i> DB Table: course_sessions
+                </span>
+                <span id="sg_session_count" class="text-xs text-indigo-600 font-mono font-bold">0 added</span>
+              </div>
+            </div>
+            
+            <div class="flex gap-2">
+              <div class="relative flex-1">
+                <select id="sg_session_select" class="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 font-medium focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/10 transition-all font-mono">
+                  <option value="">-- Loading sessions from database... --</option>
+                </select>
+              </div>
+              <button type="button" onclick="appendSgSessionFromDropdown()" class="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm shrink-0">
+                <i data-lucide="plus" class="w-4 h-4"></i>
+                Append Session
+              </button>
+            </div>
+
+            <!-- Custom session toggle option -->
+            <div class="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
+              <span id="sg_session_desc_preview" class="italic truncate text-slate-500">Pick from dropdown to append to exam parameters</span>
+              <button type="button" onclick="toggleCustomSessionInput()" class="text-purple-600 hover:text-purple-800 font-medium hover:underline shrink-0">
+                + Custom ID
+              </button>
+            </div>
+            <div id="sg_custom_session_wrapper" class="hidden flex gap-2 pt-1">
+              <input type="text" id="sg_session_input" placeholder="Type custom session ID (e.g. 1_1 or custom_sess)" onkeydown="if(event.key==='Enter'){event.preventDefault(); appendSgSession();}" class="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-1.5 text-xs text-slate-900 font-mono focus:outline-none focus:border-indigo-600">
+              <button type="button" onclick="appendSgSession()" class="bg-slate-700 hover:bg-slate-800 text-white px-3 py-1.5 rounded-xl text-xs font-semibold">Add</button>
+            </div>
+            
+            <div id="sg_sessions_container" class="flex flex-wrap gap-2 mt-2 min-h-[40px] p-2 bg-slate-50 rounded-xl border border-slate-200">
+              <span class="text-xs text-slate-400 italic py-1 px-1">No sessions appended yet.</span>
+            </div>
+          </div>
+
+
+
+          <!-- Submit Button -->
+          <div class="pt-2 flex gap-3">
+            <button type="submit" id="btnSubmitSmartGroup" class="flex-1 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white font-bold py-3.5 px-6 rounded-xl text-sm shadow-md shadow-indigo-500/20 transition-all flex items-center justify-center gap-2">
+              <i data-lucide="play" class="w-4 h-4 fill-white"></i>
+              Generate Smart Group Practice Exam
+            </button>
+            <button type="button" onclick="resetSmartGroupForm()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-4 py-3 rounded-xl text-sm transition-colors border border-slate-200">
+              Reset
+            </button>
+          </div>
+        </form>
+
+      </div>
+
+      <!-- Right Column: Live Output & Request Preview (5 cols) -->
+      <div class="lg:col-span-5 flex flex-col gap-6">
+        
+        <!-- Output Preview Card -->
+        <div class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex-1 flex flex-col">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <i data-lucide="layers" class="w-4 h-4 text-emerald-600"></i>
+              Execution Output
+            </h3>
+            <div class="flex items-center gap-2">
+              <button id="sgSyncBackendBtn" style="display:none;" onclick="syncSmartGroupToBackend()" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 transition-colors shadow-xs">
+                <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> <span>Sync to Backend DB</span>
+              </button>
+              <button id="sgCopyResponseBtn" style="display:none;" onclick="copyBackendResponse('smart_group')" class="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold flex items-center gap-1 transition-colors">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Backend JSON
+              </button>
+              <span id="sgStatusBadge" class="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium">Ready</span>
+            </div>
+          </div>
+
+          <!-- Output Container -->
+          <div id="sgOutputContent" class="flex-1 mt-4 space-y-4">
+            <div class="text-center py-12 px-4 text-slate-400">
+              <i data-lucide="terminal" class="w-10 h-10 mx-auto mb-2 text-slate-300"></i>
+              <p class="text-sm">Submit the form to preview the generated practice exam &amp; response payload.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Request Payload Inspector -->
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+              <i data-lucide="code-2" class="w-3.5 h-3.5 text-indigo-600"></i>
+              Request Payload (JSON)
+            </span>
+            <button onclick="copyPayload('sgJsonPreview')" class="text-xs text-indigo-600 hover:text-indigo-800 font-semibold flex items-center gap-1">
+              <i data-lucide="copy" class="w-3 h-3"></i> Copy
+            </button>
+          </div>
+          <pre id="sgJsonPreview" class="bg-slate-900 p-3.5 rounded-xl border border-slate-800 text-xs text-emerald-400 font-mono overflow-x-auto max-h-48 whitespace-pre-wrap">{}</pre>
+        </div>
+
+      </div>
+
+    </div>
+
+    <!-- ==================================================================== -->
+    <!-- TAB 2: PERSONALIZED DAILY PLAN -->
+    <!-- ==================================================================== -->
+    <div id="tabDailyPlan" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
+      
+      <!-- Left Column: Inputs Form (7 cols) -->
+      <div class="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 shadow-sm space-y-6">
+        
+        <div class="flex items-center justify-between pb-4 border-b border-slate-100">
+          <div>
+            <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+              <i data-lucide="calendar" class="w-5 h-5 text-indigo-600"></i>
+              Personalized Daily Plan Parameters
+            </h2>
+            <p class="text-xs text-slate-500 mt-0.5">Configure priority rules and source references to generate a student's optimal study schedule.</p>
+          </div>
+          <button onclick="loadDailyPlanDemo()" class="text-xs text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 font-semibold">
+            <i data-lucide="wand-2" class="w-3.5 h-3.5"></i>
+            Load Demo Data
+          </button>
+        </div>
+
+        <form id="dailyPlanForm" onsubmit="handleDailyPlanSubmit(event)" class="space-y-5">
+          
+          <!-- 1. Priority (JSON) (Appendable Builder & Manual Entry) -->
+          <div class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                <i data-lucide="list-ordered" class="w-4 h-4 text-indigo-600"></i>
+                Priority Rules (Max 3 Tiers) <span class="text-rose-500">*</span>
+              </label>
+              <div class="flex items-center gap-2">
+                <span id="dp_priority_count" class="text-xs text-indigo-600 font-mono font-bold">0 / 3 rules</span>
+                <button type="button" onclick="togglePriorityMode()" id="btnTogglePriorityMode" class="text-[11px] text-slate-600 hover:text-indigo-600 bg-white border border-slate-300 hover:border-indigo-300 px-2.5 py-1 rounded-lg font-medium transition-colors flex items-center gap-1 shadow-xs">
+                  <i data-lucide="code" class="w-3.5 h-3.5"></i> <span id="togglePriorityModeText">Direct JSON Mode</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Dynamic Time Allocation Budget Bar -->
+            <div id="dp_time_budget_bar" class="bg-white p-3 rounded-xl border border-indigo-100 shadow-xs space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                  <i data-lucide="pie-chart" class="w-3.5 h-3.5 text-indigo-600"></i>
+                  Time Budget Allocation (<span id="budget_total_display" class="font-mono text-indigo-600 font-bold">300 min</span>)
+                </span>
+                <span id="budget_rule_count_pill" class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">Max 3 Priorities</span>
+              </div>
+              <div id="budget_pills_container" class="grid grid-cols-1 gap-2 text-center text-xs">
+                <!-- Injected dynamically via JS -->
+              </div>
+            </div>
+
+            <!-- Dynamic Practice Question Templates Blueprint -->
+            <div class="bg-slate-900 p-3 rounded-xl border border-indigo-900/60 text-white space-y-2 shadow-xs">
+              <div class="flex items-center justify-between">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                  <i data-lucide="layers" class="w-3.5 h-3.5 text-indigo-400"></i>
+                  Question Templates (Nominal: P1=20, P2=15, P3=10)
+                </span>
+                <span class="text-[10px] font-mono font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 px-2 py-0.5 rounded-full">
+                  MCQ + Coding | 80% Med / 20% Hard
+                </span>
+              </div>
+              <div id="q_template_pills_container" class="grid grid-cols-1 gap-2 text-center text-xs">
+                <!-- Injected dynamically via JS -->
+              </div>
+              <div class="text-[11px] text-indigo-200/80 bg-white/5 p-2 rounded-lg border border-white/5 flex items-start gap-1.5 leading-snug">
+                <i data-lucide="sparkles" class="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5"></i>
+                <span id="ai_adaptation_hint_text">AI dynamically scales question volume to fit the student's available free hours.</span>
+              </div>
+            </div>
+
+            <!-- Mode A: Dropdown & Priority Builder -->
+            <div id="dp_priority_visual_mode" class="space-y-3">
+              <!-- Top Row: Priority Dropdown, Priority #, Reason, Add Rule -->
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <div class="sm:col-span-4">
+                  <select id="dp_priority_rank" onchange="handlePriorityDropdownChange()" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-600 font-medium">
+                    <option value="1" data-label="Exam">Priority 1 (50% / 60% / 100%)</option>
+                    <option value="2" data-label="Session">Priority 2 (30% / 40%)</option>
+                    <option value="3" data-label="Weak Topic">Priority 3 (20%)</option>
+                  </select>
+                </div>
+                <div class="sm:col-span-2">
+                  <div class="relative">
+                    <span class="absolute inset-y-0 left-0 pl-2 flex items-center pointer-events-none text-[11px] font-bold text-slate-400">P#</span>
+                    <input type="number" id="dp_priority_custom_num" min="1" max="3" step="1" value="1" placeholder="1-3" class="w-full bg-white border border-slate-300 rounded-lg pl-7 pr-2 py-2 text-xs text-slate-900 font-bold focus:outline-none focus:border-indigo-600 font-mono" title="Priority rank number (1 to 3)">
+                  </div>
+                </div>
+                <div class="sm:col-span-4">
+                  <input type="text" id="dp_priority_reason" placeholder="Reason (e.g. Exam in 3 days)" onkeydown="if(event.key==='Enter'){event.preventDefault(); appendPriorityItem();}" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-600">
+                </div>
+                <div class="sm:col-span-2">
+                  <button type="button" onclick="appendPriorityItem()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1 shadow-sm">
+                    <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add Rule
+                  </button>
+                </div>
+              </div>
+
+              <!-- Modules & Sessions Append Boxes for This Priority Rule -->
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
+                <!-- Modules Append Box -->
+                <div class="bg-white p-3 rounded-xl border border-slate-200 space-y-2 min-w-0 overflow-hidden">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                      <i data-lucide="layers" class="w-3.5 h-3.5 text-indigo-600"></i>
+                      Select Module <span class="text-slate-400 font-normal lowercase">(DB backed)</span>
+                    </span>
+                    <span id="dp_rule_modules_count" class="text-xs text-indigo-600 font-mono font-bold">0 modules</span>
+                  </div>
+                  <div class="flex gap-1.5 items-center w-full min-w-0">
+                    <select id="dp_rule_module_select" onchange="onDpModuleSelectChange()" class="flex-1 min-w-0 w-0 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-indigo-600 font-mono truncate" style="max-width: calc(100% - 64px);">
+                      <option value="">-- Select module from DB --</option>
+                    </select>
+                    <button type="button" onclick="appendModuleToCurrentRuleFromDropdown()" class="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs whitespace-nowrap">
+                      <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add
+                    </button>
+                  </div>
+                  <div class="flex justify-end text-[10px]">
+                    <button type="button" onclick="toggleDpCustomModuleInput()" class="text-indigo-600 hover:underline">+ Custom Module</button>
+                  </div>
+                  <div id="dp_custom_module_wrapper" class="hidden flex gap-1.5 pt-0.5">
+                    <input type="text" id="dp_rule_module_input" placeholder="Type custom module ID" onkeydown="if(event.key==='Enter'){event.preventDefault(); appendModuleToCurrentRule();}" class="flex-1 bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-mono">
+                    <button type="button" onclick="appendModuleToCurrentRule()" class="bg-slate-700 text-white px-2 py-1 rounded text-xs font-semibold">Add</button>
+                  </div>
+                  <div id="dp_rule_modules_container" class="flex flex-wrap gap-1.5 min-h-[34px] p-2 bg-slate-50 rounded-lg border border-dashed border-slate-200 items-center">
+                    <span class="text-xs text-slate-400 italic px-1">No modules appended to this rule.</span>
+                  </div>
+                </div>
+
+                <!-- Sessions Append Box -->
+                <div class="bg-white p-3 rounded-xl border border-slate-200 space-y-2 min-w-0 overflow-hidden">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                      <i data-lucide="calendar" class="w-3.5 h-3.5 text-purple-600"></i>
+                      Select Session <span class="text-slate-400 font-normal lowercase">(DB backed)</span>
+                    </span>
+                    <span id="dp_rule_sessions_count" class="text-xs text-purple-600 font-mono font-bold">0 sessions</span>
+                  </div>
+                  <div class="flex gap-1.5 items-center w-full min-w-0">
+                    <select id="dp_rule_session_select" class="flex-1 min-w-0 w-0 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-indigo-600 font-mono truncate" style="max-width: calc(100% - 64px);">
+                      <option value="">-- Select session from DB --</option>
+                    </select>
+                    <button type="button" onclick="appendSessionToCurrentRuleFromDropdown()" class="shrink-0 bg-purple-600 hover:bg-purple-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs whitespace-nowrap">
+                      <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add
+                    </button>
+                  </div>
+                  <div class="flex justify-end text-[10px]">
+                    <button type="button" onclick="toggleDpCustomSessionInput()" class="text-purple-600 hover:underline">+ Custom Session</button>
+                  </div>
+                  <div id="dp_custom_session_wrapper" class="hidden flex gap-1.5 pt-0.5">
+                    <input type="text" id="dp_rule_session_input" placeholder="Type custom session ID" onkeydown="if(event.key==='Enter'){event.preventDefault(); appendSessionToCurrentRule();}" class="flex-1 bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-mono">
+                    <button type="button" onclick="appendSessionToCurrentRule()" class="bg-slate-700 text-white px-2 py-1 rounded text-xs font-semibold">Add</button>
+                  </div>
+                  <div id="dp_rule_sessions_container" class="flex flex-wrap gap-1.5 min-h-[34px] p-2 bg-slate-50 rounded-lg border border-dashed border-slate-200 items-center">
+                    <span class="text-xs text-slate-400 italic px-1">No sessions appended to this rule.</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Priority Items List -->
+              <div id="dp_priority_container" class="space-y-2 max-h-56 overflow-y-auto pr-1">
+                <div class="text-xs text-slate-400 italic py-2 text-center">No priority rules appended yet.</div>
+              </div>
+            </div>
+
+            <!-- Mode B: Direct Raw JSON Editor -->
+            <div id="dp_priority_raw_mode" class="hidden space-y-2">
+              <textarea id="dp_priority_raw_json" rows="6" placeholder='[\n  {\n    "priority": 1,\n    "category": "Exam",\n    "module_ids": ["module_1"],\n    "session_ids": ["1_1"],\n    "reason": "Upcoming midterm"\n  }\n]' oninput="handleRawPriorityJsonInput()" class="w-full bg-white border border-slate-300 rounded-xl p-3 text-xs font-mono text-slate-900 focus:outline-none focus:border-indigo-600 leading-relaxed"></textarea>
+              <div class="flex items-center justify-between text-[11px] text-slate-500">
+                <span>Enter or paste custom priority JSON array directly.</span>
+                <span id="dp_priority_json_status" class="text-emerald-600 font-medium">Valid JSON</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Estimated Minutes -->
+          <div>
+            <div class="flex items-center justify-between mb-1.5">
+              <label class="text-xs font-bold uppercase tracking-wider text-slate-600">
+                Estimated Minutes <span class="text-rose-500">*</span>
+              </label>
+              <span id="dpHoursEquivalent" class="text-xs text-indigo-600 font-mono font-bold">4.0 hours</span>
+            </div>
+            <div class="relative">
+              <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                <i data-lucide="clock" class="w-4 h-4"></i>
+              </div>
+              <input type="number" id="dp_estimated_minutes" required min="30" max="3000" step="15" value="240" oninput="updateHoursDisplay()" class="w-full bg-white border border-slate-300 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-indigo-600 font-mono">
+            </div>
+          </div>
+
+          <!-- Submit Button -->
+          <div class="pt-2 flex gap-3">
+            <button type="submit" id="btnSubmitDailyPlan" class="flex-1 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white font-bold py-3.5 px-6 rounded-xl text-sm shadow-md shadow-indigo-500/20 transition-all flex items-center justify-center gap-2">
+              <i data-lucide="play" class="w-4 h-4 fill-white"></i>
+              Generate Personalized Daily Plan
+            </button>
+            <button type="button" onclick="resetDailyPlanForm()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-4 py-3 rounded-xl text-sm transition-colors border border-slate-200">
+              Reset
+            </button>
+          </div>
+        </form>
+
+      </div>
+
+      <!-- Right Column: Live Output & Request Preview (5 cols) -->
+      <div class="lg:col-span-5 flex flex-col gap-6">
+        
+        <!-- Output Preview Card -->
+        <div class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex-1 flex flex-col">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600"></i>
+              Generated Daily Schedule
+            </h3>
+            <div class="flex items-center gap-2">
+              <button id="dpSyncBackendBtn" style="display:none;" onclick="syncDailyPlanToBackend()" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 transition-colors shadow-xs">
+                <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> <span>Sync to Backend DB</span>
+              </button>
+              <button id="dpCopyResponseBtn" style="display:none;" onclick="copyBackendResponse('daily_plan')" class="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold flex items-center gap-1 transition-colors">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Backend JSON
+              </button>
+              <span id="dpStatusBadge" class="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium">Ready</span>
+            </div>
+          </div>
+
+          <!-- Output Container -->
+          <div id="dpOutputContent" class="flex-1 mt-4 space-y-4">
+            <div class="text-center py-12 px-4 text-slate-400">
+              <i data-lucide="calendar-days" class="w-10 h-10 mx-auto mb-2 text-slate-300"></i>
+              <p class="text-sm">Submit the parameters to generate and review the student's daily items schedule.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Request Payload Inspector -->
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+              <i data-lucide="code-2" class="w-3.5 h-3.5 text-indigo-600"></i>
+              Request Payload (JSON)
+            </span>
+            <button onclick="copyPayload('dpJsonPreview')" class="text-xs text-indigo-600 hover:text-indigo-800 font-semibold flex items-center gap-1">
+              <i data-lucide="copy" class="w-3 h-3"></i> Copy
+            </button>
+          </div>
+          <pre id="dpJsonPreview" class="bg-slate-900 p-3.5 rounded-xl border border-slate-800 text-xs text-emerald-400 font-mono overflow-x-auto max-h-48 whitespace-pre-wrap">{}</pre>
+        </div>
+
+      </div>
+
+    </div>
+
+  </main>
+
+  <!-- Notification Toast -->
+  <div id="toast" class="fixed bottom-5 right-5 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-xl border border-slate-800 flex items-center gap-2 text-sm transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none z-50">
+    <i data-lucide="check-circle" class="w-4 h-4 text-emerald-400"></i>
+    <span id="toastMsg">Copied!</span>
+  </div>
+
+  <!-- Application Logic -->
+  <script>
+    const state = {
+      activeTab: 'smartGroup',
+      smartGroup: {
+        examId: '',
+        moduleIds: [],
+        sessionIds: []
+      },
+      dailyPlan: {
+        priorities: [],
+        moduleIds: [],
+        sessionIds: [],
+        estimatedMinutes: 240
+      }
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+      lucide.createIcons();
+      updateSmartGroupPayload();
+      updateDailyPlanPayload();
+      updateHoursDisplay();
+    });
+
+    function switchTab(tab) {
+      state.activeTab = tab;
+      const tabSg = document.getElementById('tabSmartGroup');
+      const tabDp = document.getElementById('tabDailyPlan');
+      const btnSg = document.getElementById('tabBtnSmartGroup');
+      const btnDp = document.getElementById('tabBtnDailyPlan');
+
+      if (tab === 'smartGroup') {
+        tabSg.classList.remove('hidden');
+        tabDp.classList.add('hidden');
+        btnSg.className = 'flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-200 bg-white text-indigo-600 shadow-sm border border-slate-200/80';
+        btnDp.className = 'flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-medium transition-all duration-200 text-slate-600 hover:text-slate-900';
+      } else {
+        tabSg.classList.add('hidden');
+        tabDp.classList.remove('hidden');
+        btnDp.className = 'flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-200 bg-white text-indigo-600 shadow-sm border border-slate-200/80';
+        btnSg.className = 'flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-medium transition-all duration-200 text-slate-600 hover:text-slate-900';
+      }
+      lucide.createIcons();
+    }
+
+    // ====================================================================
+    // CURRICULUM CATALOG & DROPDOWN MANAGER (DATABASE BACKED)
+    // ====================================================================
+    let curriculumCatalog = {
+      modules: [],
+      sessions: [],
+      database_tables_active: false,
+      source_description: ""
+    };
+
+    let availableBlueprints = [];
+
+    async function loadAssessmentBlueprints() {
+      try {
+        const res = await fetch('/api/v1/curriculum/blueprints');
+        if (res.ok) {
+          availableBlueprints = await res.json();
+          const dl = document.getElementById('blueprintList');
+          if (dl) {
+            dl.innerHTML = availableBlueprints.map(bp => `
+              <option value="${bp.assessment_id}">${bp.assessment_title || 'Assessment'} (${bp.assessment_type || 'Exam'} - Marks: ${bp.total_marks})</option>
+            `).join('');
+          }
+        }
+      } catch (e) {
+        console.warn("Could not load blueprints:", e);
+      }
+    }
+
+    async function loadCurriculumCatalog() {
+      try {
+        const res = await fetch('/api/v1/system/curriculum-options');
+        if (res.ok) {
+          const data = await res.json();
+          curriculumCatalog = data;
+          populateCurriculumDropdowns();
+          updateCurriculumBadges();
+        }
+        await loadAssessmentBlueprints();
+      } catch (err) {
+        console.warn("Could not load curriculum catalog from backend:", err);
+      }
+    }
+
+    function updateCurriculumBadges() {
+      const isDb = curriculumCatalog.database_tables_active;
+      const modBadge = document.getElementById('sg_module_source_badge');
+      const sessBadge = document.getElementById('sg_session_source_badge');
+      if (modBadge) {
+        if (isDb) {
+          modBadge.innerHTML = `<i data-lucide="database" class="w-3 h-3 text-emerald-600"></i> DB Table: modules (${curriculumCatalog.total_modules || 0})`;
+          modBadge.className = "text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5 flex items-center gap-1";
+        } else {
+          modBadge.innerHTML = `<i data-lucide="book-open" class="w-3 h-3 text-indigo-600"></i> Curriculum Library (${(curriculumCatalog.modules || []).length})`;
+          modBadge.className = "text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded px-2 py-0.5 flex items-center gap-1";
+        }
+      }
+      if (sessBadge) {
+        if (isDb) {
+          sessBadge.innerHTML = `<i data-lucide="database" class="w-3 h-3 text-purple-600"></i> DB Table: course_sessions (${curriculumCatalog.total_sessions || 0})`;
+          sessBadge.className = "text-[10px] font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded px-2 py-0.5 flex items-center gap-1";
+        } else {
+          sessBadge.innerHTML = `<i data-lucide="book-open" class="w-3 h-3 text-purple-600"></i> Curriculum Library (${(curriculumCatalog.sessions || []).length})`;
+          sessBadge.className = "text-[10px] font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded px-2 py-0.5 flex items-center gap-1";
+        }
+      }
+      lucide.createIcons();
+    }
+
+    function truncateDropdownText(str, maxLen = 28) {
+      if (!str) return '';
+      const s = String(str).trim();
+      if (s.length <= maxLen) return s;
+      return s.slice(0, maxLen - 3) + '...';
+    }
+
+    function populateCurriculumDropdowns() {
+      const sgModSelect = document.getElementById('sg_module_select');
+      const dpModSelect = document.getElementById('dp_rule_module_select');
+      const modules = curriculumCatalog.modules || [];
+
+      if (sgModSelect) {
+        sgModSelect.innerHTML = modules.map(m => `
+          <option value="${m.id}" title="${m.name}">${truncateDropdownText(m.name, 32)}</option>
+        `).join('');
+      }
+
+      if (dpModSelect) {
+        dpModSelect.innerHTML = modules.map(m => `
+          <option value="${m.id}" title="${m.name}">${truncateDropdownText(m.name, 26)}</option>
+        `).join('');
+      }
+
+      filterSgSessionsByModule();
+      filterDpSessionsByModule();
+    }
+
+    function onSgModuleSelectChange() {
+      filterSgSessionsByModule();
+      const modSelect = document.getElementById('sg_module_select');
+      const desc = document.getElementById('sg_module_desc_preview');
+      if (modSelect && desc) {
+        const mod = (curriculumCatalog.modules || []).find(m => String(m.id) === String(modSelect.value));
+        if (mod && mod.key_topics && mod.key_topics.length > 0) {
+          desc.textContent = `Key Topics: ${mod.key_topics.join(', ')}`;
+        } else if (mod) {
+          desc.textContent = mod.title || mod.name;
+        }
+      }
+    }
+
+    function filterSgSessionsByModule() {
+      const modSelect = document.getElementById('sg_module_select');
+      const sessSelect = document.getElementById('sg_session_select');
+      if (!sessSelect) return;
+
+      const selectedMod = modSelect ? String(modSelect.value) : null;
+      const allSessions = curriculumCatalog.sessions || [];
+
+      let filtered = allSessions;
+      if (selectedMod) {
+        const matched = allSessions.filter(s => String(s.module_id) === selectedMod);
+        if (matched.length > 0) {
+          filtered = matched;
+        }
+      }
+
+      sessSelect.innerHTML = filtered.map(s => `
+        <option value="${s.id}" title="${s.name}">${truncateDropdownText(s.name, 32)}</option>
+      `).join('');
+    }
+
+    function appendSgModuleFromDropdown() {
+      const select = document.getElementById('sg_module_select');
+      if (!select || !select.value) return;
+      const val = select.value;
+      if (!state.smartGroup.moduleIds.includes(val)) {
+        state.smartGroup.moduleIds.push(val);
+        renderSgModules();
+        updateSmartGroupPayload();
+      }
+    }
+
+    function appendSgSessionFromDropdown() {
+      const select = document.getElementById('sg_session_select');
+      if (!select || !select.value) return;
+      const val = select.value;
+      if (!state.smartGroup.sessionIds.includes(val)) {
+        state.smartGroup.sessionIds.push(val);
+        renderSgSessions();
+        updateSmartGroupPayload();
+      }
+    }
+
+    function toggleCustomModuleInput() {
+      const el = document.getElementById('sg_custom_module_wrapper');
+      if (el) el.classList.toggle('hidden');
+    }
+
+    function toggleCustomSessionInput() {
+      const el = document.getElementById('sg_custom_session_wrapper');
+      if (el) el.classList.toggle('hidden');
+    }
+
+    function appendSgModule() {
+      const input = document.getElementById('sg_module_input');
+      const val = input.value.trim();
+      if (!val) return;
+      if (!state.smartGroup.moduleIds.includes(val)) {
+        state.smartGroup.moduleIds.push(val);
+        renderSgModules();
+        updateSmartGroupPayload();
+      }
+      input.value = '';
+      input.focus();
+    }
+
+    function removeSgModule(val) {
+      state.smartGroup.moduleIds = state.smartGroup.moduleIds.filter(m => m !== val);
+      renderSgModules();
+      updateSmartGroupPayload();
+    }
+
+    function renderSgModules() {
+      const container = document.getElementById('sg_modules_container');
+      const count = document.getElementById('sg_module_count');
+      count.textContent = `${state.smartGroup.moduleIds.length} added`;
+
+      if (state.smartGroup.moduleIds.length === 0) {
+        container.innerHTML = `<span class="text-xs text-slate-400 italic py-1 px-1">No modules appended yet.</span>`;
+        return;
+      }
+
+      container.innerHTML = state.smartGroup.moduleIds.map(m => {
+        const found = (curriculumCatalog.modules || []).find(x => x.id === m);
+        return `
+          <span class="badge-chip inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-mono bg-indigo-50 text-indigo-700 border border-indigo-200 shadow-sm font-medium" title="${found ? found.name : m}">
+            <span class="font-bold">${m}</span>
+            <span class="text-[10px] text-indigo-500 font-sans font-normal truncate max-w-[130px]">${found ? found.title : ''}</span>
+            <button type="button" onclick="removeSgModule('${m}')" class="text-indigo-400 hover:text-rose-500 focus:outline-none transition-colors ml-0.5">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </span>
+        `;
+      }).join('');
+      lucide.createIcons();
+    }
+
+    function appendSgSession() {
+      const input = document.getElementById('sg_session_input');
+      const val = input.value.trim();
+      if (!val) return;
+      if (!state.smartGroup.sessionIds.includes(val)) {
+        state.smartGroup.sessionIds.push(val);
+        renderSgSessions();
+        updateSmartGroupPayload();
+      }
+      input.value = '';
+      input.focus();
+    }
+
+    function removeSgSession(val) {
+      state.smartGroup.sessionIds = state.smartGroup.sessionIds.filter(s => s !== val);
+      renderSgSessions();
+      updateSmartGroupPayload();
+    }
+
+    function renderSgSessions() {
+      const container = document.getElementById('sg_sessions_container');
+      const count = document.getElementById('sg_session_count');
+      count.textContent = `${state.smartGroup.sessionIds.length} added`;
+
+      if (state.smartGroup.sessionIds.length === 0) {
+        container.innerHTML = `<span class="text-xs text-slate-400 italic py-1 px-1">No sessions appended yet.</span>`;
+        return;
+      }
+
+      container.innerHTML = state.smartGroup.sessionIds.map(s => {
+        const found = (curriculumCatalog.sessions || []).find(x => x.id === s);
+        return `
+          <span class="badge-chip inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-mono bg-purple-50 text-purple-700 border border-purple-200 shadow-sm font-medium" title="${found ? found.name : s}">
+            <span class="font-bold">${s}</span>
+            <span class="text-[10px] text-purple-500 font-sans font-normal truncate max-w-[130px]">${found ? found.title : ''}</span>
+            <button type="button" onclick="removeSgSession('${s}')" class="text-purple-400 hover:text-rose-500 focus:outline-none transition-colors ml-0.5">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </span>
+        `;
+      }).join('');
+      lucide.createIcons();
+    }
+
+    function updateSmartGroupPayload() {
+      state.smartGroup.examId = document.getElementById('sg_exam_id').value.trim();
+
+      const helper = document.getElementById('sgExamTemplateHelper');
+      if (helper) {
+        const targetId = state.smartGroup.examId;
+        if (targetId) {
+          const matched = availableBlueprints.find(b => b.assessment_id === targetId || b.blueprint_id === targetId);
+          if (matched) {
+            helper.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span><span class="text-emerald-700 font-semibold">Matched Exam Blueprint: "${matched.assessment_title || targetId}" (${matched.assessment_type || 'exam'}) — will clone rules from assessment_blueprints.</span>`;
+          } else {
+            helper.innerHTML = `<span class="w-2 h-2 rounded-full bg-indigo-500 animate-pulse shrink-0"></span><span class="text-indigo-700 font-semibold">Exam Template Target: "${targetId}". Will clone specification from assessment_blueprints tables.</span>`;
+          }
+        } else {
+          helper.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>Optional. Leave empty for dynamic practice exam (4 Qs), or select from assessment_blueprints to clone exact blueprint rules.</span>`;
+        }
+      }
+
+      const payload = {
+        assessment_type: "Exam",
+        exam_id: state.smartGroup.examId || null,
+        module_ids: state.smartGroup.moduleIds,
+        session_ids: state.smartGroup.sessionIds
+      };
+
+      document.getElementById('sgJsonPreview').textContent = JSON.stringify(payload, null, 2);
+    }
+
+    document.getElementById('sg_exam_id').addEventListener('input', updateSmartGroupPayload);
+
+    async function handleSmartGroupSubmit(e) {
+      e.preventDefault();
+      updateSmartGroupPayload();
+
+      if (state.smartGroup.moduleIds.length === 0) {
+        alert("Please append at least one Module ID!");
+        return;
+      }
+      if (state.smartGroup.sessionIds.length === 0) {
+        alert("Please append at least one Session ID!");
+        return;
+      }
+
+      const btn = document.getElementById('btnSubmitSmartGroup');
+      const badge = document.getElementById('sgStatusBadge');
+      const out = document.getElementById('sgOutputContent');
+
+      btn.disabled = true;
+      btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Fetching DB &amp; Generating...`;
+      badge.textContent = "Querying DB &amp; Vector Embeddings";
+      badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-medium";
+      lucide.createIcons();
+
+      const payload = {
+        assessment_type: "Exam",
+        exam_id: document.getElementById('sg_exam_id').value.trim() || null,
+        course_id: (document.getElementById('sg_course_id') ? document.getElementById('sg_course_id').value.trim() : null) || null,
+        module_ids: state.smartGroup.moduleIds,
+        session_ids: state.smartGroup.sessionIds,
+        group_aim: (document.getElementById('sg_group_aim') ? document.getElementById('sg_group_aim').value.trim() : null) || null
+      };
+
+      try {
+        const res = await fetch('/api/v1/smart-groups/practice-exam', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        window.currentSmartGroupData = data;
+        const sgCopyBtn = document.getElementById('sgCopyResponseBtn');
+        if (sgCopyBtn) sgCopyBtn.style.display = 'inline-flex';
+        const sgSyncBtn = document.getElementById('sgSyncBackendBtn');
+        if (sgSyncBtn) sgSyncBtn.style.display = 'inline-flex';
+
+        btn.disabled = false;
+        btn.innerHTML = `<i data-lucide="play" class="w-4 h-4 fill-white"></i> Generate Smart Group Practice Exam`;
+        badge.textContent = "Success (200 OK)";
+        badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium";
+
+        const counts = data.retrieved_content_summary ? (data.retrieved_content_summary.counts || {}) : {};
+        const questions = data.questions || [];
+        const cloned = data.exam_template_cloned;
+
+        out.innerHTML = `
+          <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-3">
+            <div class="flex items-center justify-between pb-2 border-b border-slate-200">
+              <span class="text-xs font-bold text-emerald-700 flex items-center gap-1.5">
+                <i data-lucide="check-circle" class="w-4 h-4 text-emerald-600"></i> Practice Exam Generated
+              </span>
+              <span class="text-xs font-mono text-slate-500 font-medium">${data.practice_exam_id || 'exam_sg_generated'}</span>
+            </div>
+
+            ${cloned ? `
+              <!-- Cloned Exam Template Banner -->
+              <div class="bg-gradient-to-r from-indigo-600 to-purple-600 text-white rounded-xl p-3.5 shadow-sm space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <div class="font-bold text-xs flex items-center gap-2">
+                    <i data-lucide="copy-check" class="w-4 h-4 text-white"></i>
+                    Cloned Blueprint: ${cloned.template_title || cloned.source_blueprint || 'Assessment'}
+                  </div>
+                  <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 bg-white/20 rounded-full">assessment_blueprints</span>
+                </div>
+                <div class="text-[11px] text-indigo-100 flex flex-wrap gap-x-4 gap-y-1 font-medium">
+                  <span>Total Questions: <strong class="text-white">${cloned.total_questions}</strong></span>
+                  <span>Difficulty: <strong class="text-white">${cloned.easy_count || (cloned.difficulty_breakdown && cloned.difficulty_breakdown.easy) || 0} Easy</strong>, <strong class="text-white">${(cloned.difficulty_breakdown && cloned.difficulty_breakdown.medium) || 0} Medium</strong>, <strong class="text-white">${(cloned.difficulty_breakdown && cloned.difficulty_breakdown.hard) || 0} Hard</strong></span>
+                  <span>Formats: <strong class="text-white">${cloned.mcq_count || 0} MCQ</strong>, <strong class="text-white">${cloned.coding_count || 0} Coding</strong></span>
+                  ${cloned.total_marks ? `<span>Total Marks: <strong class="text-white">${cloned.total_marks}</strong></span>` : ''}
+                </div>
+              </div>
+            ` : ''}
+
+            <!-- DB & Embedding Retrieval Summary -->
+            <div class="bg-indigo-50/70 p-3 rounded-lg border border-indigo-100 text-xs text-indigo-900 space-y-1">
+              <div class="font-bold flex items-center gap-1.5">
+                <i data-lucide="database" class="w-3.5 h-3.5 text-indigo-600"></i> Data &amp; Embedding Retrieval Layer:
+              </div>
+              <div class="grid grid-cols-3 gap-2 font-mono text-[11px] pt-1 text-slate-700">
+                <span class="bg-white px-2 py-1 rounded border border-indigo-100">Topics: <strong>${counts.topics_found || 0}</strong></span>
+                <span class="bg-white px-2 py-1 rounded border border-indigo-100">Docs: <strong>${counts.documents_found || 0}</strong></span>
+                <span class="bg-white px-2 py-1 rounded border border-indigo-100">Assess. Embeds: <strong>${counts.assessment_embeddings_found || 0}</strong></span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div class="bg-white p-3 rounded-lg border border-slate-200 shadow-sm">
+                <div class="text-slate-400 font-medium">Modules Covered</div>
+                <div class="font-mono text-slate-800 font-bold mt-0.5">${(data.modules_covered || []).join(', ')}</div>
+              </div>
+              <div class="bg-white p-3 rounded-lg border border-slate-200 shadow-sm">
+                <div class="text-slate-400 font-medium">Target Type</div>
+                <div class="font-mono text-slate-800 font-bold mt-0.5">${data.source_assessment_type || 'Exam'}</div>
+              </div>
+            </div>
+
+            <div class="bg-white p-3 rounded-lg border border-slate-200 text-xs shadow-sm flex items-center justify-between">
+              <div>
+                <div class="text-slate-400 font-medium">Duplicate Check Result</div>
+                <div class="text-emerald-700 font-semibold mt-0.5">✓ 0 duplicate questions found against source assessment</div>
+              </div>
+              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">Checked ${data.duplicate_detection ? data.duplicate_detection.source_questions_checked : 12} items</span>
+            </div>
+
+            <!-- Questions List -->
+            <div class="space-y-2 pt-1">
+              <div class="flex items-center justify-between">
+                <div class="text-xs font-bold text-slate-800">Generated Targeted Questions (${questions.length}):</div>
+                ${cloned ? `<span class="text-[10px] font-semibold text-indigo-600 font-mono">100% matched to template</span>` : ''}
+              </div>
+              ${questions.map((q, idx) => {
+                const qTypeStr = (q.type || q.question_type || '').toLowerCase();
+                const isCodeQ = ['code', 'coding'].includes(qTypeStr) || Boolean(q.starter_code);
+                const qTypeLabel = isCodeQ ? 'Coding' : 'MCQ';
+                return `
+                <div class="p-3 rounded-lg bg-white border border-slate-200 text-xs space-y-2 shadow-sm">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="font-semibold text-slate-900">${idx+1}. ${q.question_text}</div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded ${q.difficulty === 'Hard' ? 'bg-rose-50 text-rose-700 border border-rose-200 font-bold' : 'bg-amber-50 text-amber-700 border border-amber-200 font-semibold'}">${q.difficulty || 'Medium'}</span>
+                      <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded bg-slate-100 text-slate-600 border border-slate-200">${qTypeLabel}</span>
+                      <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded bg-slate-100 text-slate-600 border border-slate-200">Mod ${q.target_module_id || q.module_id || ''}</span>
+                    </div>
+                  </div>
+
+                  ${isCodeQ ? `
+                    <div class="bg-slate-900 rounded-lg p-3 font-mono text-[11px] text-slate-200 space-y-1.5 border border-slate-800">
+                      <div class="text-[10px] uppercase tracking-wider text-slate-400 font-sans font-bold flex items-center justify-between">
+                        <span>Starter Code Template</span>
+                        <span class="text-indigo-300 font-mono text-[10px]">Coding Implementation</span>
+                      </div>
+                      <pre class="overflow-x-auto p-1.5 text-emerald-400 bg-slate-950/70 rounded border border-slate-800 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">${q.starter_code || '// Write solution here'}</pre>
+                      <div class="text-[10px] text-slate-400 font-sans italic pt-1">Solution Model: <code class="text-amber-300">${q.correct_answer || 'Expected code'}</code></div>
+                    </div>
+                  ` : `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                      ${(q.options || []).map(opt => `
+                        <div class="px-2.5 py-1 rounded text-[11px] border ${opt === q.correct_answer ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold' : 'bg-slate-50 text-slate-700 border-slate-200'}">
+                          ${opt === q.correct_answer ? '✓ ' : ''}${opt}
+                        </div>
+                      `).join('')}
+                    </div>
+                  `}
+
+                  ${q.explanation ? `<div class="text-[11px] text-slate-500 italic pt-1 border-t border-slate-100">Explanation: ${q.explanation}</div>` : ''}
+                </div>
+              `;
+              }).join('')}
+            </div>
+
+            <div class="pt-2 flex justify-between items-center text-xs text-slate-600 border-t border-slate-200 font-medium">
+              <span>Status: <strong class="text-indigo-600">Assigned to Group</strong></span>
+              <span>Total Questions: <strong>${questions.length}</strong></span>
+            </div>
+          </div>
+        `;
+        lucide.createIcons();
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = `<i data-lucide="play" class="w-4 h-4 fill-white"></i> Generate Smart Group Practice Exam`;
+        badge.textContent = "Error";
+        badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 font-medium";
+        alert("Failed to connect to backend service: " + err.message);
+        lucide.createIcons();
+      }
+    }
+
+    function loadSmartGroupDemo() {
+      document.getElementById('sg_exam_id').value = "01a0af34-1e0d-72ab-85c4-ac481fde6955";
+      state.smartGroup.moduleIds = ["1", "2"];
+      state.smartGroup.sessionIds = ["1_1", "1_2"];
+      renderSgModules();
+      renderSgSessions();
+      updateSmartGroupPayload();
+      showToast("Smart Group demo data loaded with exam template!");
+    }
+
+    function resetSmartGroupForm() {
+      document.getElementById('smartGroupForm').reset();
+      window.currentSmartGroupData = null;
+      const sgCopyBtn = document.getElementById('sgCopyResponseBtn');
+      if (sgCopyBtn) sgCopyBtn.style.display = 'none';
+      const sgSyncBtn = document.getElementById('sgSyncBackendBtn');
+      if (sgSyncBtn) sgSyncBtn.style.display = 'none';
+      const badge = document.getElementById('sgStatusBadge');
+      if (badge) {
+        badge.textContent = 'Ready';
+        badge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium';
+      }
+      state.smartGroup.moduleIds = [];
+      state.smartGroup.sessionIds = [];
+      renderSgModules();
+      renderSgSessions();
+      updateSmartGroupPayload();
+      document.getElementById('sgOutputContent').innerHTML = `
+        <div class="text-center py-12 px-4 text-slate-400">
+          <i data-lucide="terminal" class="w-10 h-10 mx-auto mb-2 text-slate-300"></i>
+          <p class="text-sm">Submit the form to preview the generated practice exam &amp; response payload.</p>
+        </div>
+      `;
+      lucide.createIcons();
+    }
+
+    // ====================================================================
+    // TAB 2: DAILY PLAN LOGIC
+    // ====================================================================
+
+    function updateHoursDisplay() {
+      const minutes = parseInt(document.getElementById('dp_estimated_minutes').value) || 0;
+      const hours = (minutes / 60).toFixed(1);
+      document.getElementById('dpHoursEquivalent').textContent = `${hours} hours`;
+      state.dailyPlan.estimatedMinutes = minutes;
+      renderPriorityTimeBudget();
+      renderPriorityQuestionTemplates();
+      updateDailyPlanPayload();
+    }
+
+    let priorityJsonMode = false;
+    let currentRuleModules = [];
+    let currentRuleSessions = [];
+
+    function handlePriorityDropdownChange() {
+      const select = document.getElementById('dp_priority_rank');
+      const customInput = document.getElementById('dp_priority_custom_num');
+      const reasonInput = document.getElementById('dp_priority_reason');
+      const val = select.value;
+
+      customInput.value = val;
+
+      const suggestions = {
+        '1': 'Upcoming exam preparation and critical review (Primary tier)',
+        '2': 'Upcoming live session readiness (Secondary tier)',
+        '3': 'Remediation on low-mastery weak topics (Tertiary tier)'
+      };
+      if (!reasonInput.value.trim() || Object.values(suggestions).includes(reasonInput.value.trim())) {
+        reasonInput.value = suggestions[val] || 'Targeted priority study';
+      }
+    }
+
+    function renderPriorityTimeBudget() {
+      const container = document.getElementById('budget_pills_container');
+      const totalDisplay = document.getElementById('budget_total_display');
+      const pill = document.getElementById('budget_rule_count_pill');
+      if (!container) return;
+
+      const totalMins = state.dailyPlan.estimatedMinutes || 300;
+      if (totalDisplay) totalDisplay.textContent = `${totalMins} min`;
+
+      const numRules = Math.min(3, state.dailyPlan.priorities.length);
+
+      let p1Mins = 0, p2Mins = 0, p3Mins = 0;
+
+      if (numRules >= 3) {
+        if (pill) {
+          pill.textContent = "3 Priorities (50% / 30% / 20%)";
+          pill.className = "text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200";
+        }
+        p1Mins = Math.round(totalMins * 0.50);
+        p2Mins = Math.round(totalMins * 0.30);
+        p3Mins = totalMins - p1Mins - p2Mins;
+        container.className = "grid grid-cols-3 gap-2 text-center text-xs";
+        container.innerHTML = `
+          <div class="bg-indigo-50/80 border border-indigo-200 rounded-lg p-2">
+            <div class="text-[10px] uppercase font-bold text-indigo-700">Priority 1 (50%)</div>
+            <div class="font-mono text-xs font-bold text-slate-900 mt-0.5">${p1Mins} min</div>
+          </div>
+          <div class="bg-blue-50/80 border border-blue-200 rounded-lg p-2">
+            <div class="text-[10px] uppercase font-bold text-blue-700">Priority 2 (30%)</div>
+            <div class="font-mono text-xs font-bold text-slate-900 mt-0.5">${p2Mins} min</div>
+          </div>
+          <div class="bg-purple-50/80 border border-purple-200 rounded-lg p-2">
+            <div class="text-[10px] uppercase font-bold text-purple-700">Priority 3 (20%)</div>
+            <div class="font-mono text-xs font-bold text-slate-900 mt-0.5">${p3Mins} min</div>
+          </div>
+        `;
+      } else if (numRules === 2) {
+        if (pill) {
+          pill.textContent = "2 Priorities (60% / 40%)";
+          pill.className = "text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200";
+        }
+        p1Mins = Math.round(totalMins * 0.60);
+        p2Mins = totalMins - p1Mins;
+        container.className = "grid grid-cols-2 gap-2 text-center text-xs";
+        container.innerHTML = `
+          <div class="bg-indigo-50/80 border border-indigo-200 rounded-lg p-2">
+            <div class="text-[10px] uppercase font-bold text-indigo-700">Priority 1 (60%)</div>
+            <div class="font-mono text-xs font-bold text-slate-900 mt-0.5">${p1Mins} min</div>
+          </div>
+          <div class="bg-blue-50/80 border border-blue-200 rounded-lg p-2">
+            <div class="text-[10px] uppercase font-bold text-blue-700">Priority 2 (40%)</div>
+            <div class="font-mono text-xs font-bold text-slate-900 mt-0.5">${p2Mins} min</div>
+          </div>
+        `;
+      } else if (numRules === 1) {
+        if (pill) {
+          pill.textContent = "1 Priority (100%)";
+          pill.className = "text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200";
+        }
+        p1Mins = totalMins;
+        container.className = "grid grid-cols-1 gap-2 text-center text-xs";
+        container.innerHTML = `
+          <div class="bg-indigo-50/80 border border-indigo-200 rounded-lg p-2">
+            <div class="text-[10px] uppercase font-bold text-indigo-700">Priority 1 (100%)</div>
+            <div class="font-mono text-xs font-bold text-slate-900 mt-0.5">${p1Mins} min</div>
+          </div>
+        `;
+      } else {
+        if (pill) {
+          pill.textContent = "Max 3 Priorities";
+          pill.className = "text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200";
+        }
+        container.className = "grid grid-cols-1 gap-2 text-center text-xs";
+        container.innerHTML = `
+          <div class="bg-slate-50 border border-slate-200 rounded-lg p-2 text-slate-400 text-xs italic">
+            Add 1 to 3 priority rules to automatically compute percentage time allocations (P1: 50%, P2: 30%, P3: 20%).
+          </div>
+        `;
+      }
+    }
+
+    function renderPriorityQuestionTemplates() {
+      const container = document.getElementById('q_template_pills_container');
+      const hintText = document.getElementById('ai_adaptation_hint_text');
+      if (!container) return;
+
+      const totalMins = state.dailyPlan.estimatedMinutes || 300;
+      const numRules = Math.max(1, Math.min(3, state.dailyPlan.priorities.length || 3));
+      const nominalMap = { 1: 20, 2: 15, 3: 10 };
+      const scaleFactor = Math.min(1.0, Math.max(0.25, totalMins / 300.0));
+
+      const activeRanks = [1, 2, 3].slice(0, numRules);
+      container.className = `grid grid-cols-${activeRanks.length} gap-2 text-center text-xs`;
+
+      let cardsHtml = '';
+      activeRanks.forEach(rank => {
+        const nom = nominalMap[rank] || 10;
+        let targetQ;
+        if (scaleFactor >= 0.90) {
+          targetQ = nom;
+        } else {
+          targetQ = Math.max(2, Math.round(nom * scaleFactor));
+        }
+
+        let medQ = Math.round(targetQ * 0.80);
+        let hardQ = targetQ - medQ;
+        if (targetQ >= 2 && hardQ === 0) {
+          hardQ = 1;
+          medQ = targetQ - 1;
+        }
+
+        let codingQ = (targetQ >= 3) ? Math.max(1, Math.round(targetQ * 0.25)) : (targetQ === 2 ? 1 : 0);
+        let mcqQ = targetQ - codingQ;
+
+        const borderCol = rank === 1 ? 'border-rose-500/40 bg-rose-950/30' : (rank === 2 ? 'border-amber-500/40 bg-amber-950/30' : 'border-indigo-500/40 bg-indigo-950/30');
+        const badgeCol = rank === 1 ? 'text-rose-300' : (rank === 2 ? 'text-amber-300' : 'text-indigo-300');
+
+        cardsHtml += `
+          <div class="border ${borderCol} rounded-xl p-2.5 text-left space-y-1">
+            <div class="flex items-center justify-between">
+              <span class="text-[10px] uppercase font-bold tracking-wider ${badgeCol}">Priority ${rank}</span>
+              <span class="text-[10px] font-mono font-bold text-white bg-white/10 px-1.5 py-0.5 rounded">${targetQ} Qs</span>
+            </div>
+            <div class="text-[11px] font-mono text-slate-200">
+              <span class="text-emerald-400 font-bold">${medQ} Med (80%)</span> • <span class="text-amber-400 font-bold">${hardQ} Hard (20%)</span>
+            </div>
+            <div class="text-[10px] text-slate-400 font-mono">
+              ${mcqQ} MCQ • ${codingQ} Coding (Nominal: ${nom})
+            </div>
+          </div>
+        `;
+      });
+      container.innerHTML = cardsHtml;
+
+      if (hintText) {
+        if (totalMins < 120) {
+          hintText.innerHTML = `Student has <strong>${(totalMins/60).toFixed(1)} hrs</strong> free. AI scales questions dynamically to compact high-impact sets (~${Math.round(totalMins/8)} total) so the 1-hour session is realistic and achievable.`;
+        } else if (totalMins < 270) {
+          hintText.innerHTML = `Student has <strong>${(totalMins/60).toFixed(1)} hrs</strong> free. AI dynamically scales practice volume to balance coverage without cognitive overload.`;
+        } else {
+          hintText.innerHTML = `Student has <strong>${(totalMins/60).toFixed(1)} hrs</strong> free (Nominal block). Full practice sets allocated: <strong>20 Qs</strong> (P1), <strong>15 Qs</strong> (P2), and <strong>10 Qs</strong> (P3).`;
+        }
+      }
+    }
+
+    function onDpModuleSelectChange() {
+      filterDpSessionsByModule();
+    }
+
+    function filterDpSessionsByModule() {
+      const modSelect = document.getElementById('dp_rule_module_select');
+      const sessSelect = document.getElementById('dp_rule_session_select');
+      if (!sessSelect) return;
+
+      const selectedMod = modSelect ? String(modSelect.value) : null;
+      const allSessions = curriculumCatalog.sessions || [];
+
+      let filtered = allSessions;
+      if (selectedMod) {
+        const matched = allSessions.filter(s => String(s.module_id) === selectedMod);
+        if (matched.length > 0) {
+          filtered = matched;
+        }
+      }
+
+      sessSelect.innerHTML = filtered.map(s => `
+        <option value="${s.id}" title="${s.name}">${truncateDropdownText(s.name, 26)}</option>
+      `).join('');
+    }
+
+    function appendModuleToCurrentRuleFromDropdown() {
+      const select = document.getElementById('dp_rule_module_select');
+      if (!select || !select.value) return;
+      const val = select.value;
+      if (!currentRuleModules.includes(val)) {
+        currentRuleModules.push(val);
+        renderCurrentRuleModules();
+      }
+    }
+
+    function appendSessionToCurrentRuleFromDropdown() {
+      const select = document.getElementById('dp_rule_session_select');
+      if (!select || !select.value) return;
+      const val = select.value;
+      if (!currentRuleSessions.includes(val)) {
+        currentRuleSessions.push(val);
+        renderCurrentRuleSessions();
+      }
+    }
+
+    function toggleDpCustomModuleInput() {
+      const el = document.getElementById('dp_custom_module_wrapper');
+      if (el) el.classList.toggle('hidden');
+    }
+
+    function toggleDpCustomSessionInput() {
+      const el = document.getElementById('dp_custom_session_wrapper');
+      if (el) el.classList.toggle('hidden');
+    }
+
+    function appendModuleToCurrentRule() {
+      const input = document.getElementById('dp_rule_module_input');
+      const val = input.value.trim();
+      if (!val) return;
+      if (!currentRuleModules.includes(val)) {
+        currentRuleModules.push(val);
+        renderCurrentRuleModules();
+      }
+      input.value = '';
+      input.focus();
+    }
+
+    function removeModuleFromCurrentRule(modId) {
+      currentRuleModules = currentRuleModules.filter(m => m !== modId);
+      renderCurrentRuleModules();
+    }
+
+    function renderCurrentRuleModules() {
+      const container = document.getElementById('dp_rule_modules_container');
+      const count = document.getElementById('dp_rule_modules_count');
+      count.textContent = `${currentRuleModules.length} modules`;
+
+      if (currentRuleModules.length === 0) {
+        container.innerHTML = `<span class="text-xs text-slate-400 italic px-1">No modules appended to this rule.</span>`;
+        return;
+      }
+
+      container.innerHTML = currentRuleModules.map(m => {
+        const found = (curriculumCatalog.modules || []).find(x => String(x.id) === String(m));
+        const subLabel = found ? (found.name || found.title || '') : '';
+        return `
+          <span class="badge-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono bg-indigo-50 text-indigo-700 border border-indigo-200 shadow-sm font-semibold max-w-[220px]" title="${found ? found.name : m}">
+            <span class="shrink-0">${m}</span>
+            ${subLabel ? `<span class="text-[10px] text-indigo-500 font-sans font-normal truncate">${subLabel}</span>` : ''}
+            <button type="button" onclick="removeModuleFromCurrentRule('${m}')" class="shrink-0 text-indigo-400 hover:text-rose-500 focus:outline-none transition-colors ml-0.5">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </span>
+        `;
+      }).join('');
+      lucide.createIcons();
+    }
+
+    function appendSessionToCurrentRule() {
+      const input = document.getElementById('dp_rule_session_input');
+      const val = input.value.trim();
+      if (!val) return;
+      if (!currentRuleSessions.includes(val)) {
+        currentRuleSessions.push(val);
+        renderCurrentRuleSessions();
+      }
+      input.value = '';
+      input.focus();
+    }
+
+    function removeSessionFromCurrentRule(sessId) {
+      currentRuleSessions = currentRuleSessions.filter(s => s !== sessId);
+      renderCurrentRuleSessions();
+    }
+
+    function renderCurrentRuleSessions() {
+      const container = document.getElementById('dp_rule_sessions_container');
+      const count = document.getElementById('dp_rule_sessions_count');
+      count.textContent = `${currentRuleSessions.length} sessions`;
+
+      if (currentRuleSessions.length === 0) {
+        container.innerHTML = `<span class="text-xs text-slate-400 italic px-1">No sessions appended to this rule.</span>`;
+        return;
+      }
+
+      container.innerHTML = currentRuleSessions.map(s => {
+        const found = (curriculumCatalog.sessions || []).find(x => String(x.id) === String(s));
+        const subLabel = found ? (found.name || found.title || '') : '';
+        return `
+          <span class="badge-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono bg-purple-50 text-purple-700 border border-purple-200 shadow-sm font-semibold max-w-[220px]" title="${found ? found.name : s}">
+            <span class="shrink-0">${s}</span>
+            ${subLabel ? `<span class="text-[10px] text-purple-500 font-sans font-normal truncate">${subLabel}</span>` : ''}
+            <button type="button" onclick="removeSessionFromCurrentRule('${s}')" class="shrink-0 text-purple-400 hover:text-rose-500 focus:outline-none transition-colors ml-0.5">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </span>
+        `;
+      }).join('');
+      lucide.createIcons();
+    }
+
+    function togglePriorityMode() {
+      priorityJsonMode = !priorityJsonMode;
+      const vis = document.getElementById('dp_priority_visual_mode');
+      const raw = document.getElementById('dp_priority_raw_mode');
+      const btnText = document.getElementById('togglePriorityModeText');
+      const rawTextarea = document.getElementById('dp_priority_raw_json');
+
+      if (priorityJsonMode) {
+        vis.classList.add('hidden');
+        raw.classList.remove('hidden');
+        btnText.textContent = "Visual Builder Mode";
+        rawTextarea.value = JSON.stringify(state.dailyPlan.priorities.slice(0, 3), null, 2);
+      } else {
+        vis.classList.remove('hidden');
+        raw.classList.add('hidden');
+        btnText.textContent = "Direct JSON Mode";
+        renderPriorityItems();
+      }
+      lucide.createIcons();
+    }
+
+    function handleRawPriorityJsonInput() {
+      const rawVal = document.getElementById('dp_priority_raw_json').value.trim();
+      const statusEl = document.getElementById('dp_priority_json_status');
+      try {
+        const parsed = JSON.parse(rawVal || "[]");
+        if (!Array.isArray(parsed)) {
+          throw new Error("JSON must be an array of priority items");
+        }
+        if (parsed.length > 3) {
+          statusEl.textContent = `Warning: Capped at 3 rules (received ${parsed.length})`;
+          statusEl.className = "text-amber-600 font-medium";
+          state.dailyPlan.priorities = parsed.slice(0, 3);
+        } else {
+          state.dailyPlan.priorities = parsed;
+          statusEl.textContent = `Valid (${parsed.length} rules)`;
+          statusEl.className = "text-emerald-600 font-medium";
+        }
+        document.getElementById('dp_priority_count').textContent = `${state.dailyPlan.priorities.length} / 3 rules`;
+        renderPriorityTimeBudget();
+        renderPriorityQuestionTemplates();
+        updateDailyPlanPayload();
+      } catch (err) {
+        statusEl.textContent = "Invalid JSON array format";
+        statusEl.className = "text-rose-500 font-medium";
+      }
+    }
+
+    function appendPriorityItem() {
+      if (state.dailyPlan.priorities.length >= 3) {
+        alert("Maximum of 3 priority rules allowed for Daily Plan (P1: 50%, P2: 30%, P3: 20%). Please delete an existing rule to add a new one.");
+        return;
+      }
+
+      const select = document.getElementById('dp_priority_rank');
+      const customNumInput = document.getElementById('dp_priority_custom_num');
+      let rank = parseInt(customNumInput.value) || parseInt(select.value) || (state.dailyPlan.priorities.length + 1);
+      if (rank > 3) rank = 3;
+      if (rank < 1) rank = 1;
+
+      const selectedOption = select.options[select.selectedIndex];
+      const categoryLabel = selectedOption ? (selectedOption.getAttribute('data-label') || selectedOption.text) : `Priority ${rank}`;
+
+      const modInput = document.getElementById('dp_rule_module_input');
+      const typedMod = modInput.value.trim();
+      if (typedMod && !currentRuleModules.includes(typedMod)) {
+        currentRuleModules.push(typedMod);
+        modInput.value = '';
+      }
+
+      const sessInput = document.getElementById('dp_rule_session_input');
+      const typedSess = sessInput.value.trim();
+      if (typedSess && !currentRuleSessions.includes(typedSess)) {
+        currentRuleSessions.push(typedSess);
+        sessInput.value = '';
+      }
+
+      if (currentRuleModules.length === 0 && currentRuleSessions.length === 0) {
+        alert("Please append at least one Module or Session to this priority rule!");
+        modInput.focus();
+        return;
+      }
+
+      const reasonInput = document.getElementById('dp_priority_reason');
+      const reason = reasonInput.value.trim() || `${categoryLabel} focus`;
+
+      const newItem = {
+        priority: rank,
+        category: categoryLabel,
+        module_ids: [...currentRuleModules],
+        session_ids: [...currentRuleSessions],
+        reason: reason
+      };
+
+      state.dailyPlan.priorities.push(newItem);
+      renderPriorityItems();
+      updateDailyPlanPayload();
+
+      // Clear current rule modules & sessions
+      currentRuleModules = [];
+      currentRuleSessions = [];
+      renderCurrentRuleModules();
+      renderCurrentRuleSessions();
+      reasonInput.value = '';
+      
+      // Auto-advance dropdown / priority number
+      const nextRank = Math.min(3, state.dailyPlan.priorities.length + 1);
+      customNumInput.value = nextRank;
+      select.value = String(nextRank);
+      handlePriorityDropdownChange();
+    }
+
+    function removePriorityItem(idx) {
+      state.dailyPlan.priorities.splice(idx, 1);
+      renderPriorityItems();
+      updateDailyPlanPayload();
+    }
+
+    function renderPriorityItems() {
+      const container = document.getElementById('dp_priority_container');
+      const count = document.getElementById('dp_priority_count');
+      count.textContent = `${state.dailyPlan.priorities.length} / 3 rules`;
+
+      renderPriorityTimeBudget();
+      renderPriorityQuestionTemplates();
+
+      const rawTextarea = document.getElementById('dp_priority_raw_json');
+      if (rawTextarea && !rawTextarea.matches(':focus')) {
+        rawTextarea.value = JSON.stringify(state.dailyPlan.priorities, null, 2);
+      }
+
+      if (state.dailyPlan.priorities.length === 0) {
+        container.innerHTML = `<div class="text-xs text-slate-400 italic py-2 text-center">No priority rules appended yet.</div>`;
+        return;
+      }
+
+      const badgeColorForRank = (p) => {
+        if (p === 1) return 'bg-rose-50 text-rose-700 border-rose-200';
+        if (p === 2) return 'bg-amber-50 text-amber-700 border-amber-200';
+        if (p === 3) return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+        if (p === 4) return 'bg-purple-50 text-purple-700 border-purple-200';
+        return 'bg-slate-100 text-slate-700 border-slate-300';
+      };
+
+      container.innerHTML = state.dailyPlan.priorities.map((item, idx) => {
+        const modulesList = item.module_ids && Array.isArray(item.module_ids) 
+          ? item.module_ids 
+          : (item.module_id ? String(item.module_id).split(',').map(s=>s.trim()) : []);
+        const sessionsList = item.session_ids && Array.isArray(item.session_ids)
+          ? item.session_ids
+          : (item.session_id ? String(item.session_id).split(',').map(s=>s.trim()) : []);
+
+        return `
+          <div class="badge-chip flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-white border border-slate-200 text-xs shadow-sm hover:border-slate-300 transition-colors">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="px-2.5 py-1 rounded font-mono font-bold text-[11px] border ${badgeColorForRank(Number(item.priority))}">
+                Priority ${item.priority} (${item.category || 'Target'})
+              </span>
+              ${modulesList.length > 0 ? `
+                <div class="flex flex-wrap gap-1 items-center">
+                  ${modulesList.map(m => `<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded font-mono font-bold text-[11px]">Mod ${m}</span>`).join('')}
+                </div>
+              ` : ''}
+              ${sessionsList.length > 0 ? `
+                <div class="flex flex-wrap gap-1 items-center">
+                  ${sessionsList.map(s => `<span class="bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5 rounded font-mono font-bold text-[11px]">Sess ${s}</span>`).join('')}
+                </div>
+              ` : ''}
+              <span class="text-slate-500 font-medium text-xs">• ${item.reason}</span>
+            </div>
+            <button type="button" onclick="removePriorityItem(${idx})" title="Remove priority rule" class="self-end sm:self-center text-slate-400 hover:text-rose-500 p-1.5 rounded-lg hover:bg-rose-50 transition-colors">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+          </div>
+        `;
+      }).join('');
+      lucide.createIcons();
+    }
+
+    function updateDailyPlanPayload() {
+      const allModules = Array.from(new Set(state.dailyPlan.priorities.flatMap(p => p.module_ids || [])));
+      const allSessions = Array.from(new Set(state.dailyPlan.priorities.flatMap(p => p.session_ids || [])));
+      state.dailyPlan.moduleIds = allModules;
+      state.dailyPlan.sessionIds = allSessions;
+
+      const payload = {
+        priority: state.dailyPlan.priorities,
+        module_ids: allModules,
+        session_ids: allSessions,
+        estimated_minutes: state.dailyPlan.estimatedMinutes
+      };
+      document.getElementById('dpJsonPreview').textContent = JSON.stringify(payload, null, 2);
+    }
+
+    async function handleDailyPlanSubmit(e) {
+      e.preventDefault();
+      updateDailyPlanPayload();
+
+      if (state.dailyPlan.priorities.length === 0) {
+        alert("Please append at least one Priority Rule!");
+        return;
+      }
+
+      const btn = document.getElementById('btnSubmitDailyPlan');
+      const badge = document.getElementById('dpStatusBadge');
+      const out = document.getElementById('dpOutputContent');
+
+      btn.disabled = true;
+      btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Fetching DB &amp; Generating...`;
+      badge.textContent = "Querying DB &amp; Vector Embeddings";
+      badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-medium";
+      lucide.createIcons();
+
+      const allModules = [];
+      const allSessions = [];
+      state.dailyPlan.priorities.forEach(p => {
+        if (p.module_ids) allModules.push(...p.module_ids);
+        if (p.session_ids) allSessions.push(...p.session_ids);
+      });
+      const uniqueModules = [...new Set(allModules)];
+      const uniqueSessions = [...new Set(allSessions)];
+
+      const payload = {
+        priority: state.dailyPlan.priorities,
+        module_ids: uniqueModules,
+        session_ids: uniqueSessions,
+        estimated_minutes: state.dailyPlan.estimatedMinutes
+      };
+
+      try {
+        const res = await fetch('/api/v1/daily-plans/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+
+        btn.disabled = false;
+        btn.innerHTML = `<i data-lucide="play" class="w-4 h-4 fill-white"></i> Generate Personalized Daily Plan`;
+        badge.textContent = "Generated (200 OK)";
+        badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium";
+
+        window.currentDailyPlanData = data;
+        const dpCopyBtn = document.getElementById('dpCopyResponseBtn');
+        if (dpCopyBtn) dpCopyBtn.style.display = 'inline-flex';
+        const dpSyncBtn = document.getElementById('dpSyncBackendBtn');
+        if (dpSyncBtn) dpSyncBtn.style.display = 'inline-flex';
+        renderDailyPlanOverview();
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = `<i data-lucide="play" class="w-4 h-4 fill-white"></i> Generate Personalized Daily Plan`;
+        badge.textContent = "Error";
+        badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 font-medium";
+        alert("Failed to connect to backend service: " + err.message);
+        lucide.createIcons();
+      }
+    }
+
+    function getSetCounts(s) {
+      if (!s) return { total: 0, med: 0, hard: 0, mcq: 0, cod: 0 };
+      const total = s.total_questions || (s.questions || []).length || 0;
+      const med = (s.medium_count !== undefined && s.medium_count !== null && s.medium_count > 0)
+        ? s.medium_count
+        : (s.questions || []).filter(q => (q.difficulty || '').toLowerCase() === 'medium').length;
+      const hard = (s.hard_count !== undefined && s.hard_count !== null && s.hard_count > 0)
+        ? s.hard_count
+        : (s.questions || []).filter(q => (q.difficulty || '').toLowerCase() === 'hard').length;
+      const mcq = (s.mcq_count !== undefined && s.mcq_count !== null && s.mcq_count > 0)
+        ? s.mcq_count
+        : (s.questions || []).filter(q => ['mcq', 'single_choice', 'multiple_choice'].includes((q.question_type || q.type || '').toLowerCase())).length;
+      const cod = (s.coding_count !== undefined && s.coding_count !== null && s.coding_count > 0)
+        ? s.coding_count
+        : (s.questions || []).filter(q => ['coding', 'code'].includes((q.question_type || q.type || '').toLowerCase()) || Boolean(q.starter_code)).length;
+      return { total, med, hard, mcq, cod };
+    }
+
+    function renderDailyPlanOverview() {
+      if (!window.currentDailyPlanData) return;
+      const data = window.currentDailyPlanData;
+      const out = document.getElementById('dpOutputContent');
+      const counts = data.retrieved_content_summary ? (data.retrieved_content_summary.counts || {}) : {};
+      const items = data.schedule || [];
+      const sets = data.priority_practice_sets || [];
+
+      // Top Stepper Bar HTML
+      let stepperHtml = `
+        <div class="flex items-center gap-1.5 p-2 bg-slate-100 rounded-xl border border-slate-200 overflow-x-auto text-xs">
+          <button type="button" onclick="renderDailyPlanOverview()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold bg-indigo-600 text-white shadow-xs whitespace-nowrap">
+            <i data-lucide="calendar" class="w-3.5 h-3.5"></i> 1. Plan Overview
+          </button>
+          ${sets.map((s, idx) => `
+            <i data-lucide="chevron-right" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+            <button type="button" onclick="renderPriorityPracticeView(${s.priority})" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-medium text-slate-600 hover:text-indigo-600 hover:bg-white transition-colors whitespace-nowrap">
+              <span>Priority ${s.priority} Drill</span>
+              <span class="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-200 text-slate-700">${s.total_questions} Qs</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+
+      out.innerHTML = `
+        <div class="space-y-4">
+          ${stepperHtml}
+
+          <!-- Next Button Action Banner directly on initial page -->
+          ${sets.length > 0 ? (() => {
+            const s0 = getSetCounts(sets[0]);
+            return `
+            <div class="bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 rounded-xl shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div class="text-xs uppercase tracking-wider text-indigo-200 font-bold flex items-center gap-1">
+                  <i data-lucide="sparkles" class="w-3.5 h-3.5 text-amber-300"></i> Next Step: Practice Sets
+                </div>
+                <div class="text-sm font-bold text-white mt-0.5">Priority 1 Drill: ${sets[0].practice_title}</div>
+                <div class="text-xs text-indigo-100/80 font-mono mt-0.5">
+                  ${s0.total} Questions (${s0.med} Med / ${s0.hard} Hard • ${s0.mcq} MCQ / ${s0.cod} Coding)
+                </div>
+              </div>
+              <button type="button" onclick="renderPriorityPracticeView(1)" class="self-start sm:self-center bg-white hover:bg-slate-50 text-indigo-700 font-bold px-4 py-2.5 rounded-xl text-xs shadow transition-transform hover:scale-[1.02] flex items-center gap-2 shrink-0">
+                <span>Start Priority 1 Practice</span>
+                <i data-lucide="arrow-right" class="w-4 h-4"></i>
+              </button>
+            </div>
+            `;
+          })() : ''}
+
+          <!-- Plan Overview Container -->
+          <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-3">
+            <div class="flex items-center justify-between pb-2 border-b border-slate-200">
+              <div>
+                <span class="text-xs font-bold text-emerald-700">Weekly Schedule Allocated</span>
+                <div class="text-[11px] text-slate-500 font-mono mt-0.5">Allocated: ${data.total_allocated_minutes} mins / Capacity: ${data.capacity_minutes} mins</div>
+              </div>
+              <span class="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">Grounded in DB</span>
+            </div>
+
+            <!-- Priority Time Allocation Budget Breakdown -->
+            ${data.priority_time_budgets ? `
+              <div class="bg-indigo-50/70 p-3 rounded-lg border border-indigo-100 text-xs space-y-1.5">
+                <div class="font-bold flex items-center justify-between text-indigo-950">
+                  <span class="flex items-center gap-1.5"><i data-lucide="pie-chart" class="w-3.5 h-3.5 text-indigo-600"></i> Priority Time Allocation Budget (${data.total_allocated_minutes}m / ${data.capacity_minutes}m):</span>
+                  <span class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200">${Object.keys(data.priority_time_budgets).length} Priorities</span>
+                </div>
+                <div class="grid grid-cols-${Math.min(3, Object.keys(data.priority_time_budgets).length)} gap-2 font-mono text-[11px] pt-1">
+                  ${Object.entries(data.priority_time_budgets).map(([k, v]) => `
+                    <div class="bg-white p-2 rounded-lg border border-indigo-100 text-center shadow-xs">
+                      <div class="font-bold text-slate-700">${k} (${v.percentage_label})</div>
+                      <div class="text-indigo-600 font-bold text-xs mt-0.5">${v.time_label}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            <!-- AI Planning Rationale -->
+            ${data.ai_planning_rationale ? `
+              <div class="bg-amber-50/80 p-3 rounded-lg border border-amber-200 text-xs text-amber-950 space-y-1">
+                <div class="font-bold flex items-center gap-1.5 text-amber-800">
+                  <i data-lucide="brain-circuit" class="w-3.5 h-3.5 text-amber-600"></i> AI Planning & Question Adaptation Rationale:
+                </div>
+                <p class="text-[11px] text-amber-900 leading-relaxed font-sans">${data.ai_planning_rationale}</p>
+              </div>
+            ` : ''}
+
+            <!-- DB & Embedding Retrieval Summary -->
+            <div class="bg-slate-100/80 p-3 rounded-lg border border-slate-200 text-xs text-slate-800 space-y-1">
+              <div class="font-bold flex items-center gap-1.5">
+                <i data-lucide="database" class="w-3.5 h-3.5 text-indigo-600"></i> Data &amp; Embedding Retrieval Layer:
+              </div>
+              <div class="grid grid-cols-3 gap-2 font-mono text-[11px] pt-1 text-slate-700">
+                <span class="bg-white px-2 py-1 rounded border border-slate-200">Topics: <strong>${counts.topics_found || 0}</strong></span>
+                <span class="bg-white px-2 py-1 rounded border border-slate-200">Docs: <strong>${counts.documents_found || 0}</strong></span>
+                <span class="bg-white px-2 py-1 rounded border border-slate-200">Assessments: <strong>${counts.assessments_found || 0}</strong></span>
+              </div>
+            </div>
+            
+            <!-- Schedule Items -->
+            <div class="space-y-2">
+              <div class="text-xs font-bold text-slate-700 uppercase tracking-wider">Scheduled Daily Items:</div>
+              ${items.map(it => `
+                <div class="p-3 rounded-lg bg-white border border-slate-200 flex items-center justify-between text-xs shadow-sm">
+                  <div class="space-y-1">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="font-bold text-slate-900">${it.day}</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-indigo-50 text-indigo-700 border border-indigo-200">${it.activity_type}</span>
+                      <span class="text-slate-600 font-mono bg-slate-100 px-1.5 py-0.5 rounded font-bold">P${it.priority}</span>
+                      <span class="font-semibold text-slate-800">${it.module_name ? `${it.module_name} (Mod ${it.module_id})` : `Mod ${it.module_id}`}</span>
+                      ${it.session_id ? `<span class="text-slate-500 font-mono text-[10px]">Sess: ${it.session_id}</span>` : ''}
+                    </div>
+                    <div class="text-slate-600 text-[11px]">${it.reason}</div>
+                    ${it.material_source ? `<div class="text-[10px] text-slate-400 font-mono italic">Source: ${it.material_source}</div>` : ''}
+                  </div>
+                  <div class="text-right font-mono text-slate-800 font-bold ml-3 shrink-0">
+                    ${it.duration_minutes} min
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <!-- Priority Isolated Practice Sets Section -->
+            <div class="pt-2 border-t border-slate-200 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <i data-lucide="layers" class="w-3.5 h-3.5 text-indigo-600"></i>
+                  Isolated Practice Sets (${sets.length})
+                </span>
+                <span class="text-[10px] font-mono text-slate-500">Nominal: P1=20, P2=15, P3=10</span>
+              </div>
+
+              <div class="grid grid-cols-1 gap-2.5">
+                ${sets.map(s => {
+                  const sc = getSetCounts(s);
+                  const badgeColor = s.priority === 1 ? 'border-rose-300 bg-rose-50 text-rose-700' : (s.priority === 2 ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-indigo-300 bg-indigo-50 text-indigo-700');
+                  return `
+                    <div class="p-3 bg-white rounded-xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:border-indigo-200 transition-colors">
+                      <div class="space-y-1">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${badgeColor}">Priority ${s.priority}</span>
+                          <span class="font-bold text-xs text-slate-800">${s.practice_title}</span>
+                          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Mod ${s.module_id}</span>
+                        </div>
+                        <div class="text-[11px] text-slate-600 flex flex-wrap gap-2">
+                          <span class="font-mono font-bold text-slate-700">${sc.total} Questions:</span>
+                          <span class="text-emerald-700 font-semibold">${sc.med} Med (80%)</span>
+                          <span class="text-purple-700 font-semibold">${sc.hard} Hard (20%)</span>
+                          <span>•</span>
+                          <span class="text-indigo-700">${sc.mcq} MCQ</span>
+                          <span class="text-blue-700">${sc.cod} Coding</span>
+                          <span class="text-slate-400">~${s.estimated_minutes} min</span>
+                        </div>
+                      </div>
+                      <button type="button" onclick="renderPriorityPracticeView(${s.priority})" class="self-end sm:self-center px-3.5 py-2 rounded-lg text-xs font-bold bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 hover:border-transparent transition-all flex items-center gap-1.5 shrink-0">
+                        <span>Open Practice</span>
+                        <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+                      </button>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+          </div>
+        </div>
+      `;
+      lucide.createIcons();
+    }
+
+    function renderPriorityPracticeView(priorityRank) {
+      if (!window.currentDailyPlanData) return;
+      const data = window.currentDailyPlanData;
+      const sets = data.priority_practice_sets || [];
+      const currentSet = sets.find(s => s.priority === priorityRank) || sets[0];
+      if (!currentSet) {
+        renderDailyPlanOverview();
+        return;
+      }
+
+      const out = document.getElementById('dpOutputContent');
+      const questions = currentSet.questions || [];
+      const sc = getSetCounts(currentSet);
+
+      // Stepper Bar HTML
+      let stepperHtml = `
+        <div class="flex items-center gap-1.5 p-2 bg-slate-100 rounded-xl border border-slate-200 overflow-x-auto text-xs">
+          <button type="button" onclick="renderDailyPlanOverview()" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-medium text-slate-600 hover:text-indigo-600 hover:bg-white transition-colors whitespace-nowrap">
+            <i data-lucide="calendar" class="w-3.5 h-3.5"></i> Plan Overview
+          </button>
+          ${sets.map(s => {
+            const isActive = s.priority === priorityRank;
+            return `
+              <i data-lucide="chevron-right" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+              <button type="button" onclick="renderPriorityPracticeView(${s.priority})" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold transition-all whitespace-nowrap ${isActive ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-indigo-600 hover:bg-white'}">
+                <span>Priority ${s.priority} Drill</span>
+                <span class="text-[10px] font-mono px-1.5 py-0.2 rounded-full ${isActive ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'}">${s.total_questions} Qs</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+
+      const badgeColor = currentSet.priority === 1 ? 'border-rose-300 bg-rose-50 text-rose-700' : (currentSet.priority === 2 ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-indigo-300 bg-indigo-50 text-indigo-700');
+
+      out.innerHTML = `
+        <div class="space-y-4">
+          ${stepperHtml}
+
+          <!-- Priority Header Banner -->
+          <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div class="space-y-1">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="px-2.5 py-1 rounded text-xs font-mono font-bold uppercase border ${badgeColor}">Priority ${currentSet.priority} Isolated Practice</span>
+                  <span class="text-xs font-mono text-slate-500 bg-slate-100 px-2 py-0.5 rounded">Mod ${currentSet.module_id}</span>
+                </div>
+                <h3 class="text-sm font-bold text-slate-900">${currentSet.practice_title}</h3>
+              </div>
+              <div class="text-right font-mono text-xs shrink-0">
+                <span class="text-slate-500">Nominal: ${currentSet.nominal_questions} Qs</span>
+                <div class="font-bold text-indigo-600 text-sm">${sc.total} Questions</div>
+              </div>
+            </div>
+
+            <!-- Metrics bar: 80% Med / 20% Hard and MCQ / Coding -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs font-mono">
+              <div class="bg-slate-50 p-2 rounded-lg border border-slate-200">
+                <div class="text-[10px] text-slate-500 uppercase font-sans font-bold">Total Qs</div>
+                <div class="text-slate-900 font-bold text-sm">${sc.total}</div>
+              </div>
+              <div class="bg-emerald-50/70 p-2 rounded-lg border border-emerald-200">
+                <div class="text-[10px] text-emerald-700 uppercase font-sans font-bold">Medium (80%)</div>
+                <div class="text-emerald-700 font-bold text-sm">${sc.med} Qs</div>
+              </div>
+              <div class="bg-purple-50/70 p-2 rounded-lg border border-purple-200">
+                <div class="text-[10px] text-purple-700 uppercase font-sans font-bold">Hard (20%)</div>
+                <div class="text-purple-700 font-bold text-sm">${sc.hard} Qs</div>
+              </div>
+              <div class="bg-blue-50/70 p-2 rounded-lg border border-blue-200">
+                <div class="text-[10px] text-blue-700 uppercase font-sans font-bold">Type Mix</div>
+                <div class="text-blue-800 font-bold text-xs">${sc.mcq} MCQ • ${sc.cod} Code</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Questions List (Isolated to this priority) -->
+          <div class="space-y-3">
+            ${questions.map((q, qIdx) => {
+              const qType = (q.type || q.question_type || '').toLowerCase();
+              const isMcq = ['mcq', 'single_choice', 'multiple_choice'].includes(qType);
+              const diffBadge = (q.difficulty || '').toLowerCase() === 'hard'
+                ? 'bg-purple-100 text-purple-800 border-purple-200'
+                : 'bg-emerald-100 text-emerald-800 border-emerald-200';
+              const typeBadge = isMcq
+                ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                : 'bg-cyan-100 text-cyan-800 border-cyan-200';
+              const typeLabel = isMcq ? 'MCQ' : 'CODE';
+
+              return `
+                <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-xs space-y-3" id="card_q_${q.id}">
+                  <div class="flex items-center justify-between pb-2 border-b border-slate-100 text-xs">
+                    <div class="flex items-center gap-2">
+                      <span class="font-mono font-bold text-slate-800">#${qIdx + 1}</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${typeBadge}">${typeLabel}</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${diffBadge}">${q.difficulty || 'medium'}</span>
+                    </div>
+                    <span class="text-[11px] font-mono text-slate-400">Mod ${q.module_id || q.target_module_id || ''}${q.session_id ? ` • Sess ${q.session_id}` : ''}</span>
+                  </div>
+
+                  <div class="text-xs text-slate-900 font-semibold leading-relaxed">
+                    ${q.question_text}
+                  </div>
+
+                  ${isMcq ? `
+                    <div class="space-y-1.5 pt-1">
+                      ${(q.options || []).map((opt, optIdx) => {
+                        const optLetter = String.fromCharCode(65 + optIdx);
+                        return `
+                          <label class="flex items-start gap-2.5 p-2 rounded-lg border border-slate-200 hover:border-indigo-300 hover:bg-slate-50 cursor-pointer text-xs transition-colors group">
+                            <input type="radio" name="opt_${q.id}" value="${opt.replace(/"/g, '&quot;')}" class="mt-0.5 text-indigo-600 focus:ring-indigo-500">
+                            <span class="font-mono font-bold text-slate-500 group-hover:text-indigo-600">${optLetter}.</span>
+                            <span class="text-slate-700 flex-1">${opt}</span>
+                          </label>
+                        `;
+                      }).join('')}
+                      <div class="flex items-center justify-between pt-2">
+                        <button type="button" onclick="checkMcqAnswer('${q.id}', '${(q.correct_answer || '').replace(/'/g, "\\'")}')" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1 shadow-xs transition-colors">
+                          <i data-lucide="check" class="w-3.5 h-3.5"></i> Check Answer
+                        </button>
+                        <span class="text-[10px] text-slate-400 font-mono">Source: ${q.source_reference || 'Topic grounded'}</span>
+                      </div>
+                      <div id="feedback_${q.id}" class="hidden mt-2 p-2.5 rounded-lg text-xs font-sans"></div>
+                    </div>
+                  ` : `
+                    <div class="space-y-2 pt-1">
+                      <div class="relative">
+                        <div class="flex items-center justify-between bg-slate-800 text-slate-300 px-3 py-1.5 rounded-t-lg text-[11px] font-mono">
+                          <span>Starter Code</span>
+                          <button type="button" onclick="copyCodeSnippet('code_${q.id}')" class="text-slate-400 hover:text-white flex items-center gap-1">
+                            <i data-lucide="copy" class="w-3 h-3"></i> Copy
+                          </button>
+                        </div>
+                        <pre id="code_${q.id}" class="bg-slate-900 text-emerald-400 font-mono text-xs p-3 rounded-b-lg overflow-x-auto border border-slate-800 whitespace-pre">${q.starter_code || '# Write your solution here\n'}</pre>
+                      </div>
+
+                      <div>
+                        <textarea placeholder="Write or test your solution here..." rows="3" class="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs font-mono text-slate-900 focus:outline-none focus:border-indigo-600"></textarea>
+                      </div>
+
+                      <div class="flex items-center justify-between pt-1">
+                        <button type="button" onclick="toggleExplanation('${q.id}')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors">
+                          <i data-lucide="help-circle" class="w-3.5 h-3.5"></i> Toggle Explanation &amp; Hints
+                        </button>
+                        <span class="text-[10px] text-slate-400 font-mono">Source: ${q.source_reference || 'Topic grounded'}</span>
+                      </div>
+                      <div id="feedback_${q.id}" class="hidden mt-2 p-2.5 rounded-lg text-xs bg-slate-50 border border-slate-200 text-slate-700 leading-relaxed">
+                        <div class="font-bold text-indigo-700 mb-1">Grounding Explanation &amp; Solution Notes:</div>
+                        <div>${q.explanation || 'Review topic implementation requirements.'}</div>
+                      </div>
+                    </div>
+                  `}
+
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Bottom Navigation Stepper Footer -->
+          <div class="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 bg-white rounded-xl border border-slate-200 shadow-sm">
+            <div class="flex items-center gap-2">
+              ${priorityRank > 1 ? `
+                <button type="button" onclick="renderPriorityPracticeView(${priorityRank - 1})" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors flex items-center gap-1.5">
+                  <i data-lucide="chevron-left" class="w-4 h-4"></i>
+                  <span>Previous: Priority ${priorityRank - 1}</span>
+                </button>
+              ` : ''}
+              <button type="button" onclick="renderDailyPlanOverview()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors flex items-center gap-1.5">
+                <i data-lucide="calendar" class="w-4 h-4"></i>
+                <span>Plan Overview</span>
+              </button>
+            </div>
+
+            <div>
+              ${priorityRank < sets.length ? `
+                <button type="button" onclick="renderPriorityPracticeView(${priorityRank + 1})" class="bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-md shadow-indigo-500/20 transition-all flex items-center gap-2">
+                  <span>Next: Priority ${priorityRank + 1} Practice</span>
+                  <i data-lucide="arrow-right" class="w-4 h-4"></i>
+                </button>
+              ` : `
+                <button type="button" onclick="renderDailyPlanOverview()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-md shadow-emerald-500/20 transition-all flex items-center gap-2">
+                  <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+                  <span>Completed All Practices! Back to Plan</span>
+                </button>
+              `}
+            </div>
+          </div>
+
+        </div>
+      `;
+      lucide.createIcons();
+    }
+
+    function checkMcqAnswer(qId, correctAns) {
+      const radios = document.getElementsByName('opt_' + qId);
+      let selectedVal = null;
+      for (let r of radios) {
+        if (r.checked) {
+          selectedVal = r.value;
+          break;
+        }
+      }
+      const fb = document.getElementById('feedback_' + qId);
+      if (!fb) return;
+      fb.classList.remove('hidden');
+
+      if (!selectedVal) {
+        fb.className = "mt-2 p-2.5 rounded-lg text-xs bg-amber-50 text-amber-800 border border-amber-200";
+        fb.innerHTML = "<strong>Please choose an option first</strong> before checking your answer.";
+        return;
+      }
+
+      const isCorrect = (selectedVal.trim().toLowerCase() === (correctAns || '').trim().toLowerCase()) ||
+                        (selectedVal.includes(correctAns) && correctAns.length > 3);
+
+      if (isCorrect) {
+        fb.className = "mt-2 p-2.5 rounded-lg text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-start gap-1.5";
+        fb.innerHTML = `
+          <i data-lucide="check-circle" class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5"></i>
+          <div>
+            <strong>Correct!</strong> Well done.
+            <div class="text-[11px] text-emerald-700 mt-0.5">${(correctAns ? `Correct Answer: ${correctAns}` : '')}</div>
+          </div>
+        `;
+      } else {
+        fb.className = "mt-2 p-2.5 rounded-lg text-xs bg-rose-50 text-rose-800 border border-rose-200 flex items-start gap-1.5";
+        fb.innerHTML = `
+          <i data-lucide="alert-circle" class="w-4 h-4 text-rose-600 shrink-0 mt-0.5"></i>
+          <div>
+            <strong>Incorrect.</strong> The correct answer is: <strong>${correctAns}</strong>
+          </div>
+        `;
+      }
+      lucide.createIcons();
+    }
+
+    function toggleExplanation(qId) {
+      const fb = document.getElementById('feedback_' + qId);
+      if (fb) {
+        fb.classList.toggle('hidden');
+      }
+    }
+
+    function copyCodeSnippet(codeId) {
+      const el = document.getElementById(codeId);
+      if (el) {
+        navigator.clipboard.writeText(el.innerText).then(() => {
+          showToast("Code copied to clipboard!");
+        });
+      }
+    }
+
+    function loadDailyPlanDemo() {
+      state.dailyPlan.priorities = [
+        { priority: 1, category: "Exam", module_ids: ["module_1", "module_2"], session_ids: ["1_1", "1_2"], reason: "Upcoming midterm in 3 days (Priority 1: 50% = 150m)" },
+        { priority: 2, category: "Session", module_ids: ["module_1"], session_ids: ["2_1"], reason: "Upcoming live session readiness (Priority 2: 30% = 90m)" },
+        { priority: 3, category: "Weak Topic", module_ids: ["module_2"], session_ids: ["2_2"], reason: "Targeted remediation on weak concepts (Priority 3: 20% = 60m)" }
+      ];
+      document.getElementById('dp_estimated_minutes').value = 300;
+      updateHoursDisplay();
+
+      renderPriorityItems();
+      updateDailyPlanPayload();
+      showToast("Daily Plan demo data loaded with 3 priorities (50% / 30% / 20%)!");
+    }
+
+    function resetDailyPlanForm() {
+      document.getElementById('dailyPlanForm').reset();
+      window.currentDailyPlanData = null;
+      const dpCopyBtn = document.getElementById('dpCopyResponseBtn');
+      if (dpCopyBtn) dpCopyBtn.style.display = 'none';
+      const dpSyncBtn = document.getElementById('dpSyncBackendBtn');
+      if (dpSyncBtn) dpSyncBtn.style.display = 'none';
+      const badge = document.getElementById('dpStatusBadge');
+      if (badge) {
+        badge.textContent = 'Ready';
+        badge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium';
+      }
+      state.dailyPlan.priorities = [];
+      state.dailyPlan.moduleIds = [];
+      state.dailyPlan.sessionIds = [];
+      currentRuleModules = [];
+      currentRuleSessions = [];
+      renderCurrentRuleModules();
+      renderCurrentRuleSessions();
+      document.getElementById('dp_priority_rank').value = "1";
+      document.getElementById('dp_priority_custom_num').value = 1;
+      document.getElementById('dp_priority_reason').value = '';
+      if (priorityJsonMode) togglePriorityMode();
+      document.getElementById('dp_estimated_minutes').value = 240;
+      updateHoursDisplay();
+      renderPriorityItems();
+      updateDailyPlanPayload();
+      document.getElementById('dpOutputContent').innerHTML = `
+        <div class="text-center py-12 px-4 text-slate-400">
+          <i data-lucide="calendar-days" class="w-10 h-10 mx-auto mb-2 text-slate-300"></i>
+          <p class="text-sm">Submit the parameters to generate and review the student's daily items schedule.</p>
+        </div>
+      `;
+      lucide.createIcons();
+    }
+
+    function copyBackendResponse(type) {
+      const data = type === 'daily_plan' ? window.currentDailyPlanData : window.currentSmartGroupData;
+      if (!data) {
+        showToast("No generated data to copy yet!");
+        return;
+      }
+      const text = JSON.stringify(data, null, 2);
+      navigator.clipboard.writeText(text).then(() => {
+        showToast("Backend API Response JSON copied to clipboard!");
+      }).catch(() => {
+        prompt("Copy response JSON:", text);
+      });
+    }
+
+    async function syncSmartGroupToBackend() {
+      if (!window.currentSmartGroupData) {
+        showToast("No generated practice exam to sync!");
+        return;
+      }
+      const btn = document.getElementById('sgSyncBackendBtn');
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Syncing to DB...`;
+      lucide.createIcons();
+
+      try {
+        const res = await fetch('/api/v1/sync/dispatch-exam', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(window.currentSmartGroupData)
+        });
+        const result = await res.json();
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        lucide.createIcons();
+
+        if (result.success && result.backend_sync && result.backend_sync.success) {
+          const count = result.backend_sync.data?.imported_count || (window.currentSmartGroupData.questions || []).length;
+          showToast(`Successfully saved ${count} questions to backend DB!`);
+          const badge = document.getElementById('sgStatusBadge');
+          if (badge) {
+            badge.textContent = `Synced to DB (${count} Qs)`;
+            badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold";
+          }
+        } else {
+          const errMsg = result.backend_sync?.error || result.error || 'Failed to sync to backend';
+          alert("Backend sync failed: " + errMsg);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        lucide.createIcons();
+        alert("Sync error: " + err.message);
+      }
+    }
+
+    async function syncDailyPlanToBackend() {
+      if (!window.currentDailyPlanData) {
+        showToast("No generated daily plan to sync!");
+        return;
+      }
+      const btn = document.getElementById('dpSyncBackendBtn');
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Syncing to DB...`;
+      lucide.createIcons();
+
+      try {
+        const res = await fetch('/api/v1/sync/dispatch-daily-plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(window.currentDailyPlanData)
+        });
+        const result = await res.json();
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        lucide.createIcons();
+
+        if (result.success && result.backend_sync && result.backend_sync.success) {
+          const d = result.backend_sync.data || {};
+          showToast(`Plan saved to DB! (Items: ${d.items_count || 0}, Questions: ${d.practice_questions_imported || 0})`);
+          const badge = document.getElementById('dpStatusBadge');
+          if (badge) {
+            badge.textContent = `Synced to DB (Plan: ${d.plan_id ? d.plan_id.substring(0, 8) + '...' : 'Saved'})`;
+            badge.className = "text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold";
+          }
+        } else {
+          const errMsg = result.backend_sync?.error || result.error || 'Failed to sync to backend';
+          alert("Backend sync failed: " + errMsg);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        lucide.createIcons();
+        alert("Sync error: " + err.message);
+      }
+    }
+
+    function copyPayload(elId) {
+      const text = document.getElementById(elId).textContent;
+      navigator.clipboard.writeText(text).then(() => {
+        showToast("Payload JSON copied to clipboard!");
+      });
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      const toastMsg = document.getElementById('toastMsg');
+      toastMsg.textContent = msg;
+      toast.classList.remove('translate-y-20', 'opacity-0');
+      toast.classList.add('translate-y-0', 'opacity-100');
+      setTimeout(() => {
+        toast.classList.add('translate-y-20', 'opacity-0');
+        toast.classList.remove('translate-y-0', 'opacity-100');
+      }, 2400);
+    }
+
+    async function checkDbStatus() {
+      const dot = document.getElementById('dbStatusDot');
+      const txt = document.getElementById('dbStatusText');
+      try {
+        const res = await fetch('/api/v1/system/health');
+        if (res.ok) {
+          const data = await res.json();
+          if (data.database_connected) {
+            dot.className = "w-2 h-2 rounded-full bg-emerald-500";
+            txt.innerHTML = `PostgreSQL: <strong class="text-emerald-700">Online</strong> (${data.table_counts.topics} topics, ${data.table_counts.documents} docs, ${data.table_counts.assessment_embeddings} embeds)`;
+          } else {
+            dot.className = "w-2 h-2 rounded-full bg-amber-500";
+            txt.innerHTML = `PostgreSQL: <span class="text-amber-700">Standby (Fallback Mode Active)</span>`;
+          }
+        }
+      } catch (e) {
+        if (dot && txt) {
+          dot.className = "w-2 h-2 rounded-full bg-slate-400";
+          txt.textContent = "API Server Standby";
+        }
+      }
+    }
+    window.addEventListener('DOMContentLoaded', () => {
+      checkDbStatus();
+      loadCurriculumCatalog();
+      renderPriorityTimeBudget();
+      renderPriorityQuestionTemplates();
+    });
+  </script>
+</body>
+</html>

@@ -193,6 +193,9 @@ class ChatController extends Controller
             array_merge($rawMaterialNames, $cleanMaterialNames)
         ));
 
+        $placementDiplomaId = $placement['diploma_id'] ?? null;
+        $placementGroupId = $placement['group_id'] ?? null;
+
         $dbMaterials = $materialIds === [] ? collect() : LearningMaterial::query()
             ->where(function ($query) use ($materialRecordIds, $allSearchNames): void {
                 if ($materialRecordIds !== []) {
@@ -202,6 +205,17 @@ class ChatController extends Controller
                     $method = $materialRecordIds === [] ? 'whereIn' : 'orWhereIn';
                     $query->{$method}('name', $allSearchNames)
                         ->orWhereIn('original_name', $allSearchNames);
+                }
+            })
+            ->whereIn('status', ['indexed', 'published'])
+            ->when(
+                $placementDiplomaId,
+                fn ($query) => $query->where('diploma_node_id', $placementDiplomaId),
+            )
+            ->where(function ($query) use ($placementGroupId): void {
+                $query->whereNull('group_id');
+                if ($placementGroupId) {
+                    $query->orWhere('group_id', $placementGroupId);
                 }
             })
             ->get();

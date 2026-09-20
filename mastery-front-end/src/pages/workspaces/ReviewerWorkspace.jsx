@@ -98,8 +98,26 @@ const formatReviewUploadTime = (value) => {
 }
 
 const SEARCH_LIMIT = 80
+const materialStatus = (item) => String(item.status || '').toLowerCase()
 const isReviewed = (item) => Boolean(item.reviewed_at || item.reviewer?.name || item.reviewer_name)
 const needsReview = (item) => !isReviewed(item)
+const isRejected = (item) => materialStatus(item) === 'failed'
+const approvalLabel = (item) => {
+  if (isRejected(item)) return 'Rejected'
+  return isReviewed(item) ? 'Approved' : 'Pending approval'
+}
+const approvalTone = (item) => {
+  if (isRejected(item)) return 'rose'
+  return isReviewed(item) ? 'mint' : 'amber'
+}
+const reviewerLine = (item) => {
+  if (isRejected(item) && isReviewed(item)) {
+    const name = item.reviewer?.name || item.reviewer_name || '—'
+    return name === '—' ? 'Rejected' : `Rejected by ${name}`
+  }
+  const name = isReviewed(item) ? (item.reviewer?.name || item.reviewer_name || '—') : '—'
+  return name === '—' ? 'Not approved yet' : `Approved by ${name}`
+}
 const labelOf = (value) => {
   if (value && typeof value === 'object') return String(value.name || value.title || '').trim()
   return String(value || '').trim()
@@ -113,6 +131,7 @@ export const ReviewerMaterials = () => {
   const [search, setSearch] = useState('')
   const [busyId, setBusyId] = useState('')
   const [actionError, setActionError] = useState('')
+  const [actionSuccess, setActionSuccess] = useState('')
   const [rejecting, setRejecting] = useState(null)
   const [reason, setReason] = useState('')
   const [visibleLimit, setVisibleLimit] = useState(10)
@@ -132,8 +151,10 @@ export const ReviewerMaterials = () => {
   useEffect(() => { setVisibleLimit(10) }, [query, items.length])
 
   const decide = async (item, status, errorText = '') => {
+    if (busyId) return
     setBusyId(item.id)
     setActionError('')
+    setActionSuccess('')
     try {
       const payload = await setMaterialProcessingStatus(item.id, status, errorText)
       const updated = payload?.data?.data ?? payload?.data
@@ -148,11 +169,14 @@ export const ReviewerMaterials = () => {
   }
 
   const remove = async (item) => {
+    if (busyId) return
     setBusyId(item.id)
     setActionError('')
+    setActionSuccess('')
     try {
       await deleteMaterial(item.id)
       setItems((current) => current.filter((entry) => entry.id !== item.id))
+      setActionSuccess('Material deleted successfully.')
     } catch (failure) {
       setActionError(failure.message || 'Unable to delete this material.')
     } finally {
@@ -164,6 +188,7 @@ export const ReviewerMaterials = () => {
     <div className="animate-in">
       <PageIntro eyebrow="Content reviewer" title="Learning materials" description="Approve, reject, or delete materials. Only Content Reviewers and Academic Administrators can take these actions." />
       <CollectionBanner error={error || actionError} onRetry={reload} />
+      {actionSuccess && !actionError && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800">{actionSuccess}</p>}
       <Panel>
         <SectionHeader title="Uploaded files" subtitle="Approving a material marks it Indexed and makes it retrievable by the Diploma Assistant." />
         {!!items.length && (
@@ -194,7 +219,6 @@ export const ReviewerMaterials = () => {
                 {paged.map((item, index) => {
                   const pending = needsReview(item)
                   const busy = busyId === item.id
-                  const approvedName = isReviewed(item) ? (item.reviewer?.name || item.reviewer_name || '—') : '—'
                   return (
                     <tr key={item.id || item.name} className="align-top">
                       <td className="py-3.5 pr-3 text-xs font-bold text-slate-400">{index + 1}</td>
@@ -209,9 +233,9 @@ export const ReviewerMaterials = () => {
                       <td className="py-3.5 pr-4">
                         <p className="font-semibold leading-5 text-ink-950">{item.uploader?.name || item.uploader_name || '—'}</p>
                         <p className="mt-1 text-[11px] leading-4 text-slate-500">{formatReviewUploadTime(item.created_at || item.uploaded_at)}</p>
-                        <p className="mt-1 text-[11px] leading-4 text-slate-400">{approvedName === '—' ? 'Not approved yet' : `Approved by ${approvedName}`}</p>
+                        <p className="mt-1 text-[11px] leading-4 text-slate-400">{reviewerLine(item)}</p>
                       </td>
-                      <td className="py-3.5 pr-4"><Pill tone={String(item.status).toLowerCase() === 'indexed' ? 'mint' : String(item.status).toLowerCase() === 'failed' ? 'rose' : 'amber'}>{item.status || 'Pending'}</Pill></td>
+                      <td className="py-3.5 pr-4"><Pill tone={approvalTone(item)}>{approvalLabel(item)}</Pill></td>
                       <td className="py-3">
                         <div className="flex flex-col items-end gap-2">
                           {canReview && pending && rejecting !== item.id && (
@@ -230,8 +254,8 @@ export const ReviewerMaterials = () => {
                             </div>
                           )}
                           <div className="flex items-center gap-2">
-                            {!pending && <span className="text-[10px] font-semibold text-slate-400">{String(item.status).toLowerCase() === 'failed' ? 'Rejected' : 'Approved'}</span>}
-                            {canDelete && <button type="button" disabled={busy} onClick={() => remove(item)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-[10px] font-bold text-rose-700 disabled:opacity-50"><Trash2 size={13} />{busy ? 'Saving…' : 'Delete'}</button>}
+                            {!pending && <span className="text-[10px] font-semibold text-slate-400">{isRejected(item) ? 'Rejected' : 'Approved'}</span>}
+                            {canDelete && <button type="button" disabled={busy || Boolean(busyId)} onClick={() => remove(item)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-[10px] font-bold text-rose-700 disabled:opacity-50"><Trash2 size={13} />{busy ? 'Deleting…' : 'Delete'}</button>}
                           </div>
                         </div>
                       </td>

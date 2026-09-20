@@ -3,12 +3,16 @@
 namespace App\Http\Controllers\Api;
 
 use App\Enums\AssessmentAiGenerationTaskStatus;
+use App\Enums\QuestionSource;
+use App\Enums\QuestionStatus;
 use App\Exceptions\QuestionBankGenerationException;
 use App\Http\Controllers\Controller;
 use App\Jobs\GenerateAssessmentAiBatchJob;
 use App\Models\Assessment;
 use App\Models\AssessmentAiGenerationTask;
+use App\Models\Question;
 use App\Services\AI\AiGenerationQuotaService;
+use App\Services\Assessment\AssessmentCoverageService;
 use App\Services\Assessment\AssessmentGenerationGap;
 use App\Services\Assessment\AssessmentGenerationGapService;
 use App\Services\Assessment\BlueprintInspector;
@@ -33,6 +37,7 @@ class AssessmentAiGenerationController extends Controller
 {
     public function __construct(
         private readonly AssessmentGenerationGapService $gapService,
+        private readonly AssessmentCoverageService $coverageService,
         private readonly BlueprintInspector $inspector,
         private readonly AiGenerationQuotaService $quota,
     ) {
@@ -46,7 +51,7 @@ class AssessmentAiGenerationController extends Controller
         // frontend's own button-disabled logic alone.
         Gate::authorize('update', $assessment);
 
-        $assessment->loadMissing('blueprint.rows.topic', 'blueprint.typeCounts');
+        $assessment->loadMissing('blueprint.rows.topic', 'blueprint.typeCounts', 'groups');
 
         if (! $assessment->isGraded()) {
             $exception = QuestionBankGenerationException::notGraded();
@@ -78,14 +83,14 @@ class AssessmentAiGenerationController extends Controller
 
             if ($existing) {
                 return $this->success(
-                    ['task' => $this->taskArray($existing, $this->gapService->compute($assessment))],
+                    ['task' => $this->taskArray($existing, $this->gapService->compute($assessment), $this->coverageService->compute($assessment))],
                     'AI generation is already running for this assessment.',
                     200,
                 );
             }
 
-            $gap = $this->gapService->compute($assessment);
-            if ($gap->isCovered() && ! $force) {
+            $coverage = $this->coverageService->compute($assessment);
+            if ($coverage['is_covered'] && ! $force) {
                 return $this->success(
                     ['task' => null, 'covered' => true],
                     'Every blueprint slot is already covered by approved questions in the Question Bank.',
@@ -93,7 +98,72 @@ class AssessmentAiGenerationController extends Controller
                 );
             }
 
-            $initialRequired = $gap->displayRemaining();
+            $hasGaps = ! empty($coverage['gaps']) && is_array($coverage['gaps']);
+            $uncoveredMissing = null;
+
+            if ($hasGaps && ! $force) {
+                $blueprintTopicIds = $assessment->blueprint?->rows?->pluck('topic_id')->unique()->filter()->values()->all() ?? [];
+
+                $inReviewQuestions = Question::query()
+                    ->whereIn('source', [QuestionSource::AI->value, QuestionSource::AI_GENERATED->value])
+                    ->where('status', QuestionStatus::IN_REVIEW->value)
+                    ->whereIn('topic_id', $blueprintTopicIds)
+                    ->get(['id', 'topic_id', 'difficulty', 'type']);
+
+                $inReviewCounts = [];
+                foreach ($inReviewQuestions as $q) {
+                    $qTopic = (string) $q->topic_id;
+                    $qDiff = $q->difficulty instanceof \BackedEnum ? $q->difficulty->value : (string) $q->difficulty;
+                    $qType = $q->type instanceof \BackedEnum ? $q->type->value : (string) $q->type;
+                    $key = "{$qTopic}|{$qDiff}|{$qType}";
+                    $inReviewCounts[$key] = ($inReviewCounts[$key] ?? 0) + 1;
+                }
+
+                $totalMissingInGaps = 0;
+                $runningUncovered = 0;
+
+                foreach ($coverage['gaps'] as $gapItem) {
+                    $missing = (int) ($gapItem['missing'] ?? 0);
+                    if ($missing <= 0) {
+                        continue;
+                    }
+                    $totalMissingInGaps += $missing;
+                    $gapTopic = (string) $gapItem['topic_id'];
+                    $gapDiff = (string) $gapItem['difficulty'];
+                    $gapType = (string) $gapItem['question_type'];
+                    $key = "{$gapTopic}|{$gapDiff}|{$gapType}";
+
+                    $availableInReview = $inReviewCounts[$key] ?? 0;
+                    $coveredByInReview = min($missing, $availableInReview);
+                    if ($coveredByInReview > 0) {
+                        $inReviewCounts[$key] -= $coveredByInReview;
+                    }
+
+                    $runningUncovered += ($missing - $coveredByInReview);
+                }
+
+                if ($totalMissingInGaps > 0 && $runningUncovered === 0 && empty($coverage['conflicts'] ?? [])) {
+                    return $this->success(
+                        [
+                            'task' => null,
+                            'covered' => false,
+                            'awaiting_review' => true,
+                        ],
+                        'All missing requirements have already been generated and are awaiting review in the Question Review queue.',
+                        200,
+                    );
+                }
+
+                if ($totalMissingInGaps > 0) {
+                    $uncoveredMissing = $runningUncovered;
+                }
+            }
+
+            $gap = $this->gapService->compute($assessment);
+            $initialRequired = $uncoveredMissing !== null ? $uncoveredMissing : ($coverage['summary']['total_missing'] ?? 0);
+            if ($initialRequired <= 0) {
+                $initialRequired = $gap->displayRemaining();
+            }
             if ($force && $initialRequired <= 0) {
                 $initialRequired = (int) ($assessment->blueprint?->typeCounts?->sum('item_count') ?: 5);
             }
@@ -119,7 +189,7 @@ class AssessmentAiGenerationController extends Controller
             GenerateAssessmentAiBatchJob::dispatch($task->id);
 
             return $this->success(
-                ['task' => $this->taskArray($task, $gap)],
+                ['task' => $this->taskArray($task, $gap, $coverage)],
                 'AI generation started — this will continue in the background. You can leave this page.',
                 202,
             );
@@ -140,10 +210,11 @@ class AssessmentAiGenerationController extends Controller
         // initial_required - generated_count (see taskArray()) — the shared
         // bank can be filled or drained by any source between polls.
         $gap = $this->gapService->compute($assessment);
+        $coverage = $this->coverageService->compute($assessment);
         $quotaUserId = $task ? (int) $task->user_id : (int) $request->user()->id;
 
         return $this->success([
-            'task' => $this->taskArray($task, $gap),
+            'task' => $this->taskArray($task, $gap, $coverage),
             'quota' => $this->quota->status($quotaUserId),
         ], 'AI generation status retrieved successfully');
     }
@@ -174,13 +245,17 @@ class AssessmentAiGenerationController extends Controller
         ]);
 
         return $this->success(
-            ['task' => $this->taskArray($task, $this->gapService->compute($assessment))],
+            ['task' => $this->taskArray($task, $this->gapService->compute($assessment), $this->coverageService->compute($assessment))],
             'AI generation cancelled. Already-generated questions remain in Question Review.',
         );
     }
 
-    /** @return array<string, mixed>|null */
-    private function taskArray(?AssessmentAiGenerationTask $task, AssessmentGenerationGap $gap): ?array
+    /**
+     * @param  array<string, mixed>|null  $coverage  AssessmentCoverageService::compute()'s
+     *   result, when the caller already has it (avoids a redundant recompute).
+     * @return array<string, mixed>|null
+     */
+    private function taskArray(?AssessmentAiGenerationTask $task, AssessmentGenerationGap $gap, ?array $coverage = null): ?array
     {
         if (! $task) {
             return null;
@@ -190,13 +265,29 @@ class AssessmentAiGenerationController extends Controller
             ? max(0, $task->next_batch_at->getTimestamp() - now()->getTimestamp())
             : null;
 
+        // Bug fix: `remaining` used to be gapService's own independent-
+        // dimension figure alone, which can read 0 ("every blueprint slot
+        // is covered") while AssessmentCoverageService's joint model
+        // correctly finds real, actionable missing capacity (a topic and a
+        // question type can each individually look fully supplied while no
+        // single approved question satisfies both at once — see
+        // AssessmentCoverageService's $isArbitraryPairing / "conflicts").
+        // That contradiction — "covered" shown here while the task is
+        // actively, successfully generating against a real conflict — was
+        // the second half of the original bug report (the first half, the
+        // job failing outright, is fixed in AssessmentGenerationBatchPlanner
+        // ::planFromConflicts()). Taking the max of both models never
+        // *reduces* what was already shown before this fix (the two agree
+        // in the common, non-conflicted case), and never hides a real
+        // conflict-derived shortfall the older model can't see on its own.
+        $coverageMissing = (int) ($coverage['summary']['total_missing'] ?? 0);
+
         return [
             'id' => $task->id,
             'status' => $task->status->value,
             'initial_required' => $task->initial_required,
             'generated' => $task->generated_count,
-            // Live gap recompute — see this method's own caller comments.
-            'remaining' => $gap->displayRemaining(),
+            'remaining' => max($gap->displayRemaining(), $coverageMissing),
             'next_batch_in_seconds' => $nextBatchInSeconds,
             'last_error' => $task->last_error,
             'started_at' => $task->started_at?->toISOString(),

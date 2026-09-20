@@ -9,6 +9,9 @@ const queryString = (filters = {}) => {
 export const getGradingQueue = async () =>
   unwrapItems(await apiRequest('/api/instructor/grading-queue'))
 
+export const getStudentAttempts = async (studentId) =>
+  unwrapItems(await apiRequest(`/api/instructor/students/${studentId}/attempts`))
+
 export const getGradeProposals = async () =>
   unwrapItems(await apiRequest('/api/instructor/grade-proposals'))
 

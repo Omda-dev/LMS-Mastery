@@ -13,7 +13,7 @@ function resetAuthView(setters) {
   setters.setAuthView('login')
 }
 
-/** Full-screen skeleton shown while we silently restore a saved session */
+
 function SessionRestoring() {
   return (
     <div
@@ -55,13 +55,9 @@ export default function App() {
   const [pageParams, setPageParams] = useState(() => window.history.state?.params || readPageParams())
   const [loginNotice, setLoginNotice] = useState('')
   const [loginEmail, setLoginEmail] = useState('')
-  // True while checking the session cookie on initial app load
   const [restoringSession, setRestoringSession] = useState(true)
 
-  // Anti-cheat lock mode V1 (audit sections 18/19). A ref, not state — App's
-  // own navigation handlers (handleNavigate/onPopState/handleLogout) must
-  // read the CURRENT lock synchronously, with no re-render involved and no
-  // stale closure from useCallback's empty deps arrays below.
+
   const examLockRef = useRef({ active: false, onNavigationAttempt: null })
   const setExamLock = useCallback((active, onNavigationAttempt = null) => {
     examLockRef.current = {
@@ -69,16 +65,12 @@ export default function App() {
       onNavigationAttempt: active ? (onNavigationAttempt || null) : null,
     }
   }, [])
-  // Modal-stacking bug fix: a read-only query surface over the SAME ref, so
-  // PortalLayout's logout trigger can intercept itself before opening its
-  // own confirmation modal, instead of opening it and only being stopped
-  // afterward inside handleLogout below (see ExamLockContext.jsx).
+
   const isExamLocked = useCallback(() => examLockRef.current.active, [])
   const reportExamNavigationAttempt = useCallback(() => {
     examLockRef.current.onNavigationAttempt?.()
   }, [])
 
-  // On mount: check if an active session cookie exists by calling /api/auth/me
   useEffect(() => {
     getCurrentUser().then((currentUser) => {
       if (currentUser) {
@@ -105,7 +97,7 @@ export default function App() {
     }).finally(() => {
       setRestoringSession(false)
     })
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     const onUnauthorized = () => {
@@ -125,11 +117,7 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      // Anti-cheat lock mode V1: while a locked attempt is active, Back/
-      // Forward must never leave the exam page. Re-push the exam location
-      // to consume this back action — pushState never itself fires
-      // popstate, so this cannot create an infinite loop; each press just
-      // grows the stack by one harmless entry instead of leaving.
+
       if (examLockRef.current.active) {
         examLockRef.current.onNavigationAttempt?.()
         pushAppPage(activePage, pageParams)
@@ -221,14 +209,6 @@ export default function App() {
   }
 
   const handleLogout = () => {
-    // Anti-cheat lock mode V1: logout must not end an active locked
-    // attempt any more than any other in-app navigation can (audit
-    // section 20). The auth interceptor itself is untouched — this only
-    // gates the button-driven logout flow App.jsx owns. Kept as
-    // defense-in-depth even though PortalLayout's requestLogout() now
-    // intercepts first (see the modal-stacking fix) and normally never
-    // lets this run while locked at all — this guard only still matters if
-    // something else ever calls onLogout directly.
     if (examLockRef.current.active) {
       examLockRef.current.onNavigationAttempt?.()
       return
@@ -239,9 +219,7 @@ export default function App() {
   }
 
   const handleNavigate = useCallback((page, params) => {
-    // Anti-cheat lock mode V1: the single chokepoint every Sidebar/Topbar/
-    // page-level onNavigate call already funnels through — block here
-    // rather than patching each caller individually.
+
     if (examLockRef.current.active) {
       examLockRef.current.onNavigationAttempt?.()
       return
@@ -254,7 +232,7 @@ export default function App() {
     pushAppPage(page, nextParams)
   }, [])
 
-  // Show a minimal branded loading screen while silently re-authenticating on refresh
+
   if (restoringSession) {
     return <SessionRestoring />
   }

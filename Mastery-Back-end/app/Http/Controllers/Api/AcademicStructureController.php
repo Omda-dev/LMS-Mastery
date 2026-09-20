@@ -6,6 +6,7 @@ use App\Actions\Academic\SyncAcademicStructureSessions;
 use App\Enums\RoleEnum;
 use App\Http\Controllers\Controller;
 use App\Models\AcademicNode;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -81,39 +82,51 @@ class AcademicStructureController extends Controller
             'courses.*.sessions.*.title.regex' => self::TITLE_MESSAGE,
         ]);
 
-        $diploma = DB::transaction(function () use ($validated) {
-            $diploma = AcademicNode::create([
-                'level' => 'diploma',
-                'title' => trim($validated['name']),
-                'status' => 'active',
-            ]);
+        if ($this->diplomaTitleTaken($validated['name'])) {
+            return $this->error('diploma already exists', 422);
+        }
 
-            foreach ($validated['sessions'] ?? [] as $session) {
-                $diploma->children()->create([
-                    'level' => 'session',
-                    'title' => trim($session['title']),
-                    'status' => 'active',
-                ]);
-            }
-
-            foreach ($validated['courses'] ?? [] as $course) {
-                $courseNode = $diploma->children()->create([
-                    'level' => 'course',
-                    'title' => trim($course['title']),
+        try {
+            $diploma = DB::transaction(function () use ($validated) {
+                $diploma = AcademicNode::create([
+                    'level' => 'diploma',
+                    'title' => trim($validated['name']),
                     'status' => 'active',
                 ]);
 
-                foreach ($course['sessions'] ?? [] as $session) {
-                    $courseNode->children()->create([
+                foreach ($validated['sessions'] ?? [] as $session) {
+                    $diploma->children()->create([
                         'level' => 'session',
                         'title' => trim($session['title']),
                         'status' => 'active',
                     ]);
                 }
+
+                foreach ($validated['courses'] ?? [] as $course) {
+                    $courseNode = $diploma->children()->create([
+                        'level' => 'course',
+                        'title' => trim($course['title']),
+                        'status' => 'active',
+                    ]);
+
+                    foreach ($course['sessions'] ?? [] as $session) {
+                        $courseNode->children()->create([
+                            'level' => 'session',
+                            'title' => trim($session['title']),
+                            'status' => 'active',
+                        ]);
+                    }
+                }
+
+                return $diploma;
+            });
+        } catch (QueryException $exception) {
+            if ($this->isUniqueConstraintFailure($exception)) {
+                return $this->error('diploma already exists', 422);
             }
 
-            return $diploma;
-        });
+            throw $exception;
+        }
 
         app(SyncAcademicStructureSessions::class)->handle($diploma);
 
@@ -157,6 +170,9 @@ class AcademicStructureController extends Controller
         DB::transaction(function () use ($validated, $node): void {
             $title = trim((string) ($validated['title'] ?? $validated['name'] ?? ''));
             if ($title !== '') {
+                if ($node->level === 'diploma' && $this->diplomaTitleTaken($title, $node->id)) {
+                    abort(422, 'diploma already exists');
+                }
                 $node->update(['title' => $title]);
             }
 
@@ -365,6 +381,31 @@ class AcademicStructureController extends Controller
         $parent = $node->parent;
 
         return $parent->level === 'diploma' ? $parent : $parent->parent;
+    }
+
+    private function diplomaTitleTaken(string $title, ?string $ignoreId = null): bool
+    {
+        $normalized = mb_strtolower(trim($title));
+        if ($normalized === '') {
+            return false;
+        }
+
+        return AcademicNode::query()
+            ->where('level', 'diploma')
+            ->when($ignoreId, fn ($query) => $query->where('id', '!=', $ignoreId))
+            ->whereRaw('LOWER(TRIM(title)) = ?', [$normalized])
+            ->exists();
+    }
+
+    private function isUniqueConstraintFailure(QueryException $exception): bool
+    {
+        $code = (string) $exception->getCode();
+        $message = $exception->getMessage();
+
+        return $code === '23505'
+            || str_contains($message, '23505')
+            || str_contains($message, 'UNIQUE constraint failed')
+            || str_contains($message, 'academic_nodes_unique_diploma_title');
     }
 
     private function authorizeAcademic(Request $request): void

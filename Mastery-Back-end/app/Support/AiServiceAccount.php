@@ -18,6 +18,10 @@ class AiServiceAccount
 
     public const ABILITY_PROPOSE_SMART_GROUP = 'smart-group:propose';
 
+    public const ABILITY_SUBMIT_PRACTICE_EXAM = 'practice-exam:submit';
+
+    public const ABILITY_SUBMIT_DAILY_PLAN = 'daily-plan:submit';
+
     public static function user(): ?User
     {
         return User::query()->where('email', self::EMAIL)->first();

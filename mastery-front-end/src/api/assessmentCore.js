@@ -8,6 +8,31 @@ const queryString = (filters = {}) => {
   return entries.length ? `?${new URLSearchParams(entries)}` : ''
 }
 
+// Performance fix #3: in-flight request de-duplication for bank/readiness
+// and assessment coverage. Both are read from several independent,
+// uncoordinated lifecycle triggers across Assessment Builder and Form
+// Assembly (mount, window focus/visibilitychange, AI-task poll ticks, the
+// "Generate with AI" modal, post-save/post-assemble refreshes), so the
+// identical request can currently fire twice at once. This only coalesces
+// requests that are ALREADY in flight for the same resource into one
+// network call, sharing its result/error with every caller that asked
+// while it was pending — it never caches a resolved value. The moment a
+// request settles, the map entry is cleared, so the next call (a later
+// focus event, or a deliberate refresh) always goes back to the network.
+// No stale data is ever served and no legitimate refresh is ever blocked.
+const inFlightRequests = new Map()
+
+function dedupeInFlight(key, load) {
+  const existing = inFlightRequests.get(key)
+  if (existing) return existing
+
+  const promise = load().finally(() => {
+    if (inFlightRequests.get(key) === promise) inFlightRequests.delete(key)
+  })
+  inFlightRequests.set(key, promise)
+  return promise
+}
+
 const asCollection = async (path) => collectionFrom(await apiRequest(path))
 
 const asRecord = async (path, options) => unwrapRecord(await apiRequest(path, options))
@@ -121,7 +146,7 @@ export const decideAssessmentReview = async (assessmentId, decision, reason = ''
 // `pending_ai` flows through here with no change to this function itself;
 // callers pass it to computePoolCoverage()'s `pendingAiCells` option.
 export const getBankReadiness = async () =>
-  asCollection('/api/bank/readiness')
+  dedupeInFlight('bank-readiness', () => asCollection('/api/bank/readiness'))
 
 // Assessment-driven AI generation. The assessment's SAVED, complete blueprint is
 // the sole generation input — no request body is sent. Backend imports the result
@@ -168,6 +193,10 @@ export const fetchAssessmentAiGeneration = async (assessmentId) =>
 
 export const cancelAssessmentAiGeneration = async (assessmentId) =>
   withMessage(await apiRequest(`/api/assessments/${assessmentId}/ai-generation/cancel`, { method: 'POST' }))
+
+export const getAssessmentCoverage = async (assessmentId) =>
+  dedupeInFlight(`assessment-coverage:${assessmentId}`, async () =>
+    unwrapData(await apiRequest(`/api/assessments/${assessmentId}/coverage`)))
 
 // Integration-audit Step 6: proxies the AI Question Bank's own deterministic
 // mark-allocation algorithm (POST /api/questions/allocate-marks -> AI's

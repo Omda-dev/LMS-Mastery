@@ -1,8 +1,11 @@
 import {
   AlertCircle,
+  ArrowLeft,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   Code2,
@@ -12,38 +15,64 @@ import {
   Search,
   Sparkles,
   User,
+  Users,
   XCircle,
 } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   acceptGradeProposal,
   adjustGradeProposal,
-  getGradingQueue,
+  getGroupStudents,
+  getInstructorGroups,
+  getStudentAttempts,
   gradeAttempt,
   rejectGradeProposal,
   requestAiGradeProposal,
 } from '../api/instructor'
-import { EmptyState, ListSkeleton, Modal, PageIntro, Panel, Pill, StatCard } from '../components/ui'
+import { EmptyState, ListSkeleton, Modal, PageIntro, Panel, Pill } from '../components/ui'
 import { CAPABILITY } from '../context/permissions'
 import { useUser } from '../context/UserContext'
-import { inputClass, useRemoteList } from './InstructorShared'
+import { inputClass } from './InstructorShared'
+
+const formatDate = (val) => {
+  if (!val) return '—'
+  const d = new Date(val)
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
+}
 
 export function Grading() {
   const { can } = useUser()
   const canGrade = can(CAPABILITY.GRADING_GRADE)
   const canPropose = can(CAPABILITY.GRADING_PROPOSE)
 
-  const load = useCallback(() => getGradingQueue(), [])
-  const { items, loading, error, setError, reload } = useRemoteList('grading-queue', load)
+  // Level 1: Group Selection
+  const [groups, setGroups] = useState([])
+  const [selectedGroupId, setSelectedGroupId] = useState('')
+  const [loadingGroups, setLoadingGroups] = useState(true)
+  const [groupsError, setGroupsError] = useState('')
 
-  // Filter & Search states
-  const [activeTab, setActiveTab] = useState('all') // 'all' | 'proposals' | 'manual' | 'code'
-  const [searchQuery, setSearchQuery] = useState('')
+  // Level 2: Students in Selected Group
+  const [students, setStudents] = useState([])
+  const [loadingStudents, setLoadingStudents] = useState(false)
+  const [studentsError, setStudentsError] = useState('')
+  const [studentSearchQuery, setStudentSearchQuery] = useState('')
+  const [selectedStudent, setSelectedStudent] = useState(null)
+
+  // Level 3: Student's Taken Exams (Attempts)
+  const [attempts, setAttempts] = useState([])
+  const [loadingAttempts, setLoadingAttempts] = useState(false)
+  const [attemptsError, setAttemptsError] = useState('')
+  const [selectedAttempt, setSelectedAttempt] = useState(null)
+
+  // Level 4: Exam Question Details & Grading
+  const [answerFilterTab, setAnswerFilterTab] = useState('all') // 'all' | 'proposals' | 'manual' | 'code'
+  const [answerSearchQuery, setAnswerSearchQuery] = useState('')
   const [expandedCards, setExpandedCards] = useState({})
-
-  // Action states
   const [busyId, setBusyId] = useState('')
   const [aiGeneratingId, setAiGeneratingId] = useState('')
+
+  // Notifications
+  const [error, setError] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
 
   // Modals state
@@ -53,40 +82,105 @@ export function Grading() {
   const [proposalActionModal, setProposalActionModal] = useState(null)
   const [proposalForm, setProposalForm] = useState({ reason: '', final_marks: '', manual_marks: '' })
 
-  const toggleExpand = (id) => {
-    setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }))
-  }
-
-  // Derived counts
-  const totalCount = items.length
-  const proposalsCount = useMemo(() => items.filter((item) => Boolean(item.pending_proposal)).length, [items])
-  const codeCount = useMemo(() => items.filter((item) => item.question_type === 'code').length, [items])
-  const manualCount = useMemo(() => items.filter((item) => !item.pending_proposal).length, [items])
-
-  // Filtered list
-  const filteredItems = useMemo(() => {
-    let result = items
-
-    if (activeTab === 'proposals') {
-      result = result.filter((item) => Boolean(item.pending_proposal))
-    } else if (activeTab === 'manual') {
-      result = result.filter((item) => !item.pending_proposal)
-    } else if (activeTab === 'code') {
-      result = result.filter((item) => item.question_type === 'code')
-    }
-
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase()
-      result = result.filter((item) => {
-        const title = (item.assessment_title || item.assessment?.title || '').toLowerCase()
-        const student = (item.student?.name || item.student?.email || '').toLowerCase()
-        const prompt = (item.prompt || item.question_title || '').toLowerCase()
-        return title.includes(q) || student.includes(q) || prompt.includes(q)
+  // 1. Fetch Instructor Groups on Mount
+  useEffect(() => {
+    let cancelled = false
+    setLoadingGroups(true)
+    setGroupsError('')
+    getInstructorGroups()
+      .then((items) => {
+        if (cancelled) return
+        const list = Array.isArray(items) ? items : []
+        setGroups(list)
+        if (list.length > 0) {
+          setSelectedGroupId((current) => current || list[0].id)
+        }
       })
+      .catch((err) => {
+        if (!cancelled) setGroupsError(err.message || 'Failed to load assigned groups.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingGroups(false)
+      })
+    return () => {
+      cancelled = true
     }
+  }, [])
 
-    return result
-  }, [items, activeTab, searchQuery])
+  // 2. Fetch Students when Selected Group Changes
+  useEffect(() => {
+    if (!selectedGroupId) {
+      setStudents([])
+      setSelectedStudent(null)
+      setSelectedAttempt(null)
+      return
+    }
+    let cancelled = false
+    setLoadingStudents(true)
+    setStudentsError('')
+    setSelectedStudent(null)
+    setSelectedAttempt(null)
+    getGroupStudents(selectedGroupId)
+      .then((data) => {
+        if (cancelled) return
+        const list = Array.isArray(data?.items) ? data.items : []
+        setStudents(list)
+      })
+      .catch((err) => {
+        if (!cancelled) setStudentsError(err.message || 'Failed to load group students.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingStudents(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedGroupId])
+
+  // 3. Fetch Student's Attempts when Selected Student Changes
+  useEffect(() => {
+    if (!selectedStudent) {
+      setAttempts([])
+      setSelectedAttempt(null)
+      return
+    }
+    let cancelled = false
+    setLoadingAttempts(true)
+    setAttemptsError('')
+    setSelectedAttempt(null)
+    getStudentAttempts(selectedStudent.id)
+      .then((items) => {
+        if (cancelled) return
+        setAttempts(Array.isArray(items) ? items : [])
+      })
+      .catch((err) => {
+        if (!cancelled) setAttemptsError(err.message || 'Failed to load student attempts.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingAttempts(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedStudent])
+
+  // Reload Student Attempts after a grading action
+  const reloadCurrentStudentAttempts = async () => {
+    if (!selectedStudent) return
+    try {
+      const freshAttempts = await getStudentAttempts(selectedStudent.id)
+      const list = Array.isArray(freshAttempts) ? freshAttempts : []
+      setAttempts(list)
+      if (selectedAttempt) {
+        const freshAttempt = list.find((a) => a.id === selectedAttempt.id)
+        if (freshAttempt) {
+          setSelectedAttempt(freshAttempt)
+        }
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to refresh student attempts.')
+    }
+  }
 
   // 1-Click Accept AI Proposal
   const handleAcceptProposal = async (proposalId, e) => {
@@ -97,7 +191,7 @@ export function Grading() {
     try {
       await acceptGradeProposal(proposalId, 'Accepted AI grading proposal')
       setSuccessMessage('AI Grade proposal accepted successfully!')
-      await reload()
+      await reloadCurrentStudentAttempts()
     } catch (err) {
       setError(err.message || 'Failed to accept proposal')
     } finally {
@@ -163,7 +257,7 @@ export function Grading() {
         setSuccessMessage('Proposal rejected and manual grade applied!')
       }
       setProposalActionModal(null)
-      await reload()
+      await reloadCurrentStudentAttempts()
     } catch (err) {
       setError(err.message || 'Action failed')
     } finally {
@@ -180,7 +274,7 @@ export function Grading() {
     try {
       await requestAiGradeProposal(answerId)
       setSuccessMessage('AI Grade proposal generated successfully!')
-      await reload()
+      await reloadCurrentStudentAttempts()
     } catch (err) {
       setError(err.message || 'AI service could not evaluate this answer.')
     } finally {
@@ -214,7 +308,7 @@ export function Grading() {
       })
       setSuccessMessage('Manual grade saved successfully!')
       setManualGradeModal(null)
-      await reload()
+      await reloadCurrentStudentAttempts()
     } catch (err) {
       setError(err.message || 'Failed to submit grade')
     } finally {
@@ -222,12 +316,69 @@ export function Grading() {
     }
   }
 
+  const toggleExpand = (id) => {
+    setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+
+  // Derived selected group
+  const selectedGroup = useMemo(
+    () => groups.find((g) => String(g.id) === String(selectedGroupId)),
+    [groups, selectedGroupId]
+  )
+
+  // Filtered students in selected group
+  const filteredStudents = useMemo(() => {
+    if (!studentSearchQuery.trim()) return students
+    const q = studentSearchQuery.toLowerCase()
+    return students.filter(
+      (s) => (s.name || '').toLowerCase().includes(q) || (s.email || '').toLowerCase().includes(q)
+    )
+  }, [students, studentSearchQuery])
+
+  // Filtered answers in selected attempt
+  const filteredAnswers = useMemo(() => {
+    if (!selectedAttempt?.answers) return []
+    let list = selectedAttempt.answers
+
+    if (answerFilterTab === 'proposals') {
+      list = list.filter((item) => Boolean(item.pending_proposal))
+    } else if (answerFilterTab === 'manual') {
+      list = list.filter((item) => !item.pending_proposal)
+    } else if (answerFilterTab === 'code') {
+      list = list.filter((item) => item.question_type === 'code')
+    }
+
+    if (answerSearchQuery.trim()) {
+      const q = answerSearchQuery.toLowerCase()
+      list = list.filter((item) => {
+        const prompt = (item.prompt || item.question_title || '').toLowerCase()
+        return prompt.includes(q)
+      })
+    }
+
+    return list
+  }, [selectedAttempt, answerFilterTab, answerSearchQuery])
+
+  const answersTotalCount = selectedAttempt?.answers?.length || 0
+  const answersProposalsCount = useMemo(
+    () => (selectedAttempt?.answers || []).filter((item) => Boolean(item.pending_proposal)).length,
+    [selectedAttempt]
+  )
+  const answersManualCount = useMemo(
+    () => (selectedAttempt?.answers || []).filter((item) => !item.pending_proposal).length,
+    [selectedAttempt]
+  )
+  const answersCodeCount = useMemo(
+    () => (selectedAttempt?.answers || []).filter((item) => item.question_type === 'code').length,
+    [selectedAttempt]
+  )
+
   return (
     <div className="space-y-6 animate-in">
       <PageIntro
         eyebrow="Instructor Workspace"
         title="Grading & Evaluation"
-        description=""
+        description="Select a group to review students, inspect taken exams, and evaluate submissions."
       />
 
       {/* Notifications */}
@@ -251,362 +402,702 @@ export function Grading() {
         </div>
       )}
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <StatCard
-          icon={Clock}
-          label="Total Pending Submissions"
-          value={loading ? '…' : totalCount}
-          hint={totalCount > 0 ? 'Requires evaluation' : 'All caught up!'}
-          tone="amber"
-        />
-        <StatCard
-          icon={Sparkles}
-          label="AI Proposals Ready ✨"
-          value={loading ? '…' : proposalsCount}
-          hint={proposalsCount > 0 ? 'Ready for 1-click approval' : 'No pending AI proposals'}
-          tone="violet"
-        />
-        <StatCard
-          icon={FileEdit}
-          label="Needs Manual Grading"
-          value={loading ? '…' : manualCount}
-          hint={codeCount > 0 ? `${codeCount} code question(s)` : 'Direct grading required'}
-          tone="blue"
-        />
-      </div>
-
-      {/* Main Container */}
+      {/* Group Selector & Breadcrumb Navigation Header */}
       <Panel className="overflow-hidden">
-        {/* Navigation & Action Bar */}
-        <div className="flex flex-col gap-4 border-b border-slate-100 p-5 lg:flex-row lg:items-center lg:justify-between">
-          {/* Filter Tabs */}
-          <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100/80 p-1.5 text-xs font-semibold text-slate-600">
-            <button
-              type="button"
-              onClick={() => setActiveTab('all')}
-              className={`rounded-lg px-3.5 py-1.5 transition-all ${
-                activeTab === 'all'
-                  ? 'bg-white font-bold text-ink-950 shadow-sm'
-                  : 'hover:text-ink-950'
-              }`}
-            >
-              All Submissions ({totalCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('proposals')}
-              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-all ${
-                activeTab === 'proposals'
-                  ? 'bg-white font-bold text-violet-700 shadow-sm'
-                  : 'hover:text-violet-700'
-              }`}
-            >
-              <Sparkles size={13} className="text-violet-500" />
-              AI Proposals Ready ({proposalsCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('manual')}
-              className={`rounded-lg px-3.5 py-1.5 transition-all ${
-                activeTab === 'manual'
-                  ? 'bg-white font-bold text-ink-950 shadow-sm'
-                  : 'hover:text-ink-950'
-              }`}
-            >
-              Manual / Open ({manualCount})
-            </button>
-            {codeCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('code')}
-                className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-all ${
-                  activeTab === 'code'
-                    ? 'bg-white font-bold text-sky-700 shadow-sm'
-                    : 'hover:text-sky-700'
-                }`}
+        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+          <div className="w-full sm:max-w-xs">
+            <label className="block text-xs font-bold text-slate-700">
+              Group
+              <select
+                disabled={loadingGroups || !groups.length}
+                value={selectedGroupId}
+                onChange={(event) => {
+                  setSelectedGroupId(event.target.value)
+                  setSelectedStudent(null)
+                  setSelectedAttempt(null)
+                  setError('')
+                }}
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 disabled:opacity-60"
               >
-                <Code2 size={13} className="text-sky-500" />
-                Code ({codeCount})
-              </button>
-            )}
+                {loadingGroups && <option value="">Loading groups…</option>}
+                {!loadingGroups && !groups.length && <option value="">No groups assigned to you</option>}
+                {groups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name || group.title}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
-          {/* Search & Refresh */}
-          <div className="flex items-center gap-3">
-            <div className="relative flex-1 lg:w-72">
-              <Search className="absolute left-3 top-2.5 text-slate-400" size={15} />
-              <input
-                type="text"
-                placeholder="Search student, assessment, question…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs placeholder:text-slate-400 focus:border-ink-900 focus:outline-none"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => reload()}
-              disabled={loading}
-              title="Refresh queue"
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:text-ink-950 disabled:opacity-50"
-            >
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-            </button>
+          {/* Breadcrumb Navigation Trail */}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span className="font-semibold text-slate-700">Instructor Grading</span>
+            {selectedGroup && (
+              <>
+                <span className="text-slate-300">/</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStudent(null)
+                    setSelectedAttempt(null)
+                  }}
+                  className={`transition ${
+                    !selectedStudent ? 'font-bold text-ink-950' : 'font-semibold hover:text-ink-950 hover:underline'
+                  }`}
+                >
+                  {selectedGroup.name || selectedGroup.title || 'Group'}
+                </button>
+              </>
+            )}
+            {selectedStudent && (
+              <>
+                <span className="text-slate-300">/</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedAttempt(null)}
+                  className={`transition ${
+                    !selectedAttempt ? 'font-bold text-ink-950' : 'font-semibold hover:text-ink-950 hover:underline'
+                  }`}
+                >
+                  {selectedStudent.name || 'Student'}
+                </button>
+              </>
+            )}
+            {selectedAttempt && (
+              <>
+                <span className="text-slate-300">/</span>
+                <span className="font-bold text-ink-950">
+                  {selectedAttempt.assessment?.title || 'Exam Submission'}
+                </span>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Submissions List */}
-        <div className="p-5">
-          {loading && <ListSkeleton rows={4} />}
+        {groupsError && (
+          <div className="border-t border-rose-100 bg-rose-50/70 px-6 py-3 text-xs font-semibold text-rose-700">
+            {groupsError}
+          </div>
+        )}
+      </Panel>
 
-          {!loading && filteredItems.length === 0 && (
-            <div className="py-12">
-              <EmptyState
-                icon={CheckCircle2}
-                title={searchQuery ? 'No matching submissions found' : 'Grading queue is clear'}
-                description={
-                  searchQuery
-                    ? 'Try adjusting your search keywords or active filter.'
-                    : 'There are no pending submissions waiting for grading in your scope.'
-                }
-              />
-            </div>
-          )}
-
-          {!loading && filteredItems.length > 0 && (
-            <div className="space-y-4">
-              {filteredItems.map((item) => {
-                const isExpanded = expandedCards[item.id] ?? true
-                const isCode = item.question_type === 'code'
-                const hasProposal = Boolean(item.pending_proposal)
-                const isAiBusy = aiGeneratingId === item.id
-                const isActionBusy = busyId === item.id || (hasProposal && busyId === item.pending_proposal.id)
-
-                return (
-                  <div
-                    key={item.id}
-                    className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:border-slate-300"
+      {/* Main Content Area: Group Students -> Student's Exams -> Exam Details & Grading */}
+      <Panel className="overflow-hidden">
+        {/* VIEW 3: Exam Details & Question Grading */}
+        {selectedAttempt && selectedStudent && (
+          <div className="space-y-5 p-5 sm:p-6">
+            {/* Exam Header */}
+            <div className="flex flex-col gap-4 border-b border-slate-100 pb-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAttempt(null)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
                   >
-                    {/* Card Header */}
-                    <div className="flex flex-col gap-3 bg-slate-50/70 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="font-bold text-ink-950 text-sm">
-                          {item.assessment_title || item.assessment?.title || 'Assessment Submission'}
-                        </span>
-                        <span className="text-slate-300">·</span>
-                        <span className="flex items-center gap-1.5 text-xs text-slate-600">
-                          <User size={13} className="text-slate-400" />
-                          <span className="font-semibold text-slate-800">{item.student?.name || 'Student'}</span>
-                          {item.student?.email && <span className="text-slate-400">({item.student.email})</span>}
-                        </span>
-                      </div>
+                    <ArrowLeft size={13} /> Back to Exams
+                  </button>
+                  <span className="text-slate-300">·</span>
+                  <span className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                    <User size={13} className="text-slate-400" />
+                    {selectedStudent.name}
+                  </span>
+                </div>
+                <h3 className="text-lg font-bold text-ink-950">
+                  {selectedAttempt.assessment?.title || 'Assessment Submission'}
+                </h3>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                  <span>
+                    Submitted: <strong>{formatDate(selectedAttempt.submitted_at || selectedAttempt.started_at)}</strong>
+                  </span>
+                  <span>·</span>
+                  <Pill tone={selectedAttempt.state === 'graded' ? 'mint' : 'amber'}>
+                    {selectedAttempt.state || selectedAttempt.status || 'submitted'}
+                  </Pill>
+                  {selectedAttempt.assessment?.type && (
+                    <Pill tone="slate">{selectedAttempt.assessment.type.replace('_', ' ')}</Pill>
+                  )}
+                </div>
+              </div>
 
-                      <div className="flex items-center gap-2">
-                        {item.question_type && (
-                          <Pill tone={isCode ? 'blue' : 'slate'}>
-                            {isCode ? <Code2 size={11} className="mr-1 inline" /> : null}
-                            {item.question_type.replace('_', ' ')}
-                          </Pill>
-                        )}
-                        {item.max_mark != null && (
-                          <Pill tone="mint">
-                            Max: {item.max_mark} pts
-                          </Pill>
-                        )}
-                        {hasProposal && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-bold text-violet-800">
-                            <Sparkles size={11} /> AI Proposal
+              {/* Total Score Widget */}
+              <div className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4 py-3">
+                <div className="text-right">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Score</p>
+                  <p className="text-lg font-black text-ink-950">
+                    {selectedAttempt.score != null ? selectedAttempt.score : '—'}{' '}
+                    <span className="text-xs font-semibold text-slate-500">
+                      / {selectedAttempt.total_marks ?? '—'}
+                    </span>
+                  </p>
+                </div>
+                {selectedAttempt.percentage != null && (
+                  <Pill tone="mint">
+                    <span className="font-bold">{selectedAttempt.percentage}%</span>
+                  </Pill>
+                )}
+              </div>
+            </div>
+
+            {/* Answer Filters & Search Bar */}
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100/80 p-1.5 text-xs font-semibold text-slate-600">
+                <button
+                  type="button"
+                  onClick={() => setAnswerFilterTab('all')}
+                  className={`rounded-lg px-3 py-1.5 transition-all ${
+                    answerFilterTab === 'all'
+                      ? 'bg-white font-bold text-ink-950 shadow-sm'
+                      : 'hover:text-ink-950'
+                  }`}
+                >
+                  All Questions ({answersTotalCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAnswerFilterTab('proposals')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-all ${
+                    answerFilterTab === 'proposals'
+                      ? 'bg-white font-bold text-violet-700 shadow-sm'
+                      : 'hover:text-violet-700'
+                  }`}
+                >
+                  <Sparkles size={12} className="text-violet-500" />
+                  AI Proposals ({answersProposalsCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAnswerFilterTab('manual')}
+                  className={`rounded-lg px-3 py-1.5 transition-all ${
+                    answerFilterTab === 'manual'
+                      ? 'bg-white font-bold text-ink-950 shadow-sm'
+                      : 'hover:text-ink-950'
+                  }`}
+                >
+                  Manual / Open ({answersManualCount})
+                </button>
+                {answersCodeCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAnswerFilterTab('code')}
+                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-all ${
+                      answerFilterTab === 'code'
+                        ? 'bg-white font-bold text-sky-700 shadow-sm'
+                        : 'hover:text-sky-700'
+                    }`}
+                  >
+                    <Code2 size={12} className="text-sky-500" />
+                    Code ({answersCodeCount})
+                  </button>
+                )}
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search className="absolute left-3 top-2.5 text-slate-400" size={14} />
+                <input
+                  type="text"
+                  placeholder="Search question prompt…"
+                  value={answerSearchQuery}
+                  onChange={(e) => setAnswerSearchQuery(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs placeholder:text-slate-400 focus:border-ink-900 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Questions / Answers List */}
+            {filteredAnswers.length === 0 ? (
+              <div className="py-12">
+                <EmptyState
+                  icon={CheckCircle2}
+                  title={answerSearchQuery ? 'No matching questions found' : 'No questions recorded'}
+                  description={
+                    answerSearchQuery
+                      ? 'Try adjusting your search terms or filter.'
+                      : 'This exam attempt does not have any recorded answers.'
+                  }
+                />
+              </div>
+            ) : (
+              <div className="space-y-4 pt-2">
+                {filteredAnswers.map((item, index) => {
+                  const isExpanded = expandedCards[item.id] ?? true
+                  const isCode = item.question_type === 'code'
+                  const hasProposal = Boolean(item.pending_proposal)
+                  const isAiBusy = aiGeneratingId === item.id
+                  const isActionBusy = busyId === item.id || (hasProposal && busyId === item.pending_proposal.id)
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:border-slate-300"
+                    >
+                      {/* Card Header */}
+                      <div className="flex flex-col gap-3 bg-slate-50/70 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="font-bold text-ink-950 text-sm">
+                            Question {index + 1}
+                            {item.question_title ? ` · ${item.question_title}` : ''}
                           </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => toggleExpand(item.id)}
-                          className="rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                        >
-                          {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Card Body */}
-                    {isExpanded && (
-                      <div className="space-y-4 p-5">
-                        {/* Question Prompt */}
-                        <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-3.5">
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                            Question Prompt {item.question_title ? `· ${item.question_title}` : ''}
-                          </p>
-                          <p className="mt-1 text-sm font-medium leading-relaxed text-ink-950">
-                            {item.prompt || item.question_title || 'Question prompt not provided in payload.'}
-                          </p>
                         </div>
 
-                        {/* Student Answer */}
-                        <div>
-                          <div className="flex items-center justify-between mb-1.5">
+                        <div className="flex items-center gap-2">
+                          {item.question_type && (
+                            <Pill tone={isCode ? 'blue' : 'slate'}>
+                              {isCode ? <Code2 size={11} className="mr-1 inline" /> : null}
+                              {item.question_type.replace('_', ' ')}
+                            </Pill>
+                          )}
+                          {item.max_mark != null && (
+                            <Pill tone="mint">Max: {item.max_mark} pts</Pill>
+                          )}
+                          {hasProposal && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-bold text-violet-800">
+                              <Sparkles size={11} /> AI Proposal
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleExpand(item.id)}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                          >
+                            {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Card Body */}
+                      {isExpanded && (
+                        <div className="space-y-4 p-5">
+                          {/* Question Prompt */}
+                          <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-3.5">
                             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                              Student's Answer
+                              Prompt
                             </p>
-                            {isCode && (
-                              <span className="text-[11px] font-mono text-slate-400">Code submission</span>
+                            <p className="mt-1 text-sm font-medium leading-relaxed text-ink-950">
+                              {item.prompt || item.question_title || 'Question prompt not provided in payload.'}
+                            </p>
+                          </div>
+
+                          {/* Student's Answer */}
+                          <div>
+                            <div className="flex items-center justify-between mb-1.5">
+                              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                Student's Answer
+                              </p>
+                              {isCode && (
+                                <span className="text-[11px] font-mono text-slate-400">Code submission</span>
+                              )}
+                            </div>
+
+                            {isCode ? (
+                              <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-emerald-300">
+                                <pre className="overflow-x-auto whitespace-pre-wrap">
+                                  {typeof item.answer === 'string'
+                                    ? item.answer
+                                    : item.answer?.code || JSON.stringify(item.answer, null, 2)}
+                                </pre>
+
+                                {/* Execution Output if present */}
+                                {item.execution_result && (
+                                  <div className="mt-3 border-t border-slate-800 pt-3 text-[11px]">
+                                    <div className="flex items-center gap-2 text-slate-400">
+                                      <span>
+                                        Status: <strong className="text-white">{item.execution_result.status || 'executed'}</strong>
+                                      </span>
+                                      <span>·</span>
+                                      <span>
+                                        Passed:{' '}
+                                        <strong className="text-emerald-400">
+                                          {item.execution_result.tests_passed ?? 0}
+                                        </strong>{' '}
+                                        / {item.execution_result.tests_total ?? 0} tests
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-relaxed text-slate-800 shadow-inner">
+                                {item.answer != null && item.answer !== '' ? (
+                                  typeof item.answer === 'string' ? (
+                                    item.answer
+                                  ) : (
+                                    JSON.stringify(item.answer)
+                                  )
+                                ) : (
+                                  <span className="italic text-slate-400">No answer provided by student.</span>
+                                )}
+                              </div>
                             )}
                           </div>
 
-                          {isCode ? (
-                            <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-emerald-300">
-                              <pre className="overflow-x-auto whitespace-pre-wrap">
-                                {typeof item.answer === 'string'
-                                  ? item.answer
-                                  : item.answer?.code || JSON.stringify(item.answer, null, 2)}
-                              </pre>
-
-                              {/* Execution Output if present */}
-                              {item.execution_result && (
-                                <div className="mt-3 border-t border-slate-800 pt-3 text-[11px]">
-                                  <div className="flex items-center gap-2 text-slate-400">
-                                    <span>Status: <strong className="text-white">{item.execution_result.status || 'executed'}</strong></span>
-                                    <span>·</span>
-                                    <span>Passed: <strong className="text-emerald-400">{item.execution_result.tests_passed ?? 0}</strong> / {item.execution_result.tests_total ?? 0} tests</span>
+                          {/* AI Grade Proposal Banner */}
+                          {hasProposal && (
+                            <div className="relative overflow-hidden rounded-2xl border border-violet-200 bg-gradient-to-r from-violet-50 via-purple-50 to-indigo-50 p-4">
+                              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-violet-600 text-white shadow-sm">
+                                      <Sparkles size={13} />
+                                    </span>
+                                    <span className="text-xs font-bold uppercase tracking-wider text-violet-900">
+                                      AI Grade Proposal
+                                    </span>
+                                    <span className="rounded-md bg-violet-200/70 px-2 py-0.5 text-[10px] font-bold text-violet-800">
+                                      {item.pending_proposal.model_version || 'LLM Grader'}
+                                    </span>
                                   </div>
+
+                                  <div className="flex items-baseline gap-2 pt-1">
+                                    <span className="text-2xl font-black text-violet-950">
+                                      {item.pending_proposal.proposed_marks}
+                                    </span>
+                                    <span className="text-xs font-semibold text-violet-700">
+                                      / {item.max_mark ?? '—'} Marks
+                                    </span>
+                                  </div>
+
+                                  {item.pending_proposal.why && (
+                                    <p className="pt-1 text-xs leading-relaxed text-violet-900">
+                                      <strong className="font-semibold text-violet-950">AI Reasoning: </strong>
+                                      {item.pending_proposal.why}
+                                    </p>
+                                  )}
                                 </div>
+
+                                {/* AI Proposal Action Buttons */}
+                                {canPropose && (
+                                  <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 lg:pt-0">
+                                    <button
+                                      type="button"
+                                      disabled={isActionBusy}
+                                      onClick={(e) => handleAcceptProposal(item.pending_proposal.id, e)}
+                                      className="flex items-center gap-1.5 rounded-xl bg-ink-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-black disabled:opacity-50"
+                                    >
+                                      {isActionBusy ? (
+                                        <Loader2 size={13} className="animate-spin" />
+                                      ) : (
+                                        <Check size={13} />
+                                      )}
+                                      Accept Proposal
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isActionBusy}
+                                      onClick={(e) => openAdjustModal(item, e)}
+                                      className="flex items-center gap-1.5 rounded-xl border border-violet-300 bg-white px-3 py-2 text-xs font-bold text-violet-900 transition hover:bg-violet-50 disabled:opacity-50"
+                                    >
+                                      Adjust Score
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isActionBusy}
+                                      onClick={(e) => openRejectModal(item, e)}
+                                      className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-50 disabled:opacity-50"
+                                    >
+                                      Reject
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Footer Controls */}
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                              <div className="flex items-center gap-1.5">
+                                <span>Status:</span>
+                                <Pill
+                                  tone={
+                                    item.grading_status === 'manually_graded' || item.grading_status === 'auto_graded'
+                                      ? 'mint'
+                                      : 'amber'
+                                  }
+                                >
+                                  {item.grading_status || 'review_required'}
+                                </Pill>
+                              </div>
+                              {item.marks_awarded != null && (
+                                <span className="font-semibold text-slate-700">
+                                  Awarded: <strong>{item.marks_awarded}</strong> / {item.max_mark ?? '—'} pts
+                                </span>
+                              )}
+                              {item.feedback && (
+                                <span className="text-slate-400 italic truncate max-w-xs">
+                                  "{item.feedback}"
+                                </span>
                               )}
                             </div>
-                          ) : (
-                            <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-relaxed text-slate-800 shadow-inner">
-                              {item.answer != null && item.answer !== '' ? (
-                                typeof item.answer === 'string' ? (
-                                  item.answer
-                                ) : (
-                                  JSON.stringify(item.answer)
-                                )
-                              ) : (
-                                <span className="italic text-slate-400">No answer provided by student.</span>
+
+                            <div className="flex items-center gap-2">
+                              {/* On-demand AI request button */}
+                              {!hasProposal && item.is_ai_eligible && (
+                                <button
+                                  type="button"
+                                  disabled={isAiBusy}
+                                  onClick={(e) => handleRequestAi(item.id, e)}
+                                  className="flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-800 transition hover:bg-violet-100 disabled:opacity-50"
+                                >
+                                  {isAiBusy ? (
+                                    <Loader2 size={13} className="animate-spin" />
+                                  ) : (
+                                    <Sparkles size={13} />
+                                  )}
+                                  {isAiBusy ? 'Generating AI Proposal…' : 'Generate AI Proposal'}
+                                </button>
+                              )}
+
+                              {/* Manual Grade Button */}
+                              {canGrade && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => openManualGrade(item, e)}
+                                  className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
+                                >
+                                  <FileEdit size={13} />
+                                  Manual Grade
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* VIEW 2: Student's Taken Exams */}
+        {!selectedAttempt && selectedStudent && (
+          <div className="space-y-5 p-5 sm:p-6">
+            {/* Student Header */}
+            <div className="flex flex-col gap-3 border-b border-slate-100 pb-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStudent(null)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
+                  >
+                    <ArrowLeft size={13} /> Back to Students
+                  </button>
+                  <span className="text-slate-300">·</span>
+                  <span className="text-xs font-semibold text-slate-500">
+                    {selectedGroup?.name || selectedGroup?.title || 'Group'}
+                  </span>
+                </div>
+                <h3 className="text-lg font-bold text-ink-950 flex items-center gap-2">
+                  <User size={18} className="text-slate-400" />
+                  {selectedStudent.name || 'Student'}
+                </h3>
+                {selectedStudent.email && (
+                  <p className="text-xs text-slate-500">{selectedStudent.email}</p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => reloadCurrentStudentAttempts()}
+                disabled={loadingAttempts}
+                className="flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={loadingAttempts ? 'animate-spin' : ''} />
+                Refresh Exams
+              </button>
+            </div>
+
+            {/* Attempts Loading / Error / List */}
+            {loadingAttempts && <ListSkeleton rows={3} />}
+
+            {attemptsError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-700">
+                {attemptsError}
+              </div>
+            )}
+
+            {!loadingAttempts && !attemptsError && attempts.length === 0 && (
+              <div className="py-12">
+                <EmptyState
+                  icon={BookOpen}
+                  title="No taken exams found"
+                  description="This student has not submitted any assessment attempts yet."
+                />
+              </div>
+            )}
+
+            {!loadingAttempts && !attemptsError && attempts.length > 0 && (
+              <div className="space-y-3">
+                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                  Taken Assessments ({attempts.length})
+                </p>
+
+                {attempts.map((attempt) => {
+                  const isGraded = attempt.state === 'graded' || attempt.status === 'graded'
+                  const isSubmitted = attempt.state === 'submitted' || attempt.status === 'submitted'
+                  const answers = attempt.answers || []
+                  const proposalCount = answers.filter((a) => Boolean(a.pending_proposal)).length
+                  const pendingCount = answers.filter(
+                    (a) => a.grading_status === 'pending' || a.grading_status === 'review_required'
+                  ).length
+
+                  return (
+                    <div
+                      key={attempt.id}
+                      onClick={() => setSelectedAttempt(attempt)}
+                      className="group cursor-pointer rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-slate-300 hover:shadow-md"
+                    >
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-ink-950 text-sm sm:text-base group-hover:text-primary-600 transition">
+                              {attempt.assessment?.title || 'Assessment'}
+                            </span>
+                            {attempt.assessment?.type && (
+                              <Pill tone="slate">{attempt.assessment.type.replace('_', ' ')}</Pill>
+                            )}
+                            <Pill tone={isGraded ? 'mint' : isSubmitted ? 'amber' : 'slate'}>
+                              {attempt.state || attempt.status || 'in_progress'}
+                            </Pill>
+                            {proposalCount > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-xs font-bold text-violet-800">
+                                <Sparkles size={11} /> {proposalCount} AI Proposal{proposalCount > 1 ? 's' : ''}
+                              </span>
+                            )}
+                            {pendingCount > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                                <Clock size={11} /> {pendingCount} Needs Review
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                            <span>
+                              Submitted: <strong>{formatDate(attempt.submitted_at || attempt.started_at)}</strong>
+                            </span>
+                            <span>·</span>
+                            <span>{answers.length} Question{answers.length === 1 ? '' : 's'}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4">
+                          {attempt.score != null && (
+                            <div className="text-right">
+                              <div className="text-base font-black text-ink-950 sm:text-lg">
+                                {attempt.score}{' '}
+                                <span className="text-xs font-semibold text-slate-500">
+                                  / {attempt.total_marks ?? '—'}
+                                </span>
+                              </div>
+                              {attempt.percentage != null && (
+                                <div className="text-xs font-bold text-emerald-600">
+                                  {attempt.percentage}%
+                                </div>
                               )}
                             </div>
                           )}
-                        </div>
 
-                        {/* AI Grade Proposal Banner */}
-                        {hasProposal && (
-                          <div className="relative overflow-hidden rounded-2xl border border-violet-200 bg-gradient-to-r from-violet-50 via-purple-50 to-indigo-50 p-4">
-                            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                              <div className="space-y-1">
-                                <div className="flex items-center gap-2">
-                                  <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-violet-600 text-white shadow-sm">
-                                    <Sparkles size={13} />
-                                  </span>
-                                  <span className="text-xs font-bold uppercase tracking-wider text-violet-900">
-                                    AI Grade Proposal
-                                  </span>
-                                  <span className="rounded-md bg-violet-200/70 px-2 py-0.5 text-[10px] font-bold text-violet-800">
-                                    {item.pending_proposal.model_version || 'LLM Grader'}
-                                  </span>
-                                </div>
-
-                                <div className="flex items-baseline gap-2 pt-1">
-                                  <span className="text-2xl font-black text-violet-950">
-                                    {item.pending_proposal.proposed_marks}
-                                  </span>
-                                  <span className="text-xs font-semibold text-violet-700">
-                                    / {item.max_mark ?? '—'} Marks
-                                  </span>
-                                </div>
-
-                                {item.pending_proposal.why && (
-                                  <p className="pt-1 text-xs leading-relaxed text-violet-900">
-                                    <strong className="font-semibold text-violet-950">AI Reasoning: </strong>
-                                    {item.pending_proposal.why}
-                                  </p>
-                                )}
-                              </div>
-
-                              {/* AI Proposal Action Buttons */}
-                              {canPropose && (
-                                <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 lg:pt-0">
-                                  <button
-                                    type="button"
-                                    disabled={isActionBusy}
-                                    onClick={(e) => handleAcceptProposal(item.pending_proposal.id, e)}
-                                    className="flex items-center gap-1.5 rounded-xl bg-ink-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-black disabled:opacity-50"
-                                  >
-                                    {isActionBusy ? (
-                                      <Loader2 size={13} className="animate-spin" />
-                                    ) : (
-                                      <Check size={13} />
-                                    )}
-                                    Accept Proposal
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    disabled={isActionBusy}
-                                    onClick={(e) => openAdjustModal(item, e)}
-                                    className="flex items-center gap-1.5 rounded-xl border border-violet-300 bg-white px-3 py-2 text-xs font-bold text-violet-900 transition hover:bg-violet-50 disabled:opacity-50"
-                                  >
-                                    Adjust Score
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    disabled={isActionBusy}
-                                    onClick={(e) => openRejectModal(item, e)}
-                                    className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-50 disabled:opacity-50"
-                                  >
-                                    Reject
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Footer Controls */}
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                          <div className="flex items-center gap-2 text-xs text-slate-500">
-                            <span>Status:</span>
-                            <Pill tone="amber">{item.grading_status || 'review_required'}</Pill>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            {/* On-demand AI request button if eligible and no proposal exists */}
-                            {!hasProposal && item.is_ai_eligible && (
-                              <button
-                                type="button"
-                                disabled={isAiBusy}
-                                onClick={(e) => handleRequestAi(item.id, e)}
-                                className="flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-800 transition hover:bg-violet-100 disabled:opacity-50"
-                              >
-                                {isAiBusy ? (
-                                  <Loader2 size={13} className="animate-spin" />
-                                ) : (
-                                  <Sparkles size={13} />
-                                )}
-                                {isAiBusy ? 'Generating AI Proposal…' : 'Generate AI Proposal'}
-                              </button>
-                            )}
-
-                            {/* Manual Grade Button */}
-                            {canGrade && (
-                              <button
-                                type="button"
-                                onClick={(e) => openManualGrade(item, e)}
-                                className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
-                              >
-                                <FileEdit size={13} />
-                                Manual Grade
-                              </button>
-                            )}
-                          </div>
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-3.5 py-2 text-xs font-bold text-slate-700 transition group-hover:bg-ink-900 group-hover:text-white"
+                          >
+                            Open Exam
+                            <ChevronRight size={14} />
+                          </button>
                         </div>
                       </div>
-                    )}
-                  </div>
-                )
-              })}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* VIEW 1: Students in Selected Group */}
+        {!selectedAttempt && !selectedStudent && (
+          <div className="space-y-5 p-5 sm:p-6">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-5">
+              <div>
+                <h3 className="text-base font-bold text-ink-950 flex items-center gap-2">
+                  <Users size={18} className="text-slate-500" />
+                  Students in {selectedGroup?.name || selectedGroup?.title || 'Selected Group'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Select a student to view their submitted exams and evaluate their answers.
+                </p>
+              </div>
+
+              {/* Student Search */}
+              <div className="relative w-full sm:w-72">
+                <Search className="absolute left-3 top-2.5 text-slate-400" size={14} />
+                <input
+                  type="text"
+                  placeholder="Search student by name or email…"
+                  value={studentSearchQuery}
+                  onChange={(e) => setStudentSearchQuery(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs placeholder:text-slate-400 focus:border-ink-900 focus:outline-none"
+                />
+              </div>
             </div>
-          )}
-        </div>
+
+            {/* Students Loading / Error / List */}
+            {loadingStudents && <ListSkeleton rows={4} />}
+
+            {studentsError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-700">
+                {studentsError}
+              </div>
+            )}
+
+            {!loadingStudents && !studentsError && filteredStudents.length === 0 && (
+              <div className="py-12">
+                <EmptyState
+                  icon={User}
+                  title={studentSearchQuery ? 'No matching students found' : 'No students in this group'}
+                  description={
+                    studentSearchQuery
+                      ? 'Try different keywords to find the student.'
+                      : 'This group does not contain any active students.'
+                  }
+                />
+              </div>
+            )}
+
+            {!loadingStudents && !studentsError && filteredStudents.length > 0 && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredStudents.map((student) => (
+                  <div
+                    key={student.id}
+                    onClick={() => setSelectedStudent(student)}
+                    className="group flex cursor-pointer items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300 hover:shadow-md"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 transition group-hover:bg-ink-900 group-hover:text-white">
+                        <User size={18} />
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="truncate text-sm font-bold text-ink-950 transition group-hover:text-primary-600">
+                          {student.name || 'Unnamed Student'}
+                        </h4>
+                        {student.email && (
+                          <p className="truncate text-xs text-slate-400">{student.email}</p>
+                        )}
+                      </div>
+                    </div>
+                    <ChevronRight size={16} className="shrink-0 text-slate-300 transition group-hover:text-ink-950" />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </Panel>
 
       {/* Manual Grade Modal */}

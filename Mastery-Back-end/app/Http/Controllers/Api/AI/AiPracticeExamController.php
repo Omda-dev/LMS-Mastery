@@ -1,0 +1,76 @@
+<?php
+
+namespace App\Http\Controllers\Api\AI;
+
+use App\Enums\QuestionDifficulty;
+use App\Enums\QuestionSource;
+use App\Enums\QuestionStatus;
+use App\Enums\QuestionType;
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\AI\StoreAiPracticeExamRequest;
+use App\Models\Question;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Str;
+
+class AiPracticeExamController extends Controller
+{
+    public function store(StoreAiPracticeExamRequest $request): JsonResponse
+    {
+        $questionsData = $request->validated('questions', []);
+        $imported = [];
+
+        foreach ($questionsData as $q) {
+            $rawType = strtolower((string) ($q['question_type'] ?? $q['type'] ?? 'single_choice'));
+            $type = match ($rawType) {
+                'mcq', 'single_choice' => QuestionType::SINGLE_CHOICE->value,
+                'multiple_response' => QuestionType::MULTIPLE_RESPONSE->value,
+                'true_false' => QuestionType::TRUE_FALSE->value,
+                'code', 'coding' => QuestionType::CODE->value,
+                default => QuestionType::SINGLE_CHOICE->value,
+            };
+
+            $rawDiff = strtolower((string) ($q['difficulty'] ?? 'medium'));
+            $difficulty = match ($rawDiff) {
+                'easy' => QuestionDifficulty::EASY->value,
+                'hard' => QuestionDifficulty::HARD->value,
+                default => QuestionDifficulty::MEDIUM->value,
+            };
+
+            $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
+            $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
+            $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
+
+            $question = Question::updateOrCreate(
+                ['ai_question_id' => $aiQuestionId],
+                [
+                    'content' => $q['question_text'],
+                    'type' => $type,
+                    'difficulty' => $difficulty,
+                    'options' => $q['options'] ?? null,
+                    'correct_answer' => $correctAnswer,
+                    'explanation' => $q['explanation'] ?? null,
+                    'mark' => isset($q['mark']) ? (float) $q['mark'] : 1.0,
+                    'default_points' => isset($q['mark']) ? (float) $q['mark'] : 1.0,
+                    'source' => QuestionSource::AI->value,
+                    'status' => QuestionStatus::DRAFT->value,
+                    'language' => 'en',
+                    'created_by' => $request->user()?->id,
+                ]
+            );
+
+            $imported[] = [
+                'id' => $question->id,
+                'ai_question_id' => $question->ai_question_id,
+                'content' => $question->content,
+                'type' => $question->type?->value ?? $question->type,
+                'difficulty' => $question->difficulty?->value ?? $question->difficulty,
+                'status' => $question->status?->value ?? $question->status,
+            ];
+        }
+
+        return $this->success([
+            'imported_count' => count($imported),
+            'questions' => $imported,
+        ], 'Practice exam questions imported successfully', 201);
+    }
+}

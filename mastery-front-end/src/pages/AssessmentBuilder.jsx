@@ -889,11 +889,19 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   // NEW batch/status without making the comparison a side effect inside a
   // setState updater (React updater functions must stay pure).
   const previousAiTaskRef = useRef(null)
+  const isMountedRef = useRef(true)
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const loadAiTask = useCallback(async () => {
     if (!selected?.id) return
     try {
       const result = await fetchAssessmentAiGeneration(selected.id)
+      if (!isMountedRef.current) return
       const previous = previousAiTaskRef.current
       // A new batch imported (or the task just reached a terminal state) —
       // refresh Approved pool coverage's own pending-AI visibility so it
@@ -1587,6 +1595,8 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
         unsupportedTypeLabels={aiUnsupportedTypeLabels}
         onStarted={(task) => { previousAiTaskRef.current = task; setAiTask(task) }}
         onClose={() => setGenerating(false)}
+        onNavigate={onNavigate}
+        aiTask={aiTask}
       />
     )}
     {confirmCancelAiTask && (

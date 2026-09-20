@@ -25,7 +25,15 @@ const buildDefaultCourses = () => Array.from({ length: COURSE_COUNT }, (_, cours
   })),
 }))
 
-export const StructureForm = ({ open, onClose, onCreated }) => {
+const diplomaNameOf = (item) => String(item?.name || item?.title || '').trim()
+const diplomaKey = (value) => String(value || '').trim().toLowerCase()
+const diplomaAlreadyExists = (existingDiplomas, name) =>
+  existingDiplomas.some((item) => diplomaKey(diplomaNameOf(item)) === diplomaKey(name))
+
+export const allCatalogDiplomasCreated = (existingDiplomas = []) =>
+  DIPLOMA_OPTIONS.every((option) => diplomaAlreadyExists(existingDiplomas, option.value))
+
+export const StructureForm = ({ open, onClose, onCreated, existingDiplomas = [] }) => {
   const [diploma, setDiploma] = useState('')
   const [courses, setCourses] = useState([])
   const [error, setError] = useState('')
@@ -91,6 +99,10 @@ export const StructureForm = ({ open, onClose, onCreated }) => {
       setError('Choose a diploma.')
       return
     }
+    if (diplomaAlreadyExists(existingDiplomas, name)) {
+      setError('diploma already exists')
+      return
+    }
 
     const coursePayload = courses
       .map((course, courseIndex) => ({
@@ -138,7 +150,8 @@ export const StructureForm = ({ open, onClose, onCreated }) => {
       notifyAcademicStructureChanged()
       resetAndClose()
     } catch (requestError) {
-      setError(requestError.message || 'Unable to create this diploma.')
+      const message = requestError.message || 'Unable to create this diploma.'
+      setError(/already exists/i.test(message) ? 'diploma already exists' : message)
       setSubmitting(false)
     }
   }
@@ -155,9 +168,14 @@ export const StructureForm = ({ open, onClose, onCreated }) => {
             className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400"
           >
             <option value="" disabled>Select a diploma</option>
-            {DIPLOMA_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
+            {DIPLOMA_OPTIONS.map((option) => {
+              const taken = diplomaAlreadyExists(existingDiplomas, option.value)
+              return (
+                <option key={option.value} value={option.value} disabled={taken}>
+                  {taken ? `${option.label} (already exists)` : option.label}
+                </option>
+              )
+            })}
           </select>
         </label>
 

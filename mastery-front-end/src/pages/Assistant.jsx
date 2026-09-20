@@ -183,10 +183,6 @@ export default function Assistant() {
     try {
       const reply = await sendChatMessage(text, {
         thread_id: threadId,
-        diploma_id: profile.diplomaId || undefined,
-        group_id: profile.groupId || undefined,
-        diploma: profile.diploma || undefined,
-        group: profile.group || undefined,
       })
       recordReply(threadId, { id: createId(), role: 'assistant', text: reply.text, sources: reply.sources })
     } catch (failure) {
