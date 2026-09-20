@@ -1,14 +1,19 @@
-import { Bot, Copy, FileText, ThumbsDown, ThumbsUp, UserRound } from 'lucide-react'
-import { useState } from 'react'
+import { Bot, Copy, FileText, UserRound } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { MaterialPreview } from './MaterialPreview'
 
 const isHtml = (str) => typeof str === 'string' && /<[a-z][\s\S]*>/i.test(str)
 
 export function ChatMessage({ message }) {
   const isUser = message.role === 'user'
-  const copyMessage = () => navigator.clipboard?.writeText(message.text || '')
+  const bodyRef = useRef(null)
   const hasHtml = !isUser && isHtml(message.text)
   const [preview, setPreview] = useState(null)
+
+  const copyMessage = () => {
+    const visibleText = (bodyRef.current?.innerText || message.text || '').replace(/\u00a0/g, ' ').trim()
+    navigator.clipboard?.writeText(visibleText)
+  }
 
   return (
     <div className={`flex gap-3 ${isUser ? 'justify-end' : ''}`}>
@@ -20,12 +25,14 @@ export function ChatMessage({ message }) {
       <div className={`max-w-[85%] ${isUser ? 'order-first' : ''}`}>
         {hasHtml ? (
           <div
+            ref={bodyRef}
             dir="auto"
             className="chat-html-content rounded-2xl rounded-tl-md border border-slate-200 bg-white p-4 text-sm text-slate-700 shadow-sm leading-relaxed"
             dangerouslySetInnerHTML={{ __html: message.text }}
           />
         ) : (
           <div
+            ref={bodyRef}
             dir="auto"
             className={`rounded-2xl px-4 py-3 text-sm leading-6 whitespace-pre-wrap ${
               isUser
@@ -54,14 +61,8 @@ export function ChatMessage({ message }) {
         )}
         {!isUser && (
           <div className="mt-1.5 flex items-center gap-1 text-slate-400">
-            <button onClick={copyMessage} aria-label="Copy response" className="rounded p-1 hover:bg-slate-100 hover:text-slate-600">
+            <button type="button" onClick={copyMessage} aria-label="Copy response" className="rounded p-1 hover:bg-slate-100 hover:text-slate-600">
               <Copy size={13} />
-            </button>
-            <button aria-label="Helpful response" className="rounded p-1 hover:bg-slate-100 hover:text-slate-600">
-              <ThumbsUp size={13} />
-            </button>
-            <button aria-label="Unhelpful response" className="rounded p-1 hover:bg-slate-100 hover:text-slate-600">
-              <ThumbsDown size={13} />
             </button>
           </div>
         )}

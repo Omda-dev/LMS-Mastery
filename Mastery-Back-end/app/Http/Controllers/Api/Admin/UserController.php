@@ -230,7 +230,7 @@ class UserController extends Controller
                 ->map(fn (Group $group) => [
                     'id' => $group->id,
                     'name' => $group->name,
-                    'status' => $group->status,
+                    'status' => Group::normalizeLifecycleStatus($group->status),
                     'diploma_node_id' => $group->academic_node_id,
                     'diploma' => $group->academicNode?->title,
                 ])
@@ -260,9 +260,12 @@ class UserController extends Controller
             ->firstOrFail();
 
         $isInstructor = $user->hasRole(RoleEnum::INSTRUCTOR->value);
+        $requestedGroupIds = $validated['group_ids'] ?? (isset($validated['group_id']) ? [$validated['group_id']] : []);
+        abort_unless($isInstructor || count($requestedGroupIds) <= 1, 422, 'A student can be assigned to only one group.');
+
         $groupIds = $isInstructor
-            ? ($validated['group_ids'] ?? (isset($validated['group_id']) ? [$validated['group_id']] : []))
-            : (isset($validated['group_id']) ? [$validated['group_id']] : []);
+            ? $requestedGroupIds
+            : (isset($validated['group_id']) ? [$validated['group_id']] : array_slice($requestedGroupIds, 0, 1));
 
         abort_unless($groupIds, 422, $isInstructor
             ? 'Select at least one group for this instructor.'
@@ -276,8 +279,8 @@ class UserController extends Controller
             'Every selected group must belong to the selected diploma.'
         );
 
-        if ($groups->contains(fn (Group $group) => strtolower((string) $group->status) !== 'active')) {
-            return $this->error('Group must be active.', 422);
+        if ($groups->contains(fn (Group $group) => ! $group->isAssignable())) {
+            return $this->error('Only active groups can be assigned.', 422);
         }
 
         DB::transaction(function () use ($user, $diploma, $groups, $isInstructor) {

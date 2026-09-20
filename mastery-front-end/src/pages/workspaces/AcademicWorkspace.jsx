@@ -39,7 +39,7 @@ const mergeScopeOptions = (apiOptions, structure = []) => {
     groups.set(String(id), {
       id: String(id),
       name: item.name || item.title || 'Group',
-      status: item.status || 'active',
+      status: item.status || groups.get(String(id))?.status || '',
       diploma_node_id: String(item.diploma_node_id || item.diploma_id || diplomaId || ''),
     })
   }

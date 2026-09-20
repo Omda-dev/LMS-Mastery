@@ -12,6 +12,7 @@ use Database\Seeders\RolePermissionSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -24,6 +25,7 @@ class LearningMaterialApiTest extends TestCase
         parent::setUp();
         $this->seed([PermissionSeeder::class, RoleSeeder::class, RolePermissionSeeder::class]);
         Storage::fake('local');
+        Http::fake(['*' => Http::response(['indexed' => 1], 200)]);
     }
 
     public function test_academic_administrator_can_upload_learning_material(): void
@@ -55,7 +57,10 @@ class LearningMaterialApiTest extends TestCase
             ->assertCreated()
             ->assertJsonPath('success', true)
             ->assertJsonPath('data.original_name', 'lesson.pdf')
-            ->assertJsonPath('data.group_id', $group->id);
+            ->assertJsonPath('data.group_id', $group->id)
+            ->assertJsonPath('data.status', 'Indexed');
+
+        $this->assertNotNull(LearningMaterial::query()->value('reviewed_at'));
     }
 
     public function test_upload_requires_a_diploma(): void
@@ -92,22 +97,15 @@ class LearningMaterialApiTest extends TestCase
                 'group_id' => $group->id,
             ], ['Accept' => 'application/json'])
             ->assertCreated()
-            ->assertJsonPath('data.status', 'Processing');
+            ->assertJsonPath('data.status', 'Indexed');
 
         $this->assertDatabaseHas('learning_materials', [
             'diploma_node_id' => $diploma->id,
             'session_node_id' => $session->id,
-            'status' => 'processing',
+            'status' => 'indexed',
         ]);
 
-        \Illuminate\Support\Facades\Http::assertNothingSent();
-
-        $material = LearningMaterial::query()->first();
-        $this->actingAs($administrator, 'sanctum')
-            ->patchJson("/api/materials/{$material->id}/processing-status", ['status' => 'indexed'])
-            ->assertOk();
-
-        \Illuminate\Support\Facades\Http::assertSent(function ($request) {
+        Http::assertSent(function ($request) {
             $data = collect($request->data())->mapWithKeys(fn ($part) => [$part['name'] => $part['contents']]);
 
             return str_contains($request->url(), '/ingest/upload')
@@ -144,6 +142,7 @@ class LearningMaterialApiTest extends TestCase
                 'diploma_node_id' => $diploma->id,
                 'session_node_id' => $session->id,
                 'group_id' => null,
+                'status' => $role === RoleEnum::ACADEMIC_ADMINISTRATOR ? 'indexed' : 'processing',
             ]);
         }
     }
@@ -184,7 +183,30 @@ class LearningMaterialApiTest extends TestCase
         $this->assertCount(2, $rows->pluck('path')->unique());
 
         // The AI service is not called until a moderator approves the upload.
-        \Illuminate\Support\Facades\Http::assertNothingSent();
+        Http::assertNothingSent();
+    }
+
+    public function test_instructor_upload_stays_pending_until_approved(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
+        $session = $diploma->children()->create(['level' => 'session', 'title' => 'Session 1', 'status' => 'active']);
+        \App\Models\AcademicScopeAssignment::query()->create([
+            'user_id' => $instructor->id,
+            'diploma_node_id' => $diploma->id,
+        ]);
+
+        $this->actingAs($instructor, 'sanctum')
+            ->post('/api/materials', [
+                'file' => UploadedFile::fake()->create('lesson.pdf', 100, 'application/pdf'),
+                'diploma_node_id' => $diploma->id,
+                'session_node_id' => $session->id,
+            ], ['Accept' => 'application/json'])
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'Processing')
+            ->assertJsonPath('data.reviewed_at', null);
+
+        Http::assertNothingSent();
     }
 
     public function test_scoped_instructor_cannot_upload_to_another_diploma(): void

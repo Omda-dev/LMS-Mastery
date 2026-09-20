@@ -186,7 +186,7 @@ export const ReviewerMaterials = () => {
 
   return (
     <div className="animate-in">
-      <PageIntro eyebrow="Content reviewer" title="Learning materials" description="Approve, reject, or delete materials. Only Content Reviewers and Academic Administrators can take these actions." />
+      <PageIntro eyebrow="Content reviewer" title="Learning materials" description="Approve or reject instructor uploads. Academic Administrator uploads are already indexed and do not need your approval." />
       <CollectionBanner error={error || actionError} onRetry={reload} />
       {actionSuccess && !actionError && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800">{actionSuccess}</p>}
       <Panel>

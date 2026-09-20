@@ -8,6 +8,22 @@ import { EditAcademicNodeForm } from './EditAcademicNodeForm'
 
 const actionBtn = 'inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-700'
 
+const groupLifecycle = (status) => {
+  const value = String(status || '').toLowerCase()
+  if (value === 'end' || value === 'completed' || value === 'cancelled') return 'end'
+  return 'active'
+}
+
+const groupLifecycleClass = {
+  active: 'bg-emerald-50 text-emerald-700',
+  end: 'bg-slate-100 text-slate-500',
+}
+
+const groupLifecycleLabel = {
+  active: 'Active',
+  end: 'End',
+}
+
 export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames = [], onChanged, onDeleted }) {
   const { can } = useUser()
   const [open, setOpen] = useState(false)
@@ -90,13 +106,12 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
     })
   }
 
-  const toggleGroupStatus = async (group) => {
-    if (!group.id || busyId === group.id) return
-    const isActive = String(group.status || 'active').toLowerCase() === 'active'
+  const setGroupStatus = async (group, status) => {
+    if (!group.id || busyId === group.id || String(group.status) === status) return
     setBusyId(group.id)
     setError('')
     try {
-      applyGroupChange(unwrapData(await updateAcademicGroup(group.id, { status: isActive ? 'planned' : 'active' })))
+      applyGroupChange(unwrapData(await updateAcademicGroup(group.id, { status })))
     } catch (requestError) {
       setError(requestError.message || 'Unable to update this group status.')
     } finally {
@@ -278,23 +293,27 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
             </li>
           )}
           {groups.length ? groups.map((group) => {
-            const isActive = String(group.status || 'active').toLowerCase() === 'active'
+            const status = groupLifecycle(group.status)
             return (
             <li key={group.id || group.name} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
               <span className="inline-flex items-center gap-2"><Users size={13} className="text-slate-400" />{group.name || group.title}</span>
               <span className="flex flex-wrap items-center gap-2">
                 {canEdit && <button type="button" onClick={() => setEditing({ node: group, level: 'group', intent: 'rename-group' })} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-slate-600"><Pencil size={12} /> Edit</button>}
                 {canEdit ? (
-                  <button
-                    type="button"
+                  <select
                     disabled={busyId === group.id}
-                    onClick={() => toggleGroupStatus(group)}
-                    className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide transition disabled:opacity-50 ${isActive ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}
+                    value={status}
+                    onChange={(event) => setGroupStatus(group, event.target.value)}
+                    className={`h-8 rounded-full border-0 px-2.5 text-[10px] font-bold uppercase tracking-wide outline-none disabled:opacity-50 ${groupLifecycleClass[status]}`}
+                    aria-label={`Status for ${group.name || group.title}`}
                   >
-                    {isActive ? 'Active' : 'Not active yet'}
-                  </button>
+                    <option value="active">Active</option>
+                    <option value="end">End</option>
+                  </select>
                 ) : (
-                  <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{isActive ? 'Active' : 'Not active yet'}</span>
+                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${groupLifecycleClass[status]}`}>
+                    {groupLifecycleLabel[status]}
+                  </span>
                 )}
                 {canDelete && (
                   <button type="button" disabled={busyId === group.id} onClick={() => removeGroup(group)} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-rose-700 disabled:opacity-50"><Trash2 size={12} /> Delete</button>

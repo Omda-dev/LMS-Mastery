@@ -402,6 +402,7 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
                       <td className="py-3.5 pr-4">
                         <p className="font-semibold leading-5 text-ink-950">{item.diploma || item.course || '—'}</p>
                         <p className="mt-1 text-[11px] leading-4 text-slate-500">{item.session || '—'}</p>
+                        {item.topic && <p className="mt-0.5 text-[11px] leading-4 text-slate-400">{item.topic}</p>}
                         <p className="mt-0.5 text-[11px] leading-4 text-slate-400">{item.group || item.group_name || '—'}</p>
                       </td>
                       <td className="py-3.5 pr-4">

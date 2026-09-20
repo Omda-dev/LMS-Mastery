@@ -46,10 +46,6 @@ class TopicController extends Controller
                 ->withCount($this->referenceCounts())
                 ->ordered()])
             ->get();
-        $ungroupedTopics = $this->taxonomyQuery($diploma)
-            ->leafTopics()
-            ->whereNull('parent_topic_id')
-            ->get();
 
         return $this->success([
             'diploma' => [
@@ -57,7 +53,6 @@ class TopicController extends Controller
                 'name' => $diploma->title,
             ],
             'groups' => TopicResource::collection($groups),
-            'ungrouped_topics' => TopicResource::collection($ungroupedTopics),
         ], 'Topic taxonomy retrieved successfully');
     }
 

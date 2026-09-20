@@ -6,6 +6,7 @@ use App\Actions\Academic\SyncAcademicStructureSessions;
 use App\Enums\RoleEnum;
 use App\Http\Controllers\Controller;
 use App\Models\AcademicNode;
+use App\Models\Group;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -329,7 +330,7 @@ class AcademicStructureController extends Controller
             ->map(fn ($group) => [
                 'id' => $group->id,
                 'name' => $group->name,
-                'status' => $group->status,
+                'status' => Group::normalizeLifecycleStatus($group->status),
                 'diploma_id' => $diploma->id,
                 'diploma_node_id' => $diploma->id,
             ]);

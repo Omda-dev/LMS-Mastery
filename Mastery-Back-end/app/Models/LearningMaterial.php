@@ -22,6 +22,7 @@ class LearningMaterial extends Model
         'size_bytes',
         'diploma_node_id',
         'session_node_id',
+        'topic_id',
         'group_id',
         'diploma',
         'session',
@@ -60,6 +61,11 @@ class LearningMaterial extends Model
     public function sessionNode(): BelongsTo
     {
         return $this->belongsTo(AcademicNode::class, 'session_node_id');
+    }
+
+    public function topic(): BelongsTo
+    {
+        return $this->belongsTo(Topic::class);
     }
 
     public function group(): BelongsTo

@@ -22,6 +22,8 @@ class LearningMaterialResource extends JsonResource
             'course' => $this->diploma ?: $this->diplomaNode?->title,
             'session' => $this->session ?: $this->sessionNode?->title,
             'session_node_id' => $this->session_node_id,
+            'topic_id' => $this->topic_id,
+            'topic' => $this->topic?->name,
             'group' => $this->group?->name,
             'group_id' => $this->group_id,
             'status' => ucfirst($this->status),

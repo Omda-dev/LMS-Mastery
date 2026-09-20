@@ -26,6 +26,28 @@ class Group extends Model
         'end_date' => 'date',
     ];
 
+    public const STATUS_ACTIVE = 'active';
+
+    public const STATUS_END = 'end';
+
+    public static function normalizeLifecycleStatus(?string $status): string
+    {
+        return match (strtolower(trim((string) $status))) {
+            'end', 'completed', 'cancelled' => self::STATUS_END,
+            default => self::STATUS_ACTIVE,
+        };
+    }
+
+    public function isEnded(): bool
+    {
+        return self::normalizeLifecycleStatus($this->status) === self::STATUS_END;
+    }
+
+    public function isAssignable(): bool
+    {
+        return self::normalizeLifecycleStatus($this->status) === self::STATUS_ACTIVE;
+    }
+
     public function academicNode(): BelongsTo
     {
         return $this->belongsTo(AcademicNode::class, 'academic_node_id');

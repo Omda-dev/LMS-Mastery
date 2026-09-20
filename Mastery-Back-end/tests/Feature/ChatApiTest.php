@@ -142,6 +142,7 @@ class ChatApiTest extends TestCase
             'status' => 'active',
         ]);
         $this->assignChatPlacement($user);
+        $diplomaId = AcademicScopeAssignment::query()->where('user_id', $user->id)->value('diploma_node_id');
         $material = LearningMaterial::query()->create([
             'uploaded_by' => $user->id,
             'name' => 'SQL Joins Guide',
@@ -150,7 +151,8 @@ class ChatApiTest extends TestCase
             'path' => 'learning-materials/sql-joins.pdf',
             'mime_type' => 'application/pdf',
             'size_bytes' => 1024,
-            'status' => 'ready',
+            'status' => 'indexed',
+            'diploma_node_id' => $diplomaId,
         ]);
 
         Http::fake([
@@ -165,6 +167,46 @@ class ChatApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.sources.0.id', (string) $material->id)
             ->assertJsonPath('data.sources.0.title', 'SQL Joins Guide')
+            ->assertJsonPath('data.sources.0.url', '/api/materials/'.$material->id.'/download');
+    }
+
+    public function test_chat_response_resolves_compound_citation_label_to_download_link(): void
+    {
+        $user = User::factory()->create();
+        $user->assignRole(RoleEnum::STUDENT->value);
+        Student::query()->create([
+            'user_id' => $user->id,
+            'external_id' => 'STD-CHAT-LABEL-'.$user->id,
+            'full_name' => $user->name,
+            'status' => 'active',
+        ]);
+        $this->assignChatPlacement($user);
+        $diplomaId = AcademicScopeAssignment::query()->where('user_id', $user->id)->value('diploma_node_id');
+        $material = LearningMaterial::query()->create([
+            'uploaded_by' => $user->id,
+            'name' => 'SQL Joins Guide',
+            'original_name' => 'sql-joins.pdf',
+            'disk' => 'local',
+            'path' => 'learning-materials/sql-joins.pdf',
+            'mime_type' => 'application/pdf',
+            'size_bytes' => 1024,
+            'status' => 'indexed',
+            'diploma_node_id' => $diplomaId,
+        ]);
+
+        Http::fake([
+            'http://127.0.0.1:8001/chat' => Http::response([
+                'reply' => 'A LEFT JOIN keeps every row from the left table.',
+                'cited_material_ids' => ['Module 1 — Session 1 — sql-joins.pdf'],
+                'sources' => ['Module 1 — Session 1 — sql-joins.pdf'],
+            ]),
+        ]);
+        Sanctum::actingAs($user, ['*']);
+
+        $this->postJson('/api/chat', ['message' => 'Explain LEFT JOIN'])
+            ->assertOk()
+            ->assertJsonPath('data.sources.0.id', (string) $material->id)
+            ->assertJsonPath('data.sources.0.title', 'sql-joins.pdf')
             ->assertJsonPath('data.sources.0.url', '/api/materials/'.$material->id.'/download');
     }
 
