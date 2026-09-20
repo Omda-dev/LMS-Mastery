@@ -16,6 +16,7 @@ import {
   Sparkles,
   Target,
   TimerReset,
+  Trash2,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -113,6 +114,9 @@ export default function Dashboard({ onNavigate }) {
   const [shiftDate, setShiftDate] = useState('')
   const [shiftError, setShiftError] = useState(null)
   const [shifting, setShifting] = useState(false)
+  const [deleteItem, setDeleteItem] = useState(null)
+  const [deleteError, setDeleteError] = useState(null)
+  const [deleting, setDeleting] = useState(false)
 
   // Fetch plan for selected date
   const loadPlan = useCallback(async (date) => {
@@ -258,6 +262,51 @@ export default function Dashboard({ onNavigate }) {
       setShiftError(err?.message || 'Could not shift this item.')
     } finally {
       setShifting(false)
+    }
+  }
+
+  // Handle Open Delete Modal
+  //
+  // Pinned items are refused by DailyPlanItemPolicy::delete, so the button is
+  // never offered for one. This guard is the second line, for a plan that was
+  // pinned after the list was rendered.
+  const openDeleteModal = (item) => {
+    if (item.is_pinned) return
+    setDeleteItem(item)
+    setDeleteError(null)
+  }
+
+  // Confirm Delete Item
+  //
+  // Removing the row locally rather than refetching: the endpoint answers with
+  // an empty body, and a refetch would cost a round trip to learn what we
+  // already know. Totals are recomputed from the rows that remain.
+  const handleDeleteConfirm = async () => {
+    if (!deleteItem || deleting) return
+
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await deletePlanItem(deleteItem.id)
+      setPlan((prev) => {
+        if (!prev) return prev
+        const items = (prev.items || []).filter((it) => it.id !== deleteItem.id)
+        return {
+          ...prev,
+          items,
+          completed_items_count: items.filter((it) => it.status === ITEM_STATUS.COMPLETED).length,
+          total_minutes: items.reduce((sum, it) => sum + (Number(it.estimated_minutes) || 0), 0),
+        }
+      })
+      setDeleteItem(null)
+      setActionMessage('Item removed from your plan.')
+      setTimeout(() => setActionMessage(null), 4000)
+    } catch (err) {
+      setDeleteError(err?.status === 403
+        ? 'This item was pinned by your instructor, so it cannot be removed.'
+        : err?.message || 'Could not remove this item.')
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -710,6 +759,19 @@ export default function Dashboard({ onNavigate }) {
                     >
                       Shift
                     </button>
+
+                    {/* Remove Button — absent on pinned items, which the API refuses */}
+                    {!item.is_pinned && (
+                      <button
+                        type="button"
+                        title="Remove from plan"
+                        aria-label={`Remove ${item.title || 'item'} from your plan`}
+                        onClick={() => openDeleteModal(item)}
+                        className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-slate-400 transition hover:border-rose-300 hover:text-rose-700"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
                 </div>
               )
@@ -981,6 +1043,57 @@ export default function Dashboard({ onNavigate }) {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {deleteItem && (
+        <Modal
+          title="Remove This Item?"
+          onClose={() => {
+            setDeleteItem(null)
+            setDeleteError(null)
+          }}
+        >
+          <div className="flex flex-col gap-4">
+            <div>
+              <p className="text-xs text-slate-500">Removing from today&rsquo;s plan:</p>
+              <p className="mt-1 text-sm font-bold text-ink-950">{deleteItem.title || 'Study activity'}</p>
+              {deleteItem.estimated_minutes && (
+                <p className="mt-0.5 text-[11px] text-slate-500">{deleteItem.estimated_minutes} minutes</p>
+              )}
+            </div>
+
+            <p className="text-xs leading-5 text-slate-600">
+              It will not come back when this plan is regenerated. If you only want to put
+              it off, use <span className="font-bold">Shift</span> instead — that keeps it
+              and moves it to another day.
+            </p>
+
+            {deleteError && (
+              <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{deleteError}</p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteItem(null)
+                  setDeleteError(null)
+                }}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDeleteConfirm}
+                className="rounded-xl bg-rose-600 px-5 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deleting ? 'Removing…' : 'Remove Item'}
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
     </div>
