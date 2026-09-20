@@ -4,11 +4,15 @@ import { listMySmartGroups } from '../api/smartGroups'
 import { EmptyState, PageIntro, Panel, SectionHeader, StatCard } from '../components/ui'
 import { useRemoteList } from '../hooks/useRemoteList'
 
-export default function MySmartGroups() {
+export default function MySmartGroups({ onNavigate }) {
   const load = useCallback((options) => listMySmartGroups(options), [])
   const { items, loading, error, reload } = useRemoteList(load)
   const [selectedId, setSelectedId] = useState(null)
   const selected = items.find((item) => item.id === selectedId) || null
+
+  // The practice player filters by topic id. `topic` on this response is the
+  // topic's name, which would filter to nothing, so only focus_topic_id will do.
+  const practiceTopicId = selected?.group?.focus_topic_id || null
 
   return <div className="animate-in">
     <PageIntro eyebrow="Your learning support" title="My Smart Groups" description="These approved support groups help you strengthen specific topics through focused practice and revision." />
@@ -29,7 +33,17 @@ export default function MySmartGroups() {
       <SectionHeader title={selected.group?.name || 'Smart Group details'} subtitle="Your personal learning-support information" />
       <div className="grid gap-5 p-5 sm:grid-cols-2 sm:p-6">
         <div className="rounded-2xl bg-teal-50 p-5"><p className="text-xs font-bold uppercase tracking-wide text-teal-700">Focus topic</p><p className="mt-2 text-lg font-bold text-ink-950">{selected.group?.topic || 'Personalised learning support'}</p><p className="mt-4 text-sm leading-6 text-slate-600">{selected.group?.purpose || 'This group gives you focused support to build confidence at your own pace.'}</p></div>
-        <div className="rounded-2xl border border-slate-200 p-5"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Your membership</p><p className="mt-2 inline-flex items-center gap-2 text-sm font-bold text-ink-950"><CalendarDays size={16} className="text-teal-700" /> Added {selected.joined_at ? new Date(selected.joined_at).toLocaleDateString() : 'recently'}</p><p className="mt-4 text-sm leading-6 text-slate-600">Dedicated practice materials will appear here when they are assigned to this group.</p><button onClick={() => setSelectedId(null)} className="mt-4 text-xs font-bold text-teal-700">Close details</button></div>
+        <div className="rounded-2xl border border-slate-200 p-5"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Your membership</p><p className="mt-2 inline-flex items-center gap-2 text-sm font-bold text-ink-950"><CalendarDays size={16} className="text-teal-700" /> Added {selected.joined_at ? new Date(selected.joined_at).toLocaleDateString() : 'recently'}</p><p className="mt-4 text-sm leading-6 text-slate-600">{practiceTopicId ? 'Practise this group’s topic whenever you like. Nothing here is graded.' : 'Dedicated practice materials will appear here when they are assigned to this group.'}</p>
+          {practiceTopicId && (
+            <button
+              type="button"
+              onClick={() => onNavigate?.('practice', { topic_id: practiceTopicId })}
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-teal-800"
+            >
+              <BookOpenCheck size={14} />Start targeted practice
+            </button>
+          )}
+          <button onClick={() => setSelectedId(null)} className="mt-4 block text-xs font-bold text-teal-700">Close details</button></div>
       </div>
     </Panel>}
   </div>

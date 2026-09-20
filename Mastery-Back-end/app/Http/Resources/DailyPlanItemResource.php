@@ -19,6 +19,7 @@ class DailyPlanItemResource extends JsonResource
             'module_id' => $this->module_id,
             'scheduled_date' => $this->scheduled_date?->toDateString(),
             'activity_type' => $this->activity_type,
+            'title' => $this->title,
             'priority' => $this->priority,
             'estimated_minutes' => $this->estimated_minutes,
             // 'duration_minutes' => $this->estimated_minutes,

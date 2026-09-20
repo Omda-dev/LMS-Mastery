@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Question;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 
 class PracticeQuestionController extends Controller
 {
@@ -19,9 +20,18 @@ class PracticeQuestionController extends Controller
      * correct index is ever returned, and only for a question already
      * eligible for practice.
      */
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
+        // Practice reached from a Smart Group is meant to be about that group's
+        // topic. The parameter was being sent and silently ignored, so a student
+        // sent to practise algebra was handed the newest questions from every
+        // topic instead. An unknown topic filters to nothing rather than
+        // quietly widening back to everything — an empty player is honest,
+        // a full one about the wrong subject is not.
+        $topicId = $request->query('topic_id');
+
         $questions = $this->practiceQuery()
+            ->when($topicId, fn (Builder $query) => $query->where('topic_id', $topicId))
             ->latest()
             ->limit(30)
             ->get()

@@ -32,6 +32,10 @@ class SmartGroupController extends Controller
                     'purpose' => $membership->group->purpose,
                     'source' => $membership->group->source,
                     'topic' => $membership->group->focusTopic?->name,
+                    // The id as well as the name: sending a student from their
+                    // group into targeted practice needs something the practice
+                    // endpoint can filter on, and a topic name is not it.
+                    'focus_topic_id' => $membership->group->focus_topic_id,
                 ],
             ]);
 

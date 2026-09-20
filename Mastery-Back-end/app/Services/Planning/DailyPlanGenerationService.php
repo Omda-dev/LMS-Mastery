@@ -128,6 +128,7 @@ class DailyPlanGenerationService
                     'module_id' => $item['module_id'] ?? null,
                     'scheduled_date' => $date,
                     'activity_type' => $item['activity_type'] ?? 'practice',
+                    'title' => $item['title'] ?? null,
                     'priority' => $item['priority'] ?? null,
                     'estimated_minutes' => $item['estimated_minutes'] ?? 30,
                     'status' => DailyPlanItemStatus::PENDING->value,

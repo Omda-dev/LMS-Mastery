@@ -16,6 +16,7 @@ class DailyPlanItem extends Model
         'module_id',
         'scheduled_date',
         'activity_type',
+        'title',
         'priority',
         'estimated_minutes',
         'status',
