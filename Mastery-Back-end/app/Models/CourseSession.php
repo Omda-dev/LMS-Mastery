@@ -14,6 +14,7 @@ class CourseSession extends Model
 
     protected $fillable = [
         'course_id',
+        'academic_node_id',
         'crm_external_id',
         'sequence',
         'official_start_at',

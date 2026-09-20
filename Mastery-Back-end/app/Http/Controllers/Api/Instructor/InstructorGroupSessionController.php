@@ -5,9 +5,12 @@ namespace App\Http\Controllers\Api\Instructor;
 use App\Actions\Instructor\EndGroupSession;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\GroupSessionResource;
+use App\Models\AcademicNode;
 use App\Models\AcademicScopeAssignment;
 use App\Models\CourseSession;
 use App\Models\Group;
+use App\Models\LearningMaterial;
+use App\Models\PlaylistItem;
 use App\Models\Student;
 use App\Policies\GroupSessionPolicy;
 use App\Services\LearningPathService;
@@ -91,14 +94,60 @@ class InstructorGroupSessionController extends Controller
         $sessions = $this->learningPathService->getCourseSessions($group);
         $groupSessions = $group->groupSessions->keyBy('course_session_id');
 
-        $data = $sessions->map(function (CourseSession $session) use ($groupSessions) {
+        // Everything a session carries, fetched in three queries rather than
+        // three per session.
+        $videos = PlaylistItem::query()
+            ->whereIn('course_session_id', $sessions->pluck('id'))
+            ->orderBy('sequence')
+            ->get()
+            ->keyBy('course_session_id');
+
+        $nodeIds = $sessions->pluck('academic_node_id')->filter()->unique();
+
+        $nodeTitles = $nodeIds->isEmpty()
+            ? collect()
+            : AcademicNode::query()->whereIn('id', $nodeIds)->pluck('title', 'id');
+
+        // Materials are filed against the academic session node, which is the
+        // link course_sessions.academic_node_id exists to preserve. A session
+        // synced before that column was added has none, and simply shows no
+        // materials rather than borrowing another session's.
+        $materials = $nodeIds->isEmpty()
+            ? collect()
+            : LearningMaterial::query()
+                ->whereIn('session_node_id', $nodeIds)
+                ->orderBy('name')
+                ->get()
+                ->groupBy('session_node_id');
+
+        $data = $sessions->map(function (CourseSession $session) use ($groupSessions, $videos, $materials, $nodeTitles) {
             $gSession = $groupSessions->get($session->id);
+            $video = $videos->get($session->id);
+            $sessionMaterials = $session->academic_node_id
+                ? ($materials->get($session->academic_node_id) ?? collect())
+                : collect();
+
             return [
                 'id' => $session->id,
                 'sequence' => $session->sequence,
+                'title' => $session->academic_node_id ? $nodeTitles->get($session->academic_node_id) : null,
                 'instructor_status' => $gSession?->instructor_status?->value ?? 'not_started',
                 'ended_at' => $gSession?->ended_at?->toISOString(),
                 'ended_by' => $gSession?->ended_by,
+                'video' => $video ? [
+                    'video_id' => $video->video_id,
+                    'title' => $video->title,
+                    'provider' => $video->provider,
+                    'url' => $video->url,
+                    'duration_seconds' => $video->duration_seconds,
+                ] : null,
+                'materials' => $sessionMaterials->map(fn (LearningMaterial $material) => [
+                    'id' => $material->id,
+                    'name' => $material->name,
+                    'mime_type' => $material->mime_type,
+                    'size_bytes' => $material->size_bytes,
+                    'status' => $material->status,
+                ])->values(),
             ];
         });
 

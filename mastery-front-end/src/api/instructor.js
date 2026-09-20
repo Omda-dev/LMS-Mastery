@@ -1,3 +1,4 @@
+import { API_BASE_URL } from './axiosInstance'
 import { apiRequest } from './http'
 import { collectionFrom, unwrapData, unwrapItems, unwrapRecord } from './unwrap'
 
@@ -114,6 +115,13 @@ export const groupSessionsPath = (groupId) =>
 
 export const getInstructorGroups = async () =>
   unwrapItems(await apiRequest('/api/instructor/groups'))
+
+// A plain link rather than a fetch: the browser sends the session cookie itself,
+// can ask for byte ranges, and a large PDF opens without being pulled into
+// memory first. `inline` displays the file; without it the server sends
+// Content-Disposition: attachment and the browser saves it.
+export const sessionMaterialUrl = (materialId, { inline = false } = {}) =>
+  `${API_BASE_URL}/materials/${materialId}/download${inline ? '?inline=1' : ''}`
 
 export const getGroupStudents = async (groupId) => {
   const data = unwrapData(await apiRequest(`/api/instructor/groups/${groupId}/students`))
