@@ -83,6 +83,11 @@ const evaluationTone = (status) => {
 
 const PAGE_SIZE = 15
 
+// The API clamps per_page to 100 (SmartGroupController::index). Asking for more
+// returns the same 100, so growing past it would leave a button that looks
+// enabled and does nothing. The list stops there and says so instead.
+const MAX_PAGE_SIZE = 100
+
 export function SmartGroups() {
   // The endpoint paginates. Rather than tracking pages and stitching them
   // together, "load more" asks for a longer first page: one request, one cache
@@ -371,7 +376,8 @@ export function SmartGroups() {
   // that have been loaded, so while more remain they are described as such
   // rather than presented as totals they are not.
   const total = meta?.total ?? items.length
-  const hasMore = items.length < total
+  const atServerLimit = items.length >= MAX_PAGE_SIZE
+  const hasMore = items.length < total && !atServerLimit
   const loadedHint = hasMore ? `In the ${items.length} loaded` : null
   // meta describes the page that actually arrived, so while it reports a page
   // smaller than the one just asked for, the larger fetch is still in flight.
@@ -644,13 +650,25 @@ export function SmartGroups() {
                   <button
                     type="button"
                     disabled={loadingMore}
-                    onClick={() => setLimit((current) => current + PAGE_SIZE)}
+                    onClick={() => setLimit((current) => Math.min(current + PAGE_SIZE, MAX_PAGE_SIZE))}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-[11px] font-bold text-slate-700 transition hover:border-mint-400 hover:text-mint-700 disabled:opacity-50"
                   >
-                    {loadingMore ? 'Loading…' : `Load ${Math.min(PAGE_SIZE, total - items.length)} more`}
+                    {loadingMore
+                      ? 'Loading…'
+                      : `Load ${Math.min(PAGE_SIZE, MAX_PAGE_SIZE - items.length, total - items.length)} more`}
                   </button>
                   <p className="mt-1.5 text-[10px] text-slate-400">Showing {items.length} of {total}</p>
                 </div>
+              )}
+
+              {/* The server will not return more than MAX_PAGE_SIZE in one page,
+                  so rather than a button that quietly stops working, the list
+                  says where it stopped and points at the search above it. */}
+              {atServerLimit && items.length < total && (
+                <p className="pt-1 text-center text-[11px] leading-5 text-slate-500">
+                  Showing the first <span className="font-bold text-ink-950">{items.length}</span> of {total} groups.
+                  Use the search or status filter above to find a specific one.
+                </p>
               )}
             </div>
           )}
