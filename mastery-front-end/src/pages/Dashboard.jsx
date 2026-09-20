@@ -119,6 +119,10 @@ export default function Dashboard({ onNavigate }) {
   const [deleting, setDeleting] = useState(false)
   const [regenerateOpen, setRegenerateOpen] = useState(false)
 
+  // A plan for a day that has not arrived is there to be read, not worked on.
+  // Date keys are YYYY-MM-DD, so comparing them as strings orders them correctly.
+  const isFutureDate = selectedDate > todayKey
+
   // Fetch plan for selected date
   const loadPlan = useCallback(async (date) => {
     setLoading(true)
@@ -468,6 +472,16 @@ export default function Dashboard({ onNavigate }) {
         </div>
       )}
 
+      {isFutureDate && (
+        <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3">
+          <Lock size={15} className="mt-0.5 shrink-0 text-blue-600" />
+          <p className="text-xs leading-5 text-blue-900">
+            <span className="font-bold">This day has not arrived yet.</span> You can see what is
+            planned for {formatHumanDate(selectedDate)}, but it unlocks on the day itself.
+          </p>
+        </div>
+      )}
+
       <CollectionBanner error={error} onRetry={() => loadPlan(selectedDate)} />
 
       {/* Hero Card & Capacity Progress */}
@@ -627,6 +641,20 @@ export default function Dashboard({ onNavigate }) {
               const isShifted = item.status === ITEM_STATUS.SHIFTED
               const isPending = item.status === ITEM_STATUS.PENDING
 
+              // An item that was moved to another day, or refused, is no longer
+              // today's work — opening it would be acting on something the
+              // student already settled. A completed one stays open so it can be
+              // reviewed. On a future date nothing is actionable yet.
+              const isSettledElsewhere = isShifted || isSkipped
+              const launchLocked = isFutureDate || isSettledElsewhere
+              const launchReason = isFutureDate
+                ? `Available on ${formatHumanDate(selectedDate)}`
+                : isShifted
+                  ? 'Moved to another day'
+                  : isSkipped
+                    ? 'You skipped this item'
+                    : ''
+
               const sessionTitle =
                 item.session?.title ||
                 item.session_title ||
@@ -645,7 +673,7 @@ export default function Dashboard({ onNavigate }) {
                   <button
                     type="button"
                     onClick={() => handleMarkDone(item)}
-                    disabled={isCompleted || isSkipped || isShifted}
+                    disabled={isFutureDate || isCompleted || isSkipped || isShifted}
                     className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl transition ${
                       isCompleted
                         ? 'bg-emerald-100 text-emerald-700'
@@ -726,10 +754,14 @@ export default function Dashboard({ onNavigate }) {
                     <button
                       type="button"
                       onClick={() => openItemActivity(item)}
-                      className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition hover:border-teal-500 hover:text-teal-800"
+                      disabled={launchLocked}
+                      title={launchReason || undefined}
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition hover:border-teal-500 hover:text-teal-800 disabled:cursor-not-allowed disabled:border-slate-100 disabled:bg-slate-50 disabled:text-slate-400 disabled:hover:border-slate-100 disabled:hover:text-slate-400"
                     >
                       {item.activity_type === ACTIVITY_TYPE.PRACTICE ? 'Practice' : 'Open'}
-                      {item.activity_type === ACTIVITY_TYPE.PRACTICE ? (
+                      {launchLocked ? (
+                        <Lock size={13} />
+                      ) : item.activity_type === ACTIVITY_TYPE.PRACTICE ? (
                         <Play size={13} />
                       ) : (
                         <ArrowRight size={13} />
@@ -749,7 +781,7 @@ export default function Dashboard({ onNavigate }) {
                     ) : (
                       <button
                         type="button"
-                        disabled={!isPending}
+                        disabled={!isPending || isFutureDate}
                         onClick={() => openSkipModal(item)}
                         className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:border-rose-300 hover:text-rose-700 disabled:opacity-40"
                       >
@@ -760,7 +792,7 @@ export default function Dashboard({ onNavigate }) {
                     {/* Shift Button */}
                     <button
                       type="button"
-                      disabled={!isPending}
+                      disabled={!isPending || isFutureDate}
                       onClick={() => openShiftModal(item)}
                       className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:border-blue-300 hover:text-blue-700 disabled:opacity-40"
                     >
@@ -768,7 +800,7 @@ export default function Dashboard({ onNavigate }) {
                     </button>
 
                     {/* Remove Button — absent on pinned items, which the API refuses */}
-                    {!item.is_pinned && (
+                    {!item.is_pinned && !isFutureDate && (
                       <button
                         type="button"
                         title="Remove from plan"
