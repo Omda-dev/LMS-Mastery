@@ -125,6 +125,7 @@ class DailyPlanGenerationService
                 DailyPlanItem::query()->create([
                     'plan_id' => $plan->id,
                     'session_id' => $item['session_id'] ?? null,
+                    'topic_id' => $item['topic_id'] ?? null,
                     'module_id' => $item['module_id'] ?? null,
                     'scheduled_date' => $date,
                     'activity_type' => $item['activity_type'] ?? 'practice',
@@ -164,6 +165,7 @@ class DailyPlanGenerationService
         foreach ($context['pinned_items'] ?? [] as $pinned) {
             $candidates[] = [
                 'session_id' => $pinned['session_id'] ?? null,
+                'topic_id' => $pinned['topic_id'] ?? null,
                 'module_id' => $pinned['module_id'] ?? null,
                 'activity_type' => $pinned['activity_type'] ?? 'practice',
                 'estimated_minutes' => (int) ($pinned['estimated_minutes'] ?? 30),
@@ -184,6 +186,7 @@ class DailyPlanGenerationService
 
             $candidates[] = [
                 'session_id' => $sessionId,
+                'topic_id' => $unfinished['topic_id'] ?? null,
                 'module_id' => $unfinished['module_id'] ?? null,
                 'activity_type' => $unfinished['activity_type'] ?? 'practice',
                 'estimated_minutes' => (int) ($unfinished['estimated_minutes'] ?? 30),
@@ -203,6 +206,7 @@ class DailyPlanGenerationService
 
             $candidates[] = [
                 'session_id' => $sessionId,
+                'topic_id' => $shifted['topic_id'] ?? null,
                 'module_id' => $shifted['module_id'] ?? null,
                 'activity_type' => $shifted['activity_type'] ?? 'practice',
                 'estimated_minutes' => (int) ($shifted['estimated_minutes'] ?? 30),
@@ -225,6 +229,7 @@ class DailyPlanGenerationService
 
             $candidates[] = [
                 'session_id' => $sessionId,
+                'topic_id' => $session['topic_id'] ?? null,
                 'module_id' => $session['module_id'] ?? null,
                 'activity_type' => $session['activity_type'] ?? 'practice',
                 'estimated_minutes' => (int) ($session['estimated_minutes'] ?? 30),

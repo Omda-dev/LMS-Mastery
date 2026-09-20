@@ -126,10 +126,19 @@ class DailyPlanValidator
                 $isPinned = true;
             }
 
+            // The topic comes from the context the backend built, never from the
+            // response: the planner may name a session, but which topic that
+            // session teaches is not its to decide.
+            $topicId = null;
+            if ($sessionId !== null && isset($eligibleSessionIds[(string) $sessionId])) {
+                $topicId = $eligibleSessionIds[(string) $sessionId]['topic_id'] ?? null;
+            }
+
             $totalMinutes += $estimatedMinutes;
 
             $validatedItems[] = [
                 'session_id' => $sessionId,
+                'topic_id' => $topicId,
                 // Kept so the student sees what the item is, not just how long
                 // it takes. Capped to the column width; a blank one falls back
                 // to the session name at render time.

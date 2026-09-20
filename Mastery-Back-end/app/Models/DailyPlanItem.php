@@ -13,6 +13,7 @@ class DailyPlanItem extends Model
     protected $fillable = [
         'plan_id',
         'session_id',
+        'topic_id',
         'module_id',
         'scheduled_date',
         'activity_type',

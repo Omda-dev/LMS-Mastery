@@ -346,9 +346,11 @@ export default function Dashboard({ onNavigate }) {
   // Launch item activity
   const openItemActivity = (item) => {
     if (item.activity_type === ACTIVITY_TYPE.PRACTICE) {
-      onNavigate('practice', {
-        topic_id: item.session?.topic_id || item.module_id || item.id,
-      })
+      // Only a real topic id, and only as a filter. The old chain fell back to
+      // the module id and then to the plan item's own id — neither is a topic,
+      // and the practice endpoint now filters strictly, so either would have
+      // opened an empty player. Without a topic, practice opens unfiltered.
+      onNavigate('practice', item.topic_id ? { topic_id: item.topic_id } : {})
       return
     }
 

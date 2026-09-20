@@ -96,6 +96,7 @@ class DailyPlanContextBuilder
             return [
                 'plan_item_id' => $item->id,
                 'session_id' => $item->session_id,
+                'topic_id' => $item->topic_id,
                 'module_id' => $item->module_id,
                 'activity_type' => $item->activity_type,
                 'estimated_minutes' => $item->estimated_minutes,
@@ -122,6 +123,7 @@ class DailyPlanContextBuilder
             return [
                 'plan_item_id' => $item->id,
                 'session_id' => $item->session_id,
+                'topic_id' => $item->topic_id,
                 'module_id' => $item->module_id,
                 'activity_type' => $item->activity_type,
                 'estimated_minutes' => $item->estimated_minutes,
@@ -147,6 +149,7 @@ class DailyPlanContextBuilder
             return [
                 'plan_item_id' => $item->id,
                 'session_id' => $item->session_id,
+                'topic_id' => $item->topic_id,
                 'module_id' => $item->module_id,
                 'activity_type' => $item->activity_type,
                 'estimated_minutes' => $item->estimated_minutes,
