@@ -133,25 +133,58 @@ class GenerateAssessmentAiBatchJob implements ShouldQueue
         // AssessmentCoverageService (which only counts APPROVED questions) will still report
         // those slots as missing. Adjust coverage gaps by offsetting the already-generated count
         // so subsequent batches do not re-generate the same slots.
+        //
+        // Bug fix (conflict-planning follow-up): this offset used to only ever
+        // touch $adjustedCoverage['gaps'], never ['conflicts']. gaps and
+        // conflicts are mutually exclusive within one compute() call
+        // (AssessmentCoverageService populates exactly one of the two — see
+        // its own $isArbitraryPairing branch), so a conflict-only task's
+        // second-and-later batch would recompute the SAME original
+        // conflict['missing'] count every time — planFromConflicts() would
+        // then keep re-requesting the same amount, over-generating past what
+        // the task actually still needs, instead of completing once enough
+        // had already been generated (exactly the safeguard gaps already
+        // had). Both are now offset from the same shared $toSkip budget —
+        // harmless even though only one of the two is ever populated at once.
         $adjustedCoverage = $coverage;
-        if ($task->generated_count > 0 && ! empty($adjustedCoverage['gaps'])) {
+        if ($task->generated_count > 0 && (! empty($adjustedCoverage['gaps']) || ! empty($adjustedCoverage['conflicts']))) {
             $toSkip = (int) $task->generated_count;
-            $adjustedGaps = [];
-            foreach ($adjustedCoverage['gaps'] as $gap) {
-                $gapMissing = (int) ($gap['missing'] ?? 0);
-                if ($toSkip >= $gapMissing) {
-                    $toSkip -= $gapMissing;
-                    continue;
-                }
-                if ($toSkip > 0) {
-                    $gap['missing'] = $gapMissing - $toSkip;
-                    $toSkip = 0;
-                }
-                $adjustedGaps[] = $gap;
-            }
-            $adjustedCoverage['gaps'] = $adjustedGaps;
 
-            if (empty($adjustedGaps)) {
+            if (! empty($adjustedCoverage['gaps'])) {
+                $adjustedGaps = [];
+                foreach ($adjustedCoverage['gaps'] as $gap) {
+                    $gapMissing = (int) ($gap['missing'] ?? 0);
+                    if ($toSkip >= $gapMissing) {
+                        $toSkip -= $gapMissing;
+                        continue;
+                    }
+                    if ($toSkip > 0) {
+                        $gap['missing'] = $gapMissing - $toSkip;
+                        $toSkip = 0;
+                    }
+                    $adjustedGaps[] = $gap;
+                }
+                $adjustedCoverage['gaps'] = $adjustedGaps;
+            }
+
+            if (! empty($adjustedCoverage['conflicts'])) {
+                $adjustedConflicts = [];
+                foreach ($adjustedCoverage['conflicts'] as $conflict) {
+                    $conflictMissing = (int) ($conflict['missing'] ?? 0);
+                    if ($toSkip >= $conflictMissing) {
+                        $toSkip -= $conflictMissing;
+                        continue;
+                    }
+                    if ($toSkip > 0) {
+                        $conflict['missing'] = $conflictMissing - $toSkip;
+                        $toSkip = 0;
+                    }
+                    $adjustedConflicts[] = $conflict;
+                }
+                $adjustedCoverage['conflicts'] = $adjustedConflicts;
+            }
+
+            if (empty($adjustedCoverage['gaps']) && empty($adjustedCoverage['conflicts'])) {
                 $this->complete($task);
 
                 return;

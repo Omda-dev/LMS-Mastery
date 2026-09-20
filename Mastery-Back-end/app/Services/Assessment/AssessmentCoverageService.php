@@ -53,6 +53,7 @@ class AssessmentCoverageService
      *         available: int,
      *         missing: int,
      *         affected_topics?: list<string>,
+     *         affected_slots?: list<array{topic_id: string, topic_name: string, difficulty: string, missing: int}>,
      *         message: string
      *     }>,
      *     blueprint_breakdown: array{
@@ -295,6 +296,25 @@ class AssessmentCoverageService
                     }
                     $candidateTopicNames = array_values(array_unique($candidateTopicNames));
 
+                    // Additive only (affected_topics above is untouched, byte
+                    // for byte, for backward compatibility): the exact
+                    // (topic_id, difficulty) candidate slots that are
+                    // actually short, so a downstream generation planner can
+                    // still build a well-formed AI request out of an
+                    // "ambiguous attribution" conflict instead of only being
+                    // able to act on a crisp per-cell gap — see
+                    // AssessmentGenerationBatchPlanner::planFromConflicts().
+                    $affectedSlots = [];
+                    foreach ($activeSlotIndices as $slotIdx) {
+                        $slot = $slotGroups[$slotIdx];
+                        $affectedSlots[] = [
+                            'topic_id' => $slot['topic_id'],
+                            'topic_name' => $slot['topic_name'],
+                            'difficulty' => $slot['difficulty'],
+                            'missing' => $slotDeficits[$slotIdx],
+                        ];
+                    }
+
                     $conflicts[] = [
                         'reason' => 'global_type_distribution',
                         'question_type' => $type,
@@ -302,6 +322,7 @@ class AssessmentCoverageService
                         'available' => 0,
                         'missing' => $missing,
                         'affected_topics' => $candidateTopicNames,
+                        'affected_slots' => $affectedSlots,
                         'message' => "Question type '{$type}' has an unmet quota of {$missing} item(s) across candidate topics.",
                     ];
                 }

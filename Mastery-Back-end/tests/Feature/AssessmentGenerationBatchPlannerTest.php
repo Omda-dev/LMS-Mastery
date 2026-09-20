@@ -352,8 +352,11 @@ class AssessmentGenerationBatchPlannerTest extends TestCase
         $this->assertTrue($plan2->isEmpty());
     }
 
-    // E. Conflicts only: if gaps=[] and conflicts exist, do not invent a generation request
-    public function test_plan_from_coverage_does_not_invent_request_when_only_conflicts_exist(): void
+    // E. Conflicts without usable affected_slots data (e.g. older/malformed
+    // shape) are not actionable — a conflict this method cannot resolve to
+    // any real (topic_id, difficulty) candidate must never produce a
+    // phantom non-empty plan.
+    public function test_plan_from_coverage_does_not_invent_request_when_conflicts_have_no_affected_slots(): void
     {
         $coverage = [
             'is_covered' => false,
@@ -377,5 +380,173 @@ class AssessmentGenerationBatchPlannerTest extends TestCase
         $this->assertSame([], $plan->topicDifficultyAllocations);
         $this->assertSame([], $plan->typeAllocations);
         $this->assertSame([], $plan->jointAllocations);
+    }
+
+    // F. Bug fix regression: a conflict WITH affected_slots (the shape
+    // AssessmentCoverageService now always includes) must produce a real,
+    // non-empty, well-formed plan instead of failing the whole task with 0
+    // questions generated. This is the exact shape the real failing
+    // assessment produced: two single-topic conflicts (open_response and
+    // code, each missing 1 in the same topic/difficulty candidate) that
+    // AssessmentGenerationGapService's own independent-dimension totals
+    // reported as fully covered (0 missing) while the joint Max-Flow
+    // coverage correctly found otherwise.
+    public function test_plan_from_coverage_uses_affected_slots_to_resolve_a_conflict(): void
+    {
+        $coverage = [
+            'is_covered' => false,
+            'gaps' => [],
+            'conflicts' => [
+                [
+                    'reason' => 'global_type_distribution',
+                    'question_type' => 'open_response',
+                    'available' => 0,
+                    'missing' => 1,
+                    'affected_topics' => ['Module 1'],
+                    'affected_slots' => [
+                        ['topic_id' => 'topic-1', 'topic_name' => 'Module 1', 'difficulty' => 'easy', 'missing' => 1],
+                    ],
+                    'message' => "Question type 'open_response' has an unmet quota of 1 item(s) across candidate topics.",
+                ],
+                [
+                    'reason' => 'global_type_distribution',
+                    'question_type' => 'code',
+                    'available' => 0,
+                    'missing' => 1,
+                    'affected_topics' => ['Module 1'],
+                    'affected_slots' => [
+                        ['topic_id' => 'topic-1', 'topic_name' => 'Module 1', 'difficulty' => 'easy', 'missing' => 1],
+                    ],
+                    'message' => "Question type 'code' has an unmet quota of 1 item(s) across candidate topics.",
+                ],
+            ],
+        ];
+
+        $planner = new AssessmentGenerationBatchPlanner();
+        $plan = $planner->planFromCoverage($coverage, quotaRemaining: 10, maxPerBatch: 5);
+
+        $this->assertFalse($plan->isEmpty());
+        $this->assertSame(2, $plan->batchSize);
+
+        // The AI request contract invariant: both dimensions must sum equally.
+        $this->assertSame(
+            array_sum(array_column($plan->topicDifficultyAllocations, 'take')),
+            array_sum(array_column($plan->typeAllocations, 'take')),
+        );
+        $this->assertSame(2, array_sum(array_column($plan->typeAllocations, 'take')));
+
+        $types = array_column($plan->typeAllocations, 'question_type');
+        $this->assertContains('open_response', $types);
+        $this->assertContains('code', $types);
+
+        // Every topic/difficulty allocation must come from the conflict's
+        // OWN declared candidate slot — never an invented one.
+        foreach ($plan->topicDifficultyAllocations as $allocation) {
+            $this->assertSame('topic-1', $allocation['topic_id']);
+            $this->assertSame('easy', $allocation['difficulty']);
+        }
+    }
+
+    // G. A conflict with MULTIPLE candidate slots spreads its missing count
+    // across them (round-robin) instead of dumping it all on the first
+    // candidate — since a "conflict" specifically means no single slot is
+    // definitively the right one.
+    public function test_plan_from_coverage_spreads_a_conflict_across_multiple_candidate_slots(): void
+    {
+        $coverage = [
+            'is_covered' => false,
+            'gaps' => [],
+            'conflicts' => [
+                [
+                    'reason' => 'global_type_distribution',
+                    'question_type' => 'code',
+                    'available' => 0,
+                    'missing' => 2,
+                    'affected_topics' => ['Topic A', 'Topic B'],
+                    'affected_slots' => [
+                        ['topic_id' => 'topic-A', 'topic_name' => 'Topic A', 'difficulty' => 'easy', 'missing' => 1],
+                        ['topic_id' => 'topic-B', 'topic_name' => 'Topic B', 'difficulty' => 'medium', 'missing' => 1],
+                    ],
+                    'message' => "Question type 'code' has an unmet quota of 2 item(s) across candidate topics.",
+                ],
+            ],
+        ];
+
+        $planner = new AssessmentGenerationBatchPlanner();
+        $plan = $planner->planFromCoverage($coverage, quotaRemaining: 10, maxPerBatch: 5);
+
+        $this->assertFalse($plan->isEmpty());
+        $this->assertSame(2, $plan->batchSize);
+        $this->assertCount(2, $plan->topicDifficultyAllocations);
+
+        $topicA = collect($plan->topicDifficultyAllocations)->firstWhere('topic_id', 'topic-A');
+        $topicB = collect($plan->topicDifficultyAllocations)->firstWhere('topic_id', 'topic-B');
+        $this->assertSame(1, $topicA['take']);
+        $this->assertSame(1, $topicB['take']);
+        $this->assertSame(
+            array_sum(array_column($plan->topicDifficultyAllocations, 'take')),
+            array_sum(array_column($plan->typeAllocations, 'take')),
+        );
+    }
+
+    // H. Bug fix regression (real assessment "0201" / Module 1 - Full Stack):
+    // SIX different question types each independently in conflict with
+    // missing=1, all sharing the SAME two candidate slots [medium, hard],
+    // medium declared capacity 4, hard declared capacity 2 — exactly the
+    // shape that broke in production. The old implementation restarted its
+    // round-robin index at 0 for every conflict/type, so `missing=1` meant
+    // index 0 (medium) was picked every single time and hard NEVER received
+    // an allocation, even though it had its own declared capacity. The fix
+    // must fill medium up to its own capacity (4) before spilling into hard,
+    // landing on exactly 4 medium + 2 hard — never more than either slot's
+    // own declared capacity, and never dropping the hard allocation.
+    public function test_plan_from_coverage_respects_each_slots_own_capacity_across_multiple_single_unit_conflicts(): void
+    {
+        $affectedSlots = [
+            ['topic_id' => 'topic-1', 'topic_name' => 'Module 1 - Full Stack', 'difficulty' => 'medium', 'missing' => 4],
+            ['topic_id' => 'topic-1', 'topic_name' => 'Module 1 - Full Stack', 'difficulty' => 'hard', 'missing' => 2],
+        ];
+
+        $types = ['multiple_response', 'true_false', 'short_answer', 'open_response', 'numeric', 'code'];
+        $conflicts = array_map(fn ($type) => [
+            'reason' => 'global_type_distribution',
+            'question_type' => $type,
+            'available' => 0,
+            'missing' => 1,
+            'affected_topics' => ['Module 1 - Full Stack'],
+            'affected_slots' => $affectedSlots,
+            'message' => "Question type '{$type}' has an unmet quota of 1 item(s) across candidate topics.",
+        ], $types);
+
+        $coverage = ['is_covered' => false, 'gaps' => [], 'conflicts' => $conflicts];
+
+        $planner = new AssessmentGenerationBatchPlanner();
+        $plan = $planner->planFromCoverage($coverage, quotaRemaining: 10, maxPerBatch: 10);
+
+        $this->assertFalse($plan->isEmpty());
+        $this->assertSame(6, $plan->batchSize);
+
+        $medium = collect($plan->topicDifficultyAllocations)->firstWhere('difficulty', 'medium');
+        $hard = collect($plan->topicDifficultyAllocations)->firstWhere('difficulty', 'hard');
+
+        $this->assertNotNull($medium, 'medium must receive an allocation');
+        $this->assertNotNull($hard, 'hard must NOT be starved by the per-conflict index reset bug');
+        $this->assertSame(4, $medium['take']);
+        $this->assertSame(2, $hard['take']);
+
+        // No slot may ever exceed its own declared capacity.
+        $this->assertLessThanOrEqual(4, $medium['take']);
+        $this->assertLessThanOrEqual(2, $hard['take']);
+
+        // Every type still contributes exactly 1, and the two dimensions
+        // still sum to the same total — the AI request contract invariant.
+        $this->assertSame(6, array_sum(array_column($plan->typeAllocations, 'take')));
+        $this->assertSame(
+            array_sum(array_column($plan->topicDifficultyAllocations, 'take')),
+            array_sum(array_column($plan->typeAllocations, 'take')),
+        );
+        foreach ($plan->typeAllocations as $allocation) {
+            $this->assertSame(1, $allocation['take']);
+        }
     }
 }

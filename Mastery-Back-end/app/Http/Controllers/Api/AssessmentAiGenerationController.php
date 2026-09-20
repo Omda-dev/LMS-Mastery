@@ -83,7 +83,7 @@ class AssessmentAiGenerationController extends Controller
 
             if ($existing) {
                 return $this->success(
-                    ['task' => $this->taskArray($existing, $this->gapService->compute($assessment))],
+                    ['task' => $this->taskArray($existing, $this->gapService->compute($assessment), $this->coverageService->compute($assessment))],
                     'AI generation is already running for this assessment.',
                     200,
                 );
@@ -189,7 +189,7 @@ class AssessmentAiGenerationController extends Controller
             GenerateAssessmentAiBatchJob::dispatch($task->id);
 
             return $this->success(
-                ['task' => $this->taskArray($task, $gap)],
+                ['task' => $this->taskArray($task, $gap, $coverage)],
                 'AI generation started — this will continue in the background. You can leave this page.',
                 202,
             );
@@ -210,10 +210,11 @@ class AssessmentAiGenerationController extends Controller
         // initial_required - generated_count (see taskArray()) — the shared
         // bank can be filled or drained by any source between polls.
         $gap = $this->gapService->compute($assessment);
+        $coverage = $this->coverageService->compute($assessment);
         $quotaUserId = $task ? (int) $task->user_id : (int) $request->user()->id;
 
         return $this->success([
-            'task' => $this->taskArray($task, $gap),
+            'task' => $this->taskArray($task, $gap, $coverage),
             'quota' => $this->quota->status($quotaUserId),
         ], 'AI generation status retrieved successfully');
     }
@@ -244,13 +245,17 @@ class AssessmentAiGenerationController extends Controller
         ]);
 
         return $this->success(
-            ['task' => $this->taskArray($task, $this->gapService->compute($assessment))],
+            ['task' => $this->taskArray($task, $this->gapService->compute($assessment), $this->coverageService->compute($assessment))],
             'AI generation cancelled. Already-generated questions remain in Question Review.',
         );
     }
 
-    /** @return array<string, mixed>|null */
-    private function taskArray(?AssessmentAiGenerationTask $task, AssessmentGenerationGap $gap): ?array
+    /**
+     * @param  array<string, mixed>|null  $coverage  AssessmentCoverageService::compute()'s
+     *   result, when the caller already has it (avoids a redundant recompute).
+     * @return array<string, mixed>|null
+     */
+    private function taskArray(?AssessmentAiGenerationTask $task, AssessmentGenerationGap $gap, ?array $coverage = null): ?array
     {
         if (! $task) {
             return null;
@@ -260,13 +265,29 @@ class AssessmentAiGenerationController extends Controller
             ? max(0, $task->next_batch_at->getTimestamp() - now()->getTimestamp())
             : null;
 
+        // Bug fix: `remaining` used to be gapService's own independent-
+        // dimension figure alone, which can read 0 ("every blueprint slot
+        // is covered") while AssessmentCoverageService's joint model
+        // correctly finds real, actionable missing capacity (a topic and a
+        // question type can each individually look fully supplied while no
+        // single approved question satisfies both at once — see
+        // AssessmentCoverageService's $isArbitraryPairing / "conflicts").
+        // That contradiction — "covered" shown here while the task is
+        // actively, successfully generating against a real conflict — was
+        // the second half of the original bug report (the first half, the
+        // job failing outright, is fixed in AssessmentGenerationBatchPlanner
+        // ::planFromConflicts()). Taking the max of both models never
+        // *reduces* what was already shown before this fix (the two agree
+        // in the common, non-conflicted case), and never hides a real
+        // conflict-derived shortfall the older model can't see on its own.
+        $coverageMissing = (int) ($coverage['summary']['total_missing'] ?? 0);
+
         return [
             'id' => $task->id,
             'status' => $task->status->value,
             'initial_required' => $task->initial_required,
             'generated' => $task->generated_count,
-            // Live gap recompute — see this method's own caller comments.
-            'remaining' => $gap->displayRemaining(),
+            'remaining' => max($gap->displayRemaining(), $coverageMissing),
             'next_batch_in_seconds' => $nextBatchInSeconds,
             'last_error' => $task->last_error,
             'started_at' => $task->started_at?->toISOString(),

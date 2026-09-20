@@ -343,7 +343,7 @@ describe('AssessmentGenerateModal coverage-aware actions', () => {
     expect(startAssessmentAiGeneration).toHaveBeenCalledWith(42, { force: true })
   })
 
-  it('G. Conflict-only state: displays conflict diagnostic, hides Generate Missing Questions, keeps Generate Full Blueprint and Cancel', async () => {
+  it('G. Conflict-only state: displays conflict diagnostic, offers BOTH Generate Missing Questions and Generate Full Blueprint', async () => {
     getAssessmentCoverage.mockResolvedValue({
       is_covered: false,
       gaps: [],
@@ -360,16 +360,69 @@ describe('AssessmentGenerateModal coverage-aware actions', () => {
         gap_types: [],
       },
     })
+    startAssessmentAiGeneration.mockResolvedValue({ task: { id: 'task-1' } })
 
     await act(async () => {
       root.render(<AssessmentGenerateModal assessmentId={42} onClose={() => {}} onNavigate={() => {}} />)
     })
 
     expect(container.textContent).toContain('Unresolved combination conflict')
-    expect(container.textContent).not.toContain('Generate Missing Questions')
+    // The backend can resolve conflict-derived shortfalls via
+    // planFromConflicts(), so the conflict banner must not claim Full
+    // Blueprint is the only way to generate.
+    expect(container.textContent).not.toContain('Generate Full Blueprint can be used to generate fresh questions for all blueprint requirements.')
+    expect(container.textContent).toContain('Generate Missing Questions')
     expect(container.textContent).toContain('Generate Full Blueprint')
     expect(container.textContent).toContain('Cancel')
+    // No definitive gap rows exist, so the gap-row list stays empty/hidden —
+    // this is a different assertion from "Missing Only is unavailable".
     expect(container.textContent).not.toContain('Missing requirements')
+
+    const buttons = findButtons(container)
+    const missingBtn = buttons.find((b) => b.textContent.includes('Generate Missing Questions'))
+    expect(missingBtn).toBeDefined()
+
+    await act(async () => {
+      clickButton(missingBtn)
+    })
+
+    // force=false already reaches the backend path that resolves
+    // coverage.conflicts through AssessmentGenerationBatchPlanner::planFromConflicts().
+    expect(startAssessmentAiGeneration).toHaveBeenCalledWith(42, { force: false })
+  })
+
+  it('G2. Conflict-only state: clicking "Generate Full Blueprint" still sends { force: true }', async () => {
+    getAssessmentCoverage.mockResolvedValue({
+      is_covered: false,
+      gaps: [],
+      conflicts: [
+        {
+          topic_id: 1,
+          difficulty: 'medium',
+          competing_types: ['single_choice', 'multiple_response'],
+        },
+      ],
+      summary: {
+        total_missing: 1,
+        has_conflicts: true,
+        gap_types: [],
+      },
+    })
+    startAssessmentAiGeneration.mockResolvedValue({ task: { id: 'task-1' } })
+
+    await act(async () => {
+      root.render(<AssessmentGenerateModal assessmentId={42} onClose={() => {}} onNavigate={() => {}} />)
+    })
+
+    const buttons = findButtons(container)
+    const fullBtn = buttons.find((b) => b.textContent.includes('Generate Full Blueprint'))
+    expect(fullBtn).toBeDefined()
+
+    await act(async () => {
+      clickButton(fullBtn)
+    })
+
+    expect(startAssessmentAiGeneration).toHaveBeenCalledWith(42, { force: true })
   })
 
   it('H. Duplicate click protection: clicking a Generate action while submitting does not create duplicate POST requests', async () => {

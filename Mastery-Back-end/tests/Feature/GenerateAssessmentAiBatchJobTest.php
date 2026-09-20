@@ -611,8 +611,20 @@ class GenerateAssessmentAiBatchJobTest extends TestCase
         Queue::assertNothingPushed();
     }
 
-    // F. Conflicts only: fails cleanly with diagnostic message when gaps=[] and conflicts exist
-    public function test_conflicts_only_fails_cleanly_without_inventing_requests(): void
+    // F. Bug fix regression: a "conflicts only" coverage result (the joint
+    // Max-Flow solver correctly finds a real shortfall but can't pin it to
+    // one crisp topic/difficulty cell — see AssessmentCoverageService's
+    // $isArbitraryPairing) used to make planFromCoverage() return an empty
+    // plan (it only ever read coverage['gaps'], never coverage['conflicts']),
+    // permanently failing the task with 0 questions generated even though
+    // real, actionable missing capacity was known (this was the exact
+    // "Failed — 0 questions generated — unresolved combinatorial conflict"
+    // regression). Fixed: AssessmentCoverageService now also reports each
+    // conflict's own candidate (topic_id, difficulty) slots
+    // (affected_slots), and planFromCoverage() uses them — this test proves
+    // the job now actually attempts, and completes, generation for this
+    // exact scenario instead of giving up immediately.
+    public function test_conflicts_are_resolved_into_a_real_generation_request(): void
     {
         $user = $this->instructor();
 
@@ -647,15 +659,164 @@ class GenerateAssessmentAiBatchJobTest extends TestCase
             'consecutive_failures' => 0,
         ]);
 
+        // Both conflicts (single_choice, true_false) independently round-robin
+        // from their own affected_slots starting at index 0, so a single-item
+        // shortfall in each lands on the FIRST candidate slot — Topic 1/easy
+        // — not split across both topics. Confirmed against the real
+        // planner/request-builder output for this exact fixture.
+        Http::fake([
+            '*/api/question-bank/generate' => Http::response([
+                'status' => 'success',
+                'total_generated' => 2,
+                'questions' => [
+                    ['id' => 'q-sc-1', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'single_choice', 'difficulty' => 'easy', 'mark' => 1, 'question_text' => 'Q1?', 'answer' => 'Alpha', 'options' => ['Alpha', 'Beta'], 'explanation' => 'x', 'status' => 'draft'],
+                    ['id' => 'q-tf-1', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'true_false', 'difficulty' => 'easy', 'mark' => 1, 'question_text' => 'Q2?', 'answer' => 'true', 'options' => [], 'explanation' => 'x', 'status' => 'draft'],
+                ],
+            ], 201),
+        ]);
+
         $this->runBatch($task);
 
         $task->refresh();
-        $this->assertSame('failed', $task->status->value);
-        $this->assertNull($task->next_batch_at);
-        $this->assertStringContainsString('unresolved combinatorial conflict', $task->last_error);
+        $this->assertSame('completed', $task->status->value);
+        $this->assertSame(2, $task->generated_count);
+
+        Http::assertSent(function ($request) {
+            $counts = $request->data()['question_type_counts'] ?? [];
+
+            return ($counts['single_choice'] ?? 0) === 1 && ($counts['true_false'] ?? 0) === 1;
+        });
+    }
+
+    // G. Bug fix regression: the generated_count offset that prevents a
+    // multi-batch task from re-requesting the same already-generated
+    // amount used to only ever apply to coverage['gaps'], never
+    // coverage['conflicts'] — gaps and conflicts are mutually exclusive
+    // within one compute() call, so a conflict-only task's second batch
+    // would recompute the SAME original conflict deficit every time
+    // (nothing approved has changed — newly-imported questions stay
+    // IN_REVIEW) and keep requesting more, over-generating past what the
+    // task actually still needs. This is the same fixture as the test
+    // above, but simulates the task having ALREADY generated its full
+    // conflict-derived requirement (as if from an earlier batch) — the
+    // next batch must recognize there is nothing left to do and complete
+    // without calling the AI service again.
+    public function test_conflict_offset_prevents_a_later_batch_from_re_requesting_the_same_amount(): void
+    {
+        $user = $this->instructor();
+
+        $topicB = Topic::query()->create([
+            'name' => 'Topic B', 'diploma_node_id' => $this->diploma->id,
+            'kind' => 'topic', 'status' => 'active', 'display_order' => 2,
+        ]);
+        DB::table('modules')->insert(['diploma_id' => 'ai', 'module_id' => 2, 'module_name' => 'Topic B', 'updated_at' => now()]);
+        DB::table('sessions_chatbot')->insert(['diploma_id' => 'ai', 'module_id' => 2, 'session_id' => '2_0', 'session_name' => 'B', 'updated_at' => now()]);
+
+        $assessment = Assessment::query()->create([
+            'title' => 'Conflict Assessment Multi-Batch', 'type' => 'course_exam', 'form_count' => 1,
+            'created_by' => $user->id, 'is_graded' => true, 'status' => 'draft',
+        ]);
+        $blueprint = AssessmentBlueprint::query()->create(['assessment_id' => $assessment->id, 'total_marks' => 20]);
+        $blueprint->rows()->create(['topic_id' => $this->topic->id, 'easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0, 'session_ids' => []]);
+        $blueprint->rows()->create(['topic_id' => $topicB->id, 'easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0, 'session_ids' => []]);
+        $blueprint->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 1]);
+        $blueprint->typeCounts()->create(['question_type' => 'true_false', 'item_count' => 1]);
+
+        // Simulates a task whose FIRST batch (not exercised here) already
+        // generated the full conflict-derived requirement (2). Bank is
+        // still 0 approved — coverage still reports the same 2-item
+        // conflict on every fresh compute(), exactly as it would for a
+        // real second batch.
+        $task = AssessmentAiGenerationTask::query()->create([
+            'assessment_id' => $assessment->id,
+            'user_id' => $user->id,
+            'status' => 'running',
+            'initial_required' => 2,
+            'generated_count' => 2,
+            'consecutive_failures' => 0,
+        ]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status->value);
+        // Still 2 — nothing extra was generated for the second batch.
+        $this->assertSame(2, $task->generated_count);
 
         Http::assertNothingSent();
         Queue::assertNothingPushed();
+    }
+
+    // H. Bug fix regression, end-to-end (real assessment "0201" / Module 1 -
+    // Full Stack): a single topic with simultaneous medium (capacity 3) and
+    // hard (capacity 2) shortfalls, 5 question types each independently in
+    // conflict with missing=1 — the exact shape that made every unit land on
+    // medium under the old per-conflict index-reset bug, starving hard
+    // completely. Kept within ONE batch (5 total <= the job's own 5-per-batch
+    // cap) so this proves the actual AI request payload the fixed planner
+    // produces, without exercising the separate multi-batch offset mechanism
+    // (already covered by test G above, unrelated to this fix).
+    public function test_conflict_batch_distributes_across_difficulties_by_declared_capacity_not_first_slot(): void
+    {
+        $user = $this->instructor();
+
+        $assessment = Assessment::query()->create([
+            'title' => 'Conflict Capacity Assessment', 'type' => 'course_exam', 'form_count' => 1,
+            'created_by' => $user->id, 'is_graded' => true, 'status' => 'draft',
+        ]);
+        $blueprint = AssessmentBlueprint::query()->create(['assessment_id' => $assessment->id, 'total_marks' => 20]);
+        $blueprint->rows()->create(['topic_id' => $this->topic->id, 'easy_count' => 0, 'medium_count' => 3, 'hard_count' => 2, 'session_ids' => []]);
+        foreach (['single_choice', 'true_false', 'short_answer', 'open_response', 'numeric'] as $type) {
+            $blueprint->typeCounts()->create(['question_type' => $type, 'item_count' => 1]);
+        }
+
+        $task = AssessmentAiGenerationTask::query()->create([
+            'assessment_id' => $assessment->id,
+            'user_id' => $user->id,
+            'status' => 'queued',
+            'initial_required' => 5,
+            'generated_count' => 0,
+            'consecutive_failures' => 0,
+        ]);
+
+        Http::fake([
+            '*/api/question-bank/generate' => Http::response([
+                'status' => 'success',
+                'total_generated' => 5,
+                'questions' => [
+                    ['id' => 'q-1', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'single_choice', 'difficulty' => 'medium', 'mark' => 1, 'question_text' => 'Q1?', 'answer' => 'Alpha', 'options' => ['Alpha', 'Beta'], 'explanation' => 'x', 'status' => 'draft'],
+                    ['id' => 'q-2', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'true_false', 'difficulty' => 'medium', 'mark' => 1, 'question_text' => 'Q2?', 'answer' => 'true', 'options' => [], 'explanation' => 'x', 'status' => 'draft'],
+                    ['id' => 'q-3', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'essay', 'subtype' => 'short_answer', 'difficulty' => 'medium', 'mark' => 1, 'question_text' => 'Q3?', 'answer' => 'A', 'options' => [], 'explanation' => 'x', 'status' => 'draft'],
+                    ['id' => 'q-4', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'open_response', 'difficulty' => 'hard', 'mark' => 1, 'question_text' => 'Q4?', 'answer' => 'A', 'options' => [], 'explanation' => 'x', 'status' => 'draft'],
+                    ['id' => 'q-5', 'module_id' => '1', 'session_id' => '1_0', 'type' => 'essay', 'subtype' => 'numeric', 'difficulty' => 'hard', 'mark' => 1, 'question_text' => 'Q5?', 'answer' => '1', 'options' => [], 'explanation' => 'x', 'status' => 'draft'],
+                ],
+            ], 201),
+        ]);
+
+        $this->runBatch($task);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status->value);
+        $this->assertSame(5, $task->generated_count);
+
+        // The actual request payload sent to the AI service: hard must
+        // receive its own declared capacity (2), not 0 — the exact failure
+        // the old first-slot-only round robin produced.
+        Http::assertSent(function ($request) {
+            $modules = $request->data()['modules'] ?? [];
+            $module = $modules[0] ?? [];
+            $counts = $request->data()['question_type_counts'] ?? [];
+
+            return ($module['easy'] ?? null) === 0
+                && ($module['normal'] ?? null) === 3
+                && ($module['hard'] ?? null) === 2
+                && array_sum($counts) === 5
+                && ($counts['single_choice'] ?? 0) === 1
+                && ($counts['true_false'] ?? 0) === 1
+                && ($counts['short_answer'] ?? 0) === 1
+                && ($counts['open_response'] ?? 0) === 1
+                && ($counts['numeric'] ?? 0) === 1;
+        });
     }
 
     // --- Phase 2e Step 1: Import as IN_REVIEW Tests ---

@@ -167,9 +167,15 @@ export function AssessmentGenerateModal({
   const isCovered = Boolean(coverage?.is_covered)
   const gaps = Array.isArray(coverage?.gaps) ? coverage.gaps : []
   const conflicts = Array.isArray(coverage?.conflicts) ? coverage.conflicts : []
+  const totalMissing = Number(coverage?.summary?.total_missing) || 0
   const isReviewPending = Boolean(generationCompleted && !isCovered && !coverageRefreshing && !coverageRefreshError)
   const hasConflictsOnly = !isCovered && !isReviewPending && gaps.length === 0 && conflicts.length > 0
-  const canGenerateMissing = !isCovered && !isReviewPending && gaps.length > 0
+  // The backend can now resolve conflict-derived shortfalls too
+  // (AssessmentGenerationBatchPlanner::planFromConflicts()), so Missing Only
+  // is offered for any real shortfall — definitive gaps, conflicts, or both —
+  // not only definitive gaps. Falls back to gaps/conflicts length when an
+  // older coverage payload has no `summary.total_missing`.
+  const canGenerateMissing = !isCovered && !isReviewPending && (totalMissing > 0 || gaps.length > 0 || conflicts.length > 0)
   const busy = status === 'submitting'
 
   const handleOpenFormAssembly = () => {
@@ -465,7 +471,7 @@ export function AssessmentGenerateModal({
           )
         )}
 
-        {!coverageLoading && !coverageRefreshing && !coverageError && !coverageRefreshError && canGenerateMissing && (
+        {!coverageLoading && !coverageRefreshing && !coverageError && !coverageRefreshError && !isReviewPending && gaps.length > 0 && (
           <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5" data-testid="missing-requirements">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Missing requirements</p>
             <div className="space-y-2">
@@ -497,8 +503,9 @@ export function AssessmentGenerateModal({
             <div>
               <p className="font-bold">Unresolved combination conflict</p>
               <p className="mt-0.5 text-amber-800">
-                The blueprint has conflicting requirements across question types and difficulties that prevent full coverage.
-                Generate Full Blueprint can be used to generate fresh questions for all blueprint requirements.
+                The blueprint has conflicting requirements across question types and difficulties, so the missing
+                questions can&apos;t be pinned to one definitive slot each. Generate Missing Questions can still
+                resolve this shortfall automatically, or use Generate Full Blueprint to regenerate every requirement.
               </p>
             </div>
           </div>

@@ -554,4 +554,76 @@ class AssessmentAiGenerationApiTest extends TestCase
         $this->assertSame(1, AssessmentAiGenerationTask::query()->count());
         Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 1);
     }
+
+    // Bug fix regression: the older, independent-dimension gap service can
+    // read `displayRemaining() === 0` ("every blueprint slot is covered")
+    // purely because each dimension is satisfied IN AGGREGATE, while the
+    // authoritative joint AssessmentCoverageService correctly detects a
+    // real, unfilled combinatorial shortfall (a classic Hall's-theorem
+    // matching deficiency: two type quotas can only be satisfied by
+    // overlapping candidate topics, so satisfying one starves the other,
+    // even though each topic slot and each type quota individually looks
+    // fully supplied). This was the second half of the original bug report
+    // ("Every blueprint slot is covered" shown next to "Failed — 0
+    // questions generated") — show() must now report the authoritative,
+    // larger figure instead of silently trusting the older model alone.
+    public function test_remaining_reflects_the_joint_coverage_model_even_when_the_independent_gap_model_reads_zero(): void
+    {
+        Queue::fake();
+        $instructor = $this->instructor();
+
+        $t1 = $this->topic; // already scoped to $this->diploma in setUp()
+        $t2 = Topic::query()->create(['name' => 'T2', 'diploma_node_id' => $this->diploma->id, 'kind' => 'topic', 'status' => 'active', 'display_order' => 2]);
+        $t3 = Topic::query()->create(['name' => 'T3', 'diploma_node_id' => $this->diploma->id, 'kind' => 'topic', 'status' => 'active', 'display_order' => 3]);
+
+        $assessment = Assessment::query()->create([
+            'title' => 'Conflict Remaining', 'type' => 'course_exam', 'form_count' => 1,
+            'created_by' => $instructor->id, 'is_graded' => true, 'status' => 'draft',
+        ]);
+        $blueprint = AssessmentBlueprint::query()->create(['assessment_id' => $assessment->id, 'total_marks' => 20]);
+        foreach ([$t1, $t2, $t3] as $t) {
+            $blueprint->rows()->create(['topic_id' => $t->id, 'easy_count' => 1, 'medium_count' => 0, 'hard_count' => 0, 'session_ids' => []]);
+        }
+        $blueprint->typeCounts()->create(['question_type' => 'single_choice', 'item_count' => 1]);
+        $blueprint->typeCounts()->create(['question_type' => 'true_false', 'item_count' => 1]);
+        $blueprint->typeCounts()->create(['question_type' => 'multiple_response', 'item_count' => 1]);
+
+        // T1 has one of each type approved; T2 and T3 only have single_choice.
+        // Independently: every topic slot has >=1 approved (any type), and
+        // every type has >=1 approved (anywhere) — both dimensions read 0
+        // missing. Jointly: true_false and multiple_response can BOTH only
+        // be routed to T1's one slot, so one of them can never be placed —
+        // a real, unfilled shortfall the independent model cannot see.
+        $this->makeQuestion($assessment, ['topic_id' => $t1->id, 'type' => 'single_choice']);
+        $this->makeQuestion($assessment, ['topic_id' => $t1->id, 'type' => 'true_false']);
+        $this->makeQuestion($assessment, ['topic_id' => $t1->id, 'type' => 'multiple_response']);
+        $this->makeQuestion($assessment, ['topic_id' => $t2->id, 'type' => 'single_choice']);
+        $this->makeQuestion($assessment, ['topic_id' => $t3->id, 'type' => 'single_choice']);
+
+        Sanctum::actingAs($instructor, ['*']);
+
+        // Confirm the premise: the older model alone would say "covered".
+        $gap = app(\App\Services\Assessment\AssessmentGenerationGapService::class)->compute($assessment);
+        $this->assertSame(0, $gap->displayRemaining());
+
+        // The authoritative joint model disagrees, and show()/start() must
+        // surface that, not the older model's falsely-optimistic zero.
+        $coverage = app(\App\Services\Assessment\AssessmentCoverageService::class)->compute($assessment);
+        $this->assertFalse($coverage['is_covered']);
+        $this->assertGreaterThan(0, $coverage['summary']['total_missing']);
+
+        // Generation must actually work for this scenario (the
+        // planFromConflicts() fix), not fail with 0 questions generated —
+        // and the freshly-created task's own `remaining` must already
+        // reflect the authoritative figure, not the older model's zero.
+        $response = $this->start($assessment);
+        $response->assertStatus(202)
+            ->assertJsonPath('data.task.remaining', $coverage['summary']['total_missing']);
+        $this->assertSame(1, AssessmentAiGenerationTask::query()->count());
+        Queue::assertPushed(GenerateAssessmentAiBatchJob::class, 1);
+
+        // A later poll (show()) — the path the live progress card actually
+        // uses while the task runs — must keep reporting it too.
+        $this->show($assessment)->assertOk()->assertJsonPath('data.task.remaining', $coverage['summary']['total_missing']);
+    }
 }
