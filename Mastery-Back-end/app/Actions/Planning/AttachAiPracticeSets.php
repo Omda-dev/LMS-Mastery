@@ -82,16 +82,25 @@ class AttachAiPracticeSets
     /**
      * Which topic each priority tier of this plan is about.
      *
+     * A tier usually holds a session to study and a practice item drilling it,
+     * and the two can name different topics. The practice item's topic is the
+     * one that matters: it is what its own button sends when the student opens
+     * Practice, so a question filed under the session's topic instead is
+     * filtered straight back out.
+     *
      * @return \Illuminate\Support\Collection<int, string>
      */
     private function topicsByPriority(DailyPlan $plan): Collection
     {
         return $plan->items()
             ->whereNotNull('topic_id')
-            ->orderBy('priority')
-            ->get(['priority', 'topic_id'])
+            ->get(['priority', 'topic_id', 'activity_type'])
             ->groupBy(fn ($item) => (int) ($item->priority ?? 0))
-            ->map(fn ($group) => (string) $group->first()->topic_id);
+            ->map(function (Collection $group) {
+                $practice = $group->first(fn ($item) => $item->activity_type === 'practice');
+
+                return (string) ($practice ?? $group->first())->topic_id;
+            });
     }
 
     /** @param array<string, mixed> $raw */
