@@ -293,8 +293,12 @@ class LearningMaterialController extends Controller
             $material,
         );
 
+        if (! empty($validated['course_node_id'])) {
+            $this->courseContext($validated['course_node_id'], $diploma, $session);
+        }
+
         $attributes = [
-            'name' => $validated['name'] ?? $material->name,
+            'name' => $material->name,
             'diploma_node_id' => $diploma->id,
             'session_node_id' => $session->id,
             'group_id' => $group?->id ?? $material->group_id,
@@ -312,15 +316,11 @@ class LearningMaterialController extends Controller
             $oldSourceFile = $material->original_name;
 
             $originalName = $replacement->getClientOriginalName();
+            $attributes['name'] = $originalName;
             $attributes['original_name'] = $originalName;
             $attributes['mime_type'] = $replacement->getMimeType();
             $attributes['size_bytes'] = $replacement->getSize();
             $attributes['processing_error'] = null;
-
-            // The name follows the new file unless the user set one explicitly.
-            if (! isset($validated['name'])) {
-                $attributes['name'] = $originalName;
-            }
 
             // Content changed: previous approval no longer holds, and the file
             // must not stay in the AI index until it is approved again.
@@ -948,12 +948,16 @@ class LearningMaterialController extends Controller
 
         $topic = Topic::query()
             ->leafTopics()
-            ->active()
             ->where('id', $topicId)
             ->where('diploma_node_id', $diploma->id)
+            ->where('status', '!=', Topic::STATUS_RETIRED)
+            ->whereHas('parentTopic', function ($parent) {
+                $parent->where('kind', Topic::KIND_GROUP)
+                    ->where('status', '!=', Topic::STATUS_RETIRED);
+            })
             ->first();
 
-        abort_unless($topic, 422, 'Choose an active topic in this diploma.');
+        abort_unless($topic, 422, 'Choose an existing topic in this diploma.');
 
         return $topic->id;
     }

@@ -26,7 +26,7 @@ class UpdateAcademicGroupRequest extends FormRequest
     {
         return [
             'name' => ['required_without:status', 'nullable', 'string', 'max:25', 'regex:/^(?=.*[A-Za-z])[A-Za-z0-9 _-]+$/'],
-            'status' => ['required_without:name', 'nullable', Rule::in(['start', 'in_progress', 'end', 'planned', 'active', 'completed', 'cancelled', 'inactive'])],
+            'status' => ['required_without:name', 'nullable', Rule::in(['start', 'in_progress', 'end', 'planned', 'upcoming', 'active', 'completed', 'cancelled', 'inactive'])],
         ];
     }
 

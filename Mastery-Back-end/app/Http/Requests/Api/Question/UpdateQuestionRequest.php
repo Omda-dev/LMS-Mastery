@@ -29,7 +29,8 @@ class UpdateQuestionRequest extends FormRequest
                 'uuid',
                 Rule::exists('topics', 'id')->where(fn ($query) => $query
                     ->where('kind', Topic::KIND_TOPIC)
-                    ->where('status', Topic::STATUS_ACTIVE)),
+                    ->where('status', Topic::STATUS_ACTIVE)
+                    ->whereIn('parent_topic_id', Topic::query()->select('id')->where('kind', Topic::KIND_GROUP)->where('status', Topic::STATUS_ACTIVE))),
             ],
             'difficulty' => ['required', Rule::in(QuestionDifficulty::values())],
             'marks' => ['required', 'numeric', 'gt:0', 'max:9999.99'],

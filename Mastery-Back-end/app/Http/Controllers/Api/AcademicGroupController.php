@@ -69,7 +69,7 @@ class AcademicGroupController extends Controller
         $groups = $names->map(fn (string $name) => Group::query()->create([
             'name' => $name,
             'academic_node_id' => $validated['diploma_id'],
-            'status' => Group::normalizeLifecycleStatus($validated['status'] ?? Group::STATUS_ACTIVE),
+            'status' => Group::STATUS_UPCOMING,
             'start_date' => $validated['start_date'] ?? null,
             'end_date' => $validated['end_date'] ?? null,
         ])->load('academicNode:id,title,status,level'));

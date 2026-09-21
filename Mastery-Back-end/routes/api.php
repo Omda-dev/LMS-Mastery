@@ -326,6 +326,7 @@ Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::delete('topics/{topic}', [TopicController::class, 'destroy']);
     Route::post('topics/{topic}/retire', [TopicController::class, 'retire']);
     Route::post('topics/{topic}/reactivate', [TopicController::class, 'reactivate']);
+    Route::post('topics/{topic}/activate', [TopicController::class, 'activate']);
 
     Route::get('materials', [LearningMaterialController::class, 'index']);
     Route::get('instructor/materials', [LearningMaterialController::class, 'index']);

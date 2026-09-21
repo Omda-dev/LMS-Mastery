@@ -907,7 +907,7 @@ class UserCsvImportService
             if ($underDiploma->count() === 1) {
                 $group = $underDiploma->first();
             } elseif ($underDiploma->isEmpty()) {
-                return ['error' => 'Academic scope group is required when a diploma is provided. Use academic_scope or group as an active group name or UUID.', 'group' => null, 'diploma' => null];
+                return ['error' => 'Academic scope group is required when a diploma is provided. Use academic_scope or group as an upcoming or active group name or UUID.', 'group' => null, 'diploma' => null];
             } else {
                 return ['error' => 'Ambiguous group name. Please use group_id.', 'group' => null, 'diploma' => null];
             }
@@ -922,7 +922,7 @@ class UserCsvImportService
         }
 
         if (! $group->isAssignable()) {
-            return ['error' => 'Only active groups can be assigned.', 'group' => null, 'diploma' => null];
+            return ['error' => 'Only upcoming or active groups can be assigned.', 'group' => null, 'diploma' => null];
         }
 
         $diploma = AcademicNode::query()
@@ -1011,10 +1011,7 @@ class UserCsvImportService
             'group_id' => $group->id,
         ]);
 
-        if (! $user->hasRole(RoleEnum::STUDENT->value)) {
-            return;
-        }
-
+        if ($user->hasRole(RoleEnum::STUDENT->value)) {
         $student = $user->ensureStudentProfile();
         Enrollment::query()
             ->where('student_id', $student->id)
@@ -1076,6 +1073,9 @@ class UserCsvImportService
                 }
             }
         }
+        }
+
+        $group->fresh()?->syncActivationFromStaffing();
     }
 
     private function isUsersEmailUniqueViolation(QueryException $exception): bool

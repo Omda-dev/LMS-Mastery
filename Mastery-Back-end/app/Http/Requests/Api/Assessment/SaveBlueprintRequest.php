@@ -100,10 +100,26 @@ class SaveBlueprintRequest extends FormRequest
             ->whereIn('id', $topicIds->all())
             ->pluck('diploma_node_id', 'id');
 
+        $upcomingTopicIds = Topic::query()
+            ->whereIn('id', $topicIds->all())
+            ->whereHas('parentTopic', fn ($parent) => $parent
+                ->where('kind', Topic::KIND_GROUP)
+                ->where('status', Topic::STATUS_UPCOMING))
+            ->pluck('id')
+            ->map(fn ($id) => (string) $id)
+            ->all();
+
         foreach ($rows as $index => $row) {
             $topicId = is_array($row) ? ($row['topic_id'] ?? null) : null;
             if (! is_string($topicId) || $topicId === '') {
                 continue;
+            }
+
+            if (in_array($topicId, $upcomingTopicIds, true)) {
+                $validator->errors()->add(
+                    "rows.{$index}.topic_id",
+                    'This topic belongs to upcoming curriculum and is not yet operational.'
+                );
             }
 
             $diplomaNodeId = $topicDiplomaNodeIds->get($topicId);
