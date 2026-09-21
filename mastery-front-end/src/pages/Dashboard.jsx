@@ -350,7 +350,13 @@ export default function Dashboard({ onNavigate }) {
       // the module id and then to the plan item's own id — neither is a topic,
       // and the practice endpoint now filters strictly, so either would have
       // opened an empty player. Without a topic, practice opens unfiltered.
-      onNavigate('practice', item.topic_id ? { topic_id: item.topic_id } : {})
+      // The plan travels with the topic: it is what lets the backend include
+      // the practice set the AI generated for this day, which is held as
+      // drafts and is otherwise unreachable.
+      onNavigate('practice', {
+        ...(item.topic_id ? { topic_id: item.topic_id } : {}),
+        ...(item.plan_id ? { plan_id: item.plan_id } : {}),
+      })
       return
     }
 

@@ -131,8 +131,14 @@ class AiDailyPlanController extends Controller
 
             // Import any attached practice set questions
             $importedQuestionsCount = 0;
+            // Collected so each one can be attached to this plan below. Without
+            // that link they are unreachable: they are stored as drafts, and a
+            // draft is only safe to show when it was assigned to this student.
+            $practiceAttachments = [];
             $practiceSets = $request->validated('priority_practice_sets', []);
             foreach ($practiceSets as $pSet) {
+                $setPriority = isset($pSet['priority']) ? (int) $pSet['priority'] : null;
+                $position = 0;
                 $qs = $pSet['questions'] ?? [];
                 foreach ($qs as $q) {
                     $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
@@ -148,7 +154,7 @@ class AiDailyPlanController extends Controller
                     $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
                     $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
 
-                    Question::updateOrCreate(
+                    $question = Question::updateOrCreate(
                         ['ai_question_id' => $aiQuestionId],
                         [
                             'content' => $q['question_text'],
@@ -165,8 +171,19 @@ class AiDailyPlanController extends Controller
                             'created_by' => $request->user()?->id,
                         ]
                     );
+
+                    $practiceAttachments[$question->id] = [
+                        'priority' => $setPriority,
+                        'position' => $position++,
+                    ];
                     $importedQuestionsCount++;
                 }
+            }
+
+            if ($practiceAttachments !== []) {
+                // sync rather than attach: re-sending a day's plan replaces its
+                // practice set instead of stacking a second copy onto it.
+                $plan->practiceQuestions()->sync($practiceAttachments);
             }
 
             return $this->success([

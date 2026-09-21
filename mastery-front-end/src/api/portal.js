@@ -157,9 +157,17 @@ export const importUsersCsv = async (formData) => {
   }
 }
 
-export const practicePath = (topicId) => (
-  topicId ? `${portalPaths.practice}?topic_id=${encodeURIComponent(topicId)}` : portalPaths.practice
-)
+// planId is sent so the backend can add the practice set the AI generated for
+// that day. Those questions are drafts, which the bank-wide practice rules
+// refuse; being attached to the student's own plan is what makes them safe to
+// show, so the plan has to be named for them to appear.
+export const practicePath = (topicId, planId) => {
+  const query = new URLSearchParams()
+  if (topicId) query.set('topic_id', topicId)
+  if (planId) query.set('plan_id', planId)
+  const suffix = query.toString()
+  return suffix ? `${portalPaths.practice}?${suffix}` : portalPaths.practice
+}
 
 
 export const revealPracticeAnswer = async (questionId) =>

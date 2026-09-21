@@ -6,10 +6,12 @@ use App\Enums\QuestionSource;
 use App\Enums\QuestionStatus;
 use App\Enums\QuestionType;
 use App\Http\Controllers\Controller;
+use App\Models\DailyPlan;
 use App\Models\Question;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 
 class PracticeQuestionController extends Controller
 {
@@ -34,10 +36,64 @@ class PracticeQuestionController extends Controller
             ->when($topicId, fn (Builder $query) => $query->where('topic_id', $topicId))
             ->latest()
             ->limit(30)
-            ->get()
-            ->map(fn (Question $question) => $this->present($question));
+            ->get();
 
-        return $this->success($questions, 'Practice questions retrieved successfully');
+        // Questions the AI generated for this student's own plan come first.
+        // They are drafts, which the bank-wide rules above rightly refuse, so
+        // they are reached through their assignment to the plan instead — the
+        // same way a Smart Group's practice exam reaches its questions.
+        $planQuestions = $this->planAssignedQuestions($request);
+
+        $presented = $planQuestions
+            ->concat($questions->reject(fn (Question $q) => $planQuestions->contains('id', $q->id)))
+            ->map(fn (Question $question) => $this->present($question))
+            ->values();
+
+        return $this->success($presented, 'Practice questions retrieved successfully');
+    }
+
+    /**
+     * The AI-generated practice set attached to one of this student's own
+     * plans. An unknown or someone else's plan simply contributes nothing.
+     *
+     * @return \Illuminate\Support\Collection<int, Question>
+     */
+    private function planAssignedQuestions(Request $request): Collection
+    {
+        $planId = $request->query('plan_id');
+        if (! $planId) {
+            return collect();
+        }
+
+        $student = $request->user()?->resolveStudentProfile();
+        if (! $student) {
+            return collect();
+        }
+
+        $plan = DailyPlan::query()
+            ->where('id', $planId)
+            ->where('student_id', $student->id)
+            ->first();
+
+        if (! $plan) {
+            return collect();
+        }
+
+        $topicId = $request->query('topic_id');
+
+        return $plan->practiceQuestions()
+            ->where('type', QuestionType::SINGLE_CHOICE->value)
+            ->whereNotNull('content')
+            ->where('content', '!=', '')
+            ->whereNotNull('options')
+            // A plan item sends its own topic; when it does, the set is narrowed
+            // to it rather than showing the whole day's practice at once.
+            ->when($topicId, fn (Builder $query) => $query->where(
+                fn (Builder $q) => $q->where('questions.topic_id', $topicId)->orWhereNull('questions.topic_id'),
+            ))
+            ->with('topic:id,name')
+            ->limit(30)
+            ->get();
     }
 
     /**
@@ -49,9 +105,14 @@ class PracticeQuestionController extends Controller
      * fish for the answer of a question that was never offered for practice
      * in the first place.
      */
-    public function reveal(Question $question): JsonResponse
+    public function reveal(Request $request, Question $question): JsonResponse
     {
-        $eligible = $this->practiceQuery()->whereKey($question->id)->first();
+        $eligible = $this->practiceQuery()->whereKey($question->id)->first()
+            // Or a draft the AI generated for one of this student's own plans:
+            // index() can now serve those, so reveal has to recognise them too,
+            // or checking an answer on one would 404.
+            ?? $this->planAssignedQuestions($request)->firstWhere('id', $question->id);
+
         abort_unless($eligible, 404);
 
         $correct = $eligible->correct_answer['correct'] ?? null;
