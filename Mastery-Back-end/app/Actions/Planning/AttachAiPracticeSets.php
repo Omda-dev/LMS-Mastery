@@ -8,6 +8,8 @@ use App\Enums\QuestionStatus;
 use App\Enums\QuestionType;
 use App\Models\DailyPlan;
 use App\Models\Question;
+use App\Models\Topic;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
 /**
@@ -35,6 +37,8 @@ class AttachAiPracticeSets
     public function handle(DailyPlan $plan, array $practiceSets, ?int $createdBy = null): int
     {
         $attachments = [];
+        $topicsByPriority = $this->topicsByPriority($plan);
+        $fallbackTopicId = $topicsByPriority->first();
 
         foreach ($practiceSets as $set) {
             if (! is_array($set)) {
@@ -44,12 +48,18 @@ class AttachAiPracticeSets
             $priority = isset($set['priority']) ? (int) $set['priority'] : null;
             $position = 0;
 
+            // The set is generated for a priority tier, and the plan's items
+            // carry that same priority — so the tier names the topic. Without
+            // it the question is stored with no topic at all, and Practice
+            // opened from a plan item filters it straight back out.
+            $setTopicId = ($priority !== null ? $topicsByPriority->get($priority) : null) ?? $fallbackTopicId;
+
             foreach ($set['questions'] ?? [] as $raw) {
                 if (! is_array($raw) || blank($raw['question_text'] ?? null)) {
                     continue;
                 }
 
-                $question = $this->store($raw, $createdBy);
+                $question = $this->store($raw, $createdBy, $setTopicId);
 
                 $attachments[$question->id] = [
                     'priority' => $priority,
@@ -69,38 +79,68 @@ class AttachAiPracticeSets
         return count($attachments);
     }
 
+    /**
+     * Which topic each priority tier of this plan is about.
+     *
+     * @return \Illuminate\Support\Collection<int, string>
+     */
+    private function topicsByPriority(DailyPlan $plan): Collection
+    {
+        return $plan->items()
+            ->whereNotNull('topic_id')
+            ->orderBy('priority')
+            ->get(['priority', 'topic_id'])
+            ->groupBy(fn ($item) => (int) ($item->priority ?? 0))
+            ->map(fn ($group) => (string) $group->first()->topic_id);
+    }
+
     /** @param array<string, mixed> $raw */
-    private function store(array $raw, ?int $createdBy): Question
+    private function store(array $raw, ?int $createdBy, ?string $topicId): Question
     {
         $rawType = strtolower((string) ($raw['question_type'] ?? $raw['type'] ?? 'single_choice'));
         $answer = $raw['correct_answer'] ?? $raw['answer'] ?? null;
 
+        // The AI's own topic_id is honoured when it names a topic that exists;
+        // anything else it invents is ignored in favour of the plan's.
+        $claimed = $raw['topic_id'] ?? null;
+        if ($claimed && Str::isUuid($claimed) && Topic::whereKey($claimed)->exists()) {
+            $topicId = (string) $claimed;
+        }
+
+        $attributes = [
+            'content' => $raw['question_text'],
+            'type' => match ($rawType) {
+                'mcq', 'single_choice' => QuestionType::SINGLE_CHOICE->value,
+                'multiple_response' => QuestionType::MULTIPLE_RESPONSE->value,
+                'true_false' => QuestionType::TRUE_FALSE->value,
+                'code', 'coding' => QuestionType::CODE->value,
+                default => QuestionType::SINGLE_CHOICE->value,
+            },
+            'difficulty' => match (strtolower((string) ($raw['difficulty'] ?? 'medium'))) {
+                'easy' => QuestionDifficulty::EASY->value,
+                'hard' => QuestionDifficulty::HARD->value,
+                default => QuestionDifficulty::MEDIUM->value,
+            },
+            'options' => $raw['options'] ?? null,
+            'correct_answer' => is_array($answer) ? $answer : ['correct' => $answer],
+            'explanation' => $raw['explanation'] ?? null,
+            'mark' => isset($raw['mark']) ? (float) $raw['mark'] : 1.0,
+            'default_points' => isset($raw['mark']) ? (float) $raw['mark'] : 1.0,
+            'source' => QuestionSource::AI->value,
+            'status' => QuestionStatus::DRAFT->value,
+            'language' => 'en',
+            'created_by' => $createdBy,
+        ];
+
+        // Only when we resolved one: a question reused by a later plan keeps
+        // the topic it already had rather than being blanked.
+        if ($topicId !== null) {
+            $attributes['topic_id'] = $topicId;
+        }
+
         return Question::updateOrCreate(
             ['ai_question_id' => $raw['ai_question_id'] ?? $raw['id'] ?? (string) Str::uuid()],
-            [
-                'content' => $raw['question_text'],
-                'type' => match ($rawType) {
-                    'mcq', 'single_choice' => QuestionType::SINGLE_CHOICE->value,
-                    'multiple_response' => QuestionType::MULTIPLE_RESPONSE->value,
-                    'true_false' => QuestionType::TRUE_FALSE->value,
-                    'code', 'coding' => QuestionType::CODE->value,
-                    default => QuestionType::SINGLE_CHOICE->value,
-                },
-                'difficulty' => match (strtolower((string) ($raw['difficulty'] ?? 'medium'))) {
-                    'easy' => QuestionDifficulty::EASY->value,
-                    'hard' => QuestionDifficulty::HARD->value,
-                    default => QuestionDifficulty::MEDIUM->value,
-                },
-                'options' => $raw['options'] ?? null,
-                'correct_answer' => is_array($answer) ? $answer : ['correct' => $answer],
-                'explanation' => $raw['explanation'] ?? null,
-                'mark' => isset($raw['mark']) ? (float) $raw['mark'] : 1.0,
-                'default_points' => isset($raw['mark']) ? (float) $raw['mark'] : 1.0,
-                'source' => QuestionSource::AI->value,
-                'status' => QuestionStatus::DRAFT->value,
-                'language' => 'en',
-                'created_by' => $createdBy,
-            ],
+            $attributes,
         );
     }
 }
