@@ -59,6 +59,7 @@ class PracticeQuestionController extends Controller
         return $this->success([
             'id' => $eligible->id,
             'answer' => array_search($correct, $eligible->options ?? [], true),
+            'explanation' => $eligible->explanation,
         ], 'Practice answer revealed successfully');
     }
 
@@ -67,6 +68,9 @@ class PracticeQuestionController extends Controller
         return Question::query()
             ->eligibleForPractice()
             ->where('type', QuestionType::SINGLE_CHOICE->value)
+            ->whereNotNull('content')
+            ->where('content', '!=', '')
+            ->whereNotNull('options')
             ->with('topic:id,name');
     }
 

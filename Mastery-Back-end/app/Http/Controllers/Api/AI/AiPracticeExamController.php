@@ -42,7 +42,7 @@ class AiPracticeExamController extends Controller
 
             $rawTopicId = $q['topic_id'] ?? $q['module_id'] ?? null;
             $topicId = null;
-            if ($rawTopicId && \App\Models\Topic::where('id', $rawTopicId)->exists()) {
+            if ($rawTopicId && Str::isUuid($rawTopicId) && \App\Models\Topic::where('id', $rawTopicId)->exists()) {
                 $topicId = $rawTopicId;
             }
 
