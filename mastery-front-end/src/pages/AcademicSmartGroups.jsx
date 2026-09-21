@@ -15,6 +15,7 @@ export default function AcademicSmartGroups() {
   const [scopeStudents, setScopeStudents] = useState([])
   const [studentQuery, setStudentQuery] = useState('')
   const [studentsLoading, setStudentsLoading] = useState(false)
+  const [statusTab, setStatusTab] = useState('all')
   const [rejecting, setRejecting] = useState(null)
   const [rejectionNote, setRejectionNote] = useState('')
 
@@ -95,11 +96,14 @@ export default function AcademicSmartGroups() {
 
   const pending = items.filter((group) => group.status === 'pending_approval')
   const active = items.filter((group) => group.status === 'active')
+  const rejected = items.filter((group) => group.status === 'rejected')
 
   const q = query.trim().toLowerCase()
-  const filtered = q
-    ? items.filter((group) => `${group.name || ''} ${creatorName(group)}`.toLowerCase().includes(q))
-    : items
+  const filtered = items.filter((group) => {
+    if (statusTab !== 'all' && group.status !== statusTab) return false
+    if (!q) return true
+    return `${group.name || ''} ${creatorName(group)}`.toLowerCase().includes(q)
+  })
 
   const selectedStudentIds = new Set((editing?.memberships || []).map((membership) => membership.student_id))
   const matchingScopeStudents = scopeStudents.filter((student) => {
@@ -111,12 +115,51 @@ export default function AcademicSmartGroups() {
     <PageIntro title="Smart Group" description="Review Instructor or AI proposals. Only approved groups can guide a student’s practice and revision." />
     {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
     <div className="mb-6 grid gap-4 sm:grid-cols-3">
-      <StatCard icon={ShieldCheck} label="Awaiting approval" value={loading ? '…' : String(pending.length)} hint="Academic decision required" tone="amber" />
-      <StatCard icon={Layers3} label="Active groups" value={loading ? '…' : String(active.length)} hint="Visible to students" tone="mint" />
-      <StatCard icon={Layers3} label="All proposals" value={loading ? '…' : String(items.length)} hint="Instructor + AI source" tone="violet" />
+      <button type="button" onClick={() => setStatusTab('pending_approval')} className="text-left transition hover:opacity-90">
+        <StatCard icon={ShieldCheck} label="Awaiting approval" value={loading ? '…' : String(pending.length)} hint="Academic decision required" tone="amber" />
+      </button>
+      <button type="button" onClick={() => setStatusTab('active')} className="text-left transition hover:opacity-90">
+        <StatCard icon={Layers3} label="Active groups" value={loading ? '…' : String(active.length)} hint="Visible to students" tone="mint" />
+      </button>
+      <button type="button" onClick={() => setStatusTab('all')} className="text-left transition hover:opacity-90">
+        <StatCard icon={Layers3} label="All proposals" value={loading ? '…' : String(items.length)} hint="Instructor + AI source" tone="violet" />
+      </button>
     </div>
     <Panel>
       <SectionHeader title="Review queue" subtitle="The instructor, source, topic, reason and matching students are visible before approval." />
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 pt-4 sm:px-6">
+        <button
+          type="button"
+          onClick={() => setStatusTab('all')}
+          className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${statusTab === 'all' ? 'bg-ink-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+        >
+          All proposals ({items.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setStatusTab('pending_approval')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${statusTab === 'pending_approval' ? 'bg-amber-100 text-amber-900 ring-2 ring-amber-400/50' : 'text-slate-600 hover:bg-slate-100'}`}
+        >
+          <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[10px] font-black">{pending.length}</span>
+          Pending Approval
+        </button>
+        <button
+          type="button"
+          onClick={() => setStatusTab('active')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${statusTab === 'active' ? 'bg-mint-100 text-mint-900 ring-2 ring-mint-400/50' : 'text-slate-600 hover:bg-slate-100'}`}
+        >
+          <span className="rounded-full bg-mint-200/80 px-2 py-0.5 text-[10px] font-black">{active.length}</span>
+          Active
+        </button>
+        <button
+          type="button"
+          onClick={() => setStatusTab('rejected')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${statusTab === 'rejected' ? 'bg-rose-100 text-rose-900 ring-2 ring-rose-400/50' : 'text-slate-600 hover:bg-slate-100'}`}
+        >
+          <span className="rounded-full bg-rose-200/80 px-2 py-0.5 text-[10px] font-black">{rejected.length}</span>
+          Rejected
+        </button>
+      </div>
       {editing && (
         <div className="mx-5 mt-5 overflow-hidden rounded-2xl border border-amber-200 bg-white shadow-sm sm:mx-6">
           <div className="flex items-start justify-between gap-3">
@@ -189,6 +232,29 @@ export default function AcademicSmartGroups() {
                 <dt className="font-bold text-slate-500">Selected students</dt>
                 <dd className="mt-1 font-semibold text-ink-950">{group.members_count || 0}</dd>
               </div>
+              {!!group.rules?.length && (
+                <div>
+                  <dt className="font-bold text-slate-500">Automated rules</dt>
+                  <dd className="mt-1.5 space-y-1.5">
+                    {group.rules.map((rule) => {
+                      const conditions = rule.rule_definition?.conditions || []
+                      const op = rule.rule_definition?.operator || 'AND'
+                      return (
+                        <div key={rule.id} className="flex flex-wrap items-center gap-1.5">
+                          {conditions.map((c, i) => (
+                            <span key={i} className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                              <span className="font-bold">{c.field}</span>
+                              <span className="font-semibold text-amber-600">{c.operator}</span>
+                              <span>{String(c.value)}</span>
+                              {i < conditions.length - 1 && <span className="ml-1 text-[9px] font-bold uppercase text-amber-500">{op}</span>}
+                            </span>
+                          ))}
+                        </div>
+                      )
+                    })}
+                  </dd>
+                </div>
+              )}
               {!!group.memberships?.length && (
                 <div>
                   <dt className="font-bold text-slate-500">Students included</dt>
