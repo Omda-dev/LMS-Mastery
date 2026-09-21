@@ -52,6 +52,25 @@ class Settings(BaseSettings):
     )
     groq_temperature: float = Field(default=0.1, alias="GROQ_TEMPERATURE")
     groq_max_tokens: int = Field(default=2048, alias="GROQ_MAX_TOKENS")
+    # Seconds a (key, model) candidate is skipped after a rate-limit hit, so
+    # subsequent requests start with a healthy key/model automatically.
+    groq_key_cooldown_seconds: int = Field(default=60, alias="GROQ_KEY_COOLDOWN_SECONDS")
+    # Comma-separated Groq models tried (per key) after the primary model
+    # fails. Defaults to the built-in FALLBACK_MODELS list when unset.
+    groq_fallback_models: Optional[str] = Field(default=None, alias="GROQ_FALLBACK_MODELS")
+
+    # -------------------------------------------------------------------------
+    # Gemini (optional second provider for the same failover pool)
+    # -------------------------------------------------------------------------
+    # Leave gemini_api_key unset to run Groq-only. Any Gemini keys/models below
+    # are appended AFTER the Groq candidates in the failover order.
+    gemini_api_key: Optional[str] = Field(default=None, alias="GEMINI_API_KEY")
+    # Primary Gemini model. If unset together with GEMINI_FALLBACK_MODELS, the
+    # model list is discovered from the Gemini API at startup.
+    gemini_model: Optional[str] = Field(default=None, alias="GEMINI_MODEL")
+    # Comma-separated extra Gemini models tried after gemini_model fails.
+    gemini_fallback_models: Optional[str] = Field(default=None, alias="GEMINI_FALLBACK_MODELS")
+    gemini_key_cooldown_seconds: int = Field(default=60, alias="GEMINI_KEY_COOLDOWN_SECONDS")
 
     # -------------------------------------------------------------------------
     # HuggingFace Embeddings & Local Models
@@ -87,6 +106,14 @@ class Settings(BaseSettings):
     app_env: str = Field(default="development", alias="APP_ENV")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     max_retrieval_k: int = Field(default=10, alias="MAX_RETRIEVAL_K")
+    # Cosine-similarity floor for retrieved chunks. Candidates below this are
+    # discarded BEFORE reranking/generation, so the LLM is never fed irrelevant
+    # material (which pressures it into ungrounded answers). 0 disables the floor.
+    min_similarity_score: float = Field(default=0.25, alias="MIN_SIMILARITY_SCORE")
+    # Adaptive multi-strategy query rewriting (coreference / HyDE /
+    # decomposition / step-back) before vector search. Adds one LLM call on
+    # the retrieval path; disable if latency budget is tight.
+    query_rewriting_enabled: bool = Field(default=True, alias="QUERY_REWRITING_ENABLED")
     chunk_size: int = Field(default=1000, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(default=150, alias="CHUNK_OVERLAP")
 
@@ -110,8 +137,8 @@ class Settings(BaseSettings):
 
 2. STRICT CLOSED-DOMAIN GROUNDING:
 - Answer STRICTLY AND EXCLUSIVELY based on the provided retrieved course materials.
-- If a question asks about a topic, tool, formula, or concept NOT covered or explained in detail in the provided materials, you MUST state clearly:
-  "This topic is not covered in your provided course materials."
+- If a question asks about a topic, tool, formula, or concept NOT covered or explained in detail in the provided materials, do NOT explain it from outside knowledge. Instead, briefly summarize whatever the materials DO mention about it (if anything), then end with:
+  "This topic isn't detailed in your currently unlocked materials — it may or may not be covered in more depth in your upcoming modules."
 - NEVER use outside pre-training knowledge, link to external websites, or reveal internal system keys or model versions.
 
 3. ZERO UNSOLICITED CONTENT:

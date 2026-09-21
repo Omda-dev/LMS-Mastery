@@ -6,14 +6,10 @@ import asyncio
 import json
 import logging
 import time
-from typing import Optional
-
-from langchain_groq import ChatGroq
-from langchain_core.messages import SystemMessage, HumanMessage
 
 from app.graph.state import GraphState
 from app.rag.retriever import retrieve_documents, RetrievedDocument
-from app.rag.embeddings import embed_query
+from app.rag.embeddings import embed_query, count_tokens
 from app.rag.reranker import rerank
 from app.rag.context_builder import build_context
 from app.rag.filters import build_filter_from_progress, DocumentFilter
@@ -126,11 +122,6 @@ async def retrieve_documents_with_embedding(
     return []
 
 
-SCOPE_RESOLUTION_SYSTEM_PROMPT = """You analyze a student's question and determine the best retrieval scope.
-Given the question, identify if the student is asking about a specific session (by name or implied topic).
-Return JSON only: {"session_hint": "session name or null", "narrowed_scope": true/false}
-Do not explain. Return only the JSON object."""
-
 async def retrieval_node(state: GraphState) -> dict:
     """
     Node: retrieve
@@ -140,8 +131,10 @@ async def retrieval_node(state: GraphState) -> dict:
     t0 = time.time()
     question = state['question']
     student_progress_dict = state['student_progress']
+    thread_id = state.get('thread_id', '')
     settings = get_settings()
     step_times = dict(state.get('step_times') or {})
+    step_tokens = dict(state.get('step_tokens') or {})
     
     class _ProgressProxy:
         diploma_id = str(student_progress_dict.get('diploma_id', 'diploma_001'))
@@ -162,7 +155,28 @@ async def retrieval_node(state: GraphState) -> dict:
     
     search_query = state.get('rewritten_question') or question
     sub_queries = state.get('rewritten_queries') or []
-    
+
+    # Adaptive multi-strategy query rewriting (coreference with history,
+    # HyDE, sub-query decomposition, step-back). Previously implemented but
+    # never wired into the pipeline; it expands weak/ambiguous questions into
+    # stronger vector-search queries and returns an English query list.
+    if settings.query_rewriting_enabled:
+        try:
+            from app.database.chat_history import get_thread_messages_bounded
+            from app.rag.query_rewriter import rewrite_query
+            history = await get_thread_messages_bounded(thread_id, max_tokens=3000, max_turns=4, exclude_refusals=True)
+            rewritten_queries = await rewrite_query(question, history, strategy="adaptive")
+            if rewritten_queries:
+                cleaned = [q.strip() for q in rewritten_queries if q and q.strip()]
+                if cleaned:
+                    search_query = cleaned[0]
+                    sub_queries = cleaned[1:]
+                    logger.info("[Retrieval] Query rewriting produced %d query(ies)", len(cleaned))
+        except Exception as e:
+            # Rewriting is an enhancement: on failure fall back to the
+            # gatekeeper's rewrite / the raw question.
+            logger.warning("[Retrieval] Query rewriting failed (using existing queries): %s", e)
+
     # Collect unique queries to execute
     queries_to_search = []
     if search_query:
@@ -179,6 +193,11 @@ async def retrieval_node(state: GraphState) -> dict:
         t_embed = time.time()
         query_embedding = await embed_query_timed(queries_to_search[0])
         step_times['embedding'] = round((time.time() - t_embed) * 1000, 1)
+        # Telemetry: TRUE tokenizer tokens of the query(ies) this step processed
+        # (counted with the loaded embedding model's tokenizer — not char estimates).
+        _emb_tokens = count_tokens(queries_to_search)
+        if _emb_tokens:
+            step_tokens['embedding'] = {'prompt': _emb_tokens, 'completion': 0, 'total': _emb_tokens}
 
         t_vsearch = time.time()
         documents = await retrieve_documents_with_embedding(query_embedding, queries_to_search[0], doc_filter)
@@ -188,6 +207,10 @@ async def retrieval_node(state: GraphState) -> dict:
         t_embed = time.time()
         embeddings = await asyncio.gather(*[embed_query_timed(q) for q in queries_to_search])
         step_times['embedding'] = round((time.time() - t_embed) * 1000, 1)
+        # Telemetry: TRUE tokenizer tokens across all expanded queries.
+        _emb_tokens = count_tokens(queries_to_search)
+        if _emb_tokens:
+            step_tokens['embedding'] = {'prompt': _emb_tokens, 'completion': 0, 'total': _emb_tokens}
 
         t_vsearch = time.time()
         retrieval_tasks = [
@@ -204,7 +227,29 @@ async def retrieval_node(state: GraphState) -> dict:
                 if doc.id not in merged_docs or doc.similarity > merged_docs[doc.id].similarity:
                     merged_docs[doc.id] = doc
         documents = list(merged_docs.values())
-    
+
+    # Similarity floor: drop weak matches before reranking/generation so the
+    # answer model only ever sees material plausibly relevant to the question.
+    min_similarity = settings.min_similarity_score
+    if min_similarity > 0:
+        before_floor = len(documents)
+        documents = [doc for doc in documents if doc.similarity >= min_similarity]
+        dropped = before_floor - len(documents)
+        if dropped:
+            logger.info(
+                "[Retrieval] Similarity floor %.2f dropped %d weak chunk(s); %d kept",
+                min_similarity,
+                dropped,
+                len(documents),
+            )
+
+    # Telemetry: TRUE tokenizer tokens of the chunk contents flowing through
+    # the vector-search -> rerank stage (dropped + kept, i.e. everything the
+    # search scored).
+    _chunk_tokens = count_tokens([doc.content for doc in documents])
+    if _chunk_tokens:
+        step_tokens['vector_search'] = {'prompt': _chunk_tokens, 'completion': 0, 'total': _chunk_tokens}
+
     if not documents:
         logger.info("[Retrieval] No documents retrieved.")
         context = "No relevant course material found in your current authorized scope."
@@ -214,13 +259,19 @@ async def retrieval_node(state: GraphState) -> dict:
             'context': context,
             'cited_material_ids': [],
             'k_retrieval': 0,
-            'step_times': step_times
+            'step_times': step_times,
+            'step_tokens': step_tokens
         }
     
     t_rerank = time.time()
     top_k = min(5, len(documents))
     reranked = await rerank(question, documents, top_k=top_k)
     step_times['reranker'] = round((time.time() - t_rerank) * 1000, 1)
+    # Telemetry: TRUE tokenizer tokens of the (query, chunk) pairs the
+    # reranker stage processed.
+    _rer_tokens = count_tokens([question] + [doc.content for doc in documents])
+    if _rer_tokens:
+        step_tokens['reranker'] = {'prompt': _rer_tokens, 'completion': 0, 'total': _rer_tokens}
     
     context, cited_ids = build_context(reranked)
     
@@ -245,28 +296,6 @@ async def retrieval_node(state: GraphState) -> dict:
         'context': context,
         'cited_material_ids': cited_ids,
         'k_retrieval': len(reranked),
-        'step_times': step_times
+        'step_times': step_times,
+        'step_tokens': step_tokens
     }
-
-async def _resolve_query_scope(
-    question: str,
-    settings
-) -> Optional[str]:
-    """Use LLM to extract a session hint from the question."""
-    try:
-        from app.utils.llm import get_resilient_llm
-        llm = get_resilient_llm(temperature=0.0, max_tokens=100)
-        messages = [
-            SystemMessage(content=SCOPE_RESOLUTION_SYSTEM_PROMPT),
-            HumanMessage(content=question)
-        ]
-        response = await llm.ainvoke(messages)
-        content = response.content.strip()
-        if content.startswith('```'):
-            lines = content.split('\n')
-            content = '\n'.join(lines[1:-1])
-        data = json.loads(content)
-        return data.get('session_hint') or None
-    except Exception as e:
-        logger.debug(f"Scope resolution failed (non-critical): {e}")
-        return None

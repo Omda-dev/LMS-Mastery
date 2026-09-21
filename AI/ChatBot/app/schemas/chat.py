@@ -49,9 +49,15 @@ class ChatRequest(BaseModel):
         "extra": "ignore",
         "json_schema_extra": {
             "example": {
-                "message": "what is llm?"
+                "message": "what is llm?",
+                "student_id": "3f1c2b0a-9d4e-4f5a-8b7c-1e2d3f4a5b6c",
+                "thread_id": "30638b8b-35ca-4257-9ab9-ef07acb0550b",
+                "group_id": "group_001",
+                "diploma_id": "ai",
+                "group_name": "group_001",
+                "diploma_name": "AI",
             }
-        }
+        },
     }
 
 

@@ -14,8 +14,14 @@ from typing import Optional
 def _normalize_text(text: str) -> str:
     """Strip common punctuation, diacritics, and normalize whitespace."""
     t = text.lower().strip()
-    # Remove standard punctuation
-    t = re.sub(r"[?!.,;:_\-—~`\"'(){}\[\]/\\*^%$#@!+=<>|]+", " ", t)
+    # Join contractions instead of splitting them: "what's" -> "whats".
+    # (Letting the punctuation class below strip the apostrophe would produce
+    # "what s", which no pattern can match.)
+    t = t.replace("\u2019", "").replace("\u2018", "").replace("'", "")
+    # Remove standard punctuation — including the Arabic question mark (؟)
+    # and Arabic comma (،), which otherwise survive and break anchored
+    # pattern matches like "اشرحلى اكتلر؟".
+    t = re.sub(r"[?!.,;:_\-—~`\"(){}\[\]/\\*^%$#@!+=<>|؟،]+", " ", t)
     # Remove Arabic tashkeel / diacritics
     t = re.sub(r"[\u064B-\u065F\u0670]", "", t)
     # Normalize Arabic alef forms (أ, إ, آ -> ا) and taa marbuta (ة -> ه)
@@ -121,6 +127,11 @@ def _is_arabic(text: str) -> bool:
     return bool(re.search(r"[\u0600-\u06FF]", text))
 
 
+def is_arabic(text: str) -> bool:
+    """Public wrapper — used by other modules (e.g. the generation language directive)."""
+    return _is_arabic(text)
+
+
 # ---------------------------------------------------------------------------
 # Public Matcher Function
 # ---------------------------------------------------------------------------
@@ -178,3 +189,206 @@ def match_chitchat(question: str) -> Optional[str]:
             return _RESPONSES["farewell_ar"] if is_ar else _RESPONSES["farewell_en"]
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Conversation Recall ("what was my last message?")
+#
+# These questions are NOT chitchat: they ask about the conversation itself and
+# must be answered from stored thread history. Detecting them deterministically
+# lets the gatekeeper answer with 0 LLM tokens instead of the L2 classifier,
+# which otherwise deflects them with its identity template.
+# ---------------------------------------------------------------------------
+
+# Matched against _normalize_text output, so Arabic patterns are written in
+# normalized form (alef variants folded to ا, ة folded to ه).
+_RECALL_PATTERNS = [
+    # what/which was/is my/the [very] last|first|previous message|question
+    re.compile(r"\b(?:what|which)\s+(?:was|is|were)\s+(?:my|the)\s+(?:very\s+)?(?:last|first|previous|latest|earliest)\s+(?:message|question|prompt|query)\b", re.IGNORECASE),
+    # tell/show/repeat/read/quote me my/the last|first message|question
+    re.compile(r"\b(?:tell|show|repeat|read|quote)\s+(?:me\s+)?(?:my|the|that)\s+(?:very\s+)?(?:last|first|previous|latest|earliest)\s+(?:message|question|prompt|query)\b", re.IGNORECASE),
+    # bare noun-phrase: "my last message" / "the first question"
+    re.compile(r"^(?:my|the)\s+(?:very\s+)?(?:last|first|previous|latest|earliest)\s+(?:message|question|prompt|query)$", re.IGNORECASE),
+    # what did i ask/say/send/write/type
+    re.compile(r"\bwhat\s+did\s+i\s+(?:ask|say|send|write|type)\b", re.IGNORECASE),
+    # what did you say/reply/answer/respond
+    re.compile(r"\bwhat\s+did\s+you\s+(?:say|reply|answer|respond)\b", re.IGNORECASE),
+    # repeat your/that/the [last] reply|answer|response
+    re.compile(r"\brepeat\s+(?:your|the|that)\s+(?:last\s+)?(?:reply|answer|response|message)\b", re.IGNORECASE),
+    # where did we leave off
+    re.compile(r"\bwhere\s+(?:did\s+we|were\s+we)\s+(?:leave|stop|end)(?:\s+off)?\b", re.IGNORECASE),
+    # Arabic: ما رسالتي / ما كانت رسالتي / ايه اخر رساله / اول رساله ...
+    re.compile(r"\b(?:ما|ايه|شو|ايش)\s*(?:كانت|هي)?\s*(?:رسالتي|اسئلتي|سؤالي|الرساله|اخر\s*رساله|اول\s*رساله)\b"),
+    re.compile(r"\b(?:اخر|الاخيره)\s*(?:رساله|سؤال)\b"),
+    re.compile(r"\b(?:اول|الاولى)\s*(?:رساله|سؤال)\b"),
+    # Arabic: ماذا سالت / ايه قلت / ماذا كتبت
+    re.compile(r"\b(?:ماذا|ايه|ايش)\s*(?:سالت|قلت|كتبت)\b"),
+    # Arabic: فين توقفنا / اين وصلنا
+    re.compile(r"\b(?:فين|اين|وين)\s*(?:توقفنا|وصلنا|انتهينا)\b"),
+    # Arabic: كرر اخر رد / اعد الاجابه
+    re.compile(r"\b(?:كرر|اعيد)\s*(?:اخر\s*)?(?:رد|اجابه|رساله)\b"),
+    # Contracted/bare forms post-normalization: "whats last message", "what last message"
+    re.compile(r"\b(?:what|which)s?\s+(?:(?:my|the)\s+)?(?:very\s+)?(?:last|first|previous|latest|earliest)\s+(?:message|question|prompt|query)\b", re.IGNORECASE),
+    # Bare "what is/was my message|question" (no position word -> means the latest)
+    re.compile(r"\b(?:what|which)\s+(?:was|is|were)\s+(?:my|the)\s+(?:message|question|prompt|query)\b", re.IGNORECASE),
+    # Relative position: "my message after it/that", "the question after that"
+    re.compile(r"\b(?:my|the)\s+(?:message|question)\s+after\s+(?:it|that|this|the\s+last)\b", re.IGNORECASE),
+]
+
+_RECALL_EMPTY_EN = "This is the start of our conversation — I don't have any earlier messages yet."
+_RECALL_EMPTY_AR = "هذه بداية محادثتنا — لا توجد رسائل سابقة بعد."
+_RECALL_NO_REPLY_EN = "I hadn't replied to that yet."
+_RECALL_NO_REPLY_AR = "لم أرد على ذلك بعد."
+
+
+# Leading markdown decoration in quoted replies: inside a prose sentence the
+# frontend renderer can't turn "### Title" into a heading (it's no longer at
+# line start), so the hashes would print literally. Strip them from quotes.
+_LEADING_HEADING_RE = re.compile(r"^(?:\s*#{1,6}\s*)+")
+
+
+def _recall_truncate(text: str, limit: int) -> str:
+    """Collapse whitespace, drop leading heading markers, cap quoted length."""
+    collapsed = " ".join(str(text or "").split())
+    collapsed = _LEADING_HEADING_RE.sub("", collapsed).strip()
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[:limit].rstrip() + "…"
+
+
+def match_recall(question: str) -> Optional[tuple[str, str]]:
+    """
+    Detect conversation-recall questions ("what was my last message").
+
+    Returns (position, kind) where position is 'last'|'first' and kind is
+    'message'|'question'|'reply', or None when the question is not a recall.
+    Course-keyword questions and long questions are never recall — that keeps
+    material questions ('what was the last session about') on the RAG path.
+    """
+    if not question:
+        return None
+
+    normalized = _normalize_text(question)
+    if not normalized:
+        return None
+
+    # A recall question is short and never about course content.
+    words = set(normalized.split())
+    if words.intersection(_COURSE_CONTEXT_KEYWORDS):
+        return None
+    if len(words) > 8:
+        return None
+
+    for pattern in _RECALL_PATTERNS:
+        if pattern.search(normalized):
+            if re.search(r"\b(?:message|question)\s+after\s+(?:it|that|this)\b", normalized):
+                position = "after"
+            elif re.search(r"\b(?:first|earliest|اول|الاولى|الاول)\b", normalized):
+                position = "first"
+            else:
+                position = "last"
+            if re.search(r"\bwhat\s+did\s+you\s+(?:say|reply|answer|respond)\b", normalized) or re.search(r"\b(?:reply|answer|response|رد|اجابه)\b", normalized):
+                kind = "reply"
+            elif re.search(r"\b(?:question|prompt|query|سؤال|اسئله)\b", normalized):
+                kind = "question"
+            else:
+                kind = "message"
+            return (position, kind)
+
+    return None
+
+
+def compose_recall_answer(recall: tuple[str, str], turn: Optional[dict], question: str) -> str:
+    """
+    Build the recall reply from a stored turn ({'user', 'assistant'} dict).
+
+    Quotes the student's own words back — nothing is generated — so the answer
+    cannot hallucinate. Arabic detection runs off the original question.
+    """
+    position, kind = recall
+    arabic = _is_arabic(question)
+
+    # Relative position: "the message after my last one" is the turn currently
+    # being typed — not stored yet — so answer with the message just sent.
+    if position == "after":
+        current = _recall_truncate(question or "", 220)
+        if arabic:
+            return f"الرسالة التي بعد رسالتك الأخيرة هي التي أرسلتها الآن: “{current}”"
+        return f"The message after your last one is the one you just sent: “{current}”"
+
+    if not turn:
+        return _RECALL_EMPTY_AR if arabic else _RECALL_EMPTY_EN
+
+    user_text = _recall_truncate(turn.get("user") or "", 220)
+    assistant_text = _recall_truncate(turn.get("assistant") or "", 300)
+    pos_word = "الأولى" if (arabic and position == "first") else ("الأخيرة" if arabic else ("first" if position == "first" else "last"))
+
+    if kind == "reply":
+        if not assistant_text:
+            return _RECALL_NO_REPLY_AR if arabic else _RECALL_NO_REPLY_EN
+        if arabic:
+            return f"ردي {pos_word} كان: “{assistant_text}”"
+        return f"My {pos_word} reply was: “{assistant_text}”"
+
+    if arabic:
+        label = "سؤالك" if kind == "question" else "رسالتك"
+        answer = f"{label} {pos_word} كانت: “{user_text}”"
+        if assistant_text:
+            answer += f"\n\nوكان ردي: “{assistant_text}”"
+        return answer
+
+    label = "question" if kind == "question" else "message"
+    answer = f"Your {pos_word} {label} was: “{user_text}”"
+    if assistant_text:
+        answer += f"\n\nAnd I replied: “{assistant_text}”"
+    else:
+        answer += "\n\n(I hadn't replied to that yet.)"
+    return answer
+
+
+# ---------------------------------------------------------------------------
+# Bare continuation requests ("explain more" / "اشرحلى اكتتر؟")
+# ---------------------------------------------------------------------------
+
+# Tolerant Arabic "more" token: covers the correct spellings (اكتر / اكثر)
+# and the common transposed-lam typo (اكتلر) observed in production.
+_AR_MORE = r"(?:ا(ك)?(ت|ث)(ل)?ر|كتير|زياده)"
+
+_CONTINUATION_PATTERNS = [
+    # English — anchored, so phrases that carry their own topic
+    # ("explain more about transformers") never match and reach the L2
+    # classifier intact.
+    re.compile(r"^(can|could|would|will)\s+you\s+(please\s+)?(explain|elaborate|expand|clarify|describe)\s*(it|that|this|them)?\s*(more|further|again|in\s+more\s+detail|deeper|some\s+more)?\s*(please\s*)?$", re.IGNORECASE),
+    re.compile(r"^(please\s+)?(explain|elaborate|expand|clarify|describe)\s*(it|that|this|them)?\s*(more|further|again|in\s+more\s+detail|deeper|some\s+more)?\s*(please\s*)?$", re.IGNORECASE),
+    re.compile(r"^(tell|talk)\s+me\s+more(\s+about\s+(it|that|this|them))?$", re.IGNORECASE),
+    re.compile(r"^(more|more\s+details?|more\s+info(rmation)?|further\s+details?)(\s+please)?$", re.IGNORECASE),
+    re.compile(r"^(go\s+on|continue|keep\s+going|keep\s+on|carry\s+on|what\s+else|anything\s+else|and\s+then|say\s+more|give\s+me\s+more|i\s+(need|want)\s+more(\s+details?)?)(\s+please)?$", re.IGNORECASE),
+    re.compile(r"^(more\s+in\s+(depth|detail)|in\s+more\s+(depth|detail)|deeper)$", re.IGNORECASE),
+    # Arabic (post-normalization: أإآ -> ا, ة -> ه, diacritics stripped)
+    re.compile(rf"^(اشرح|وضح|فسر)\s*(لى|لي)?\s*({_AR_MORE}|تاني|مره تانيه|بوضوح)?$"),
+    re.compile(rf"^(زودني|زود|زيدني|زيد)\s*(ني)?\s*({_AR_MORE})?$"),
+    re.compile(rf"^(كمل|اكمل|واصل|دخل)(\s+({_AR_MORE}))?$"),
+    re.compile(rf"^(عايز|عاوز|ابغى|ابي|اريد|بدي)\s+({_AR_MORE}|تفاصيل|معلومات)(\s+({_AR_MORE}))?$"),
+    re.compile(rf"^(تفاصيل|معلومات)\s+({_AR_MORE})$"),
+    re.compile(rf"^({_AR_MORE})$"),
+    re.compile(r"^(ايه بعد كده|وبعدين|و بعدين|طيب و بعدين|طيب بعدين)$"),
+]
+
+
+def match_continuation(question: str) -> bool:
+    """
+    Detect a BARE continuation request ("explain more", "اشرحلى اكتلر؟").
+
+    Bare continuations carry no topic of their own — they mean "keep going on
+    whatever we were just discussing". Anchored patterns plus a word cap keep
+    topic-bearing phrases ("explain more about transformers") unmatched so
+    they reach the L2 classifier intact.
+    """
+    if not question:
+        return False
+    normalized = _normalize_text(question)
+    if not normalized:
+        return False
+    if len(normalized.split()) > 8:
+        return False
+    return any(pattern.search(normalized) for pattern in _CONTINUATION_PATTERNS)
