@@ -173,6 +173,18 @@ class DailyPlanValidator
                 }
             }
 
+            // Every item must be anchored to something the backend put in the
+            // context: an eligible session, or a topic that resolved above. An
+            // item with neither names no work — it reaches the student as a
+            // duration with a heading, and "Open" leads nowhere. Filler that
+            // exactly fills the day's capacity is the usual shape of it, and it
+            // used to pass because the session checks above are skipped
+            // entirely when session_id is null.
+            if ($sessionId === null && $topicId === null) {
+                $errors[] = "Item at index {$idx} names neither an eligible session nor a known topic.";
+                continue;
+            }
+
             $totalMinutes += $estimatedMinutes;
 
             $validatedItems[] = [
