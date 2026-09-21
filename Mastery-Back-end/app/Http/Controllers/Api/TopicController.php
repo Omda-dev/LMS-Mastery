@@ -26,8 +26,7 @@ class TopicController extends Controller
         Gate::authorize('viewAny', Topic::class);
 
         $topics = Topic::query()
-            ->active()
-            ->leafTopics()
+            ->operational()
             ->when($request->filled('diploma_node_id'), fn ($query) => $query->where('diploma_node_id', $request->string('diploma_node_id')->value()))
             ->ordered()
             ->get();
@@ -70,7 +69,7 @@ class TopicController extends Controller
             'parent_topic_id' => $parent?->id,
             'name' => $validated['name'],
             'kind' => $validated['kind'],
-            'status' => Topic::STATUS_ACTIVE,
+            'status' => $validated['kind'] === Topic::KIND_GROUP ? Topic::STATUS_UPCOMING : Topic::STATUS_ACTIVE,
             'display_order' => $validated['display_order'] ?? 0,
         ]);
 
@@ -84,7 +83,7 @@ class TopicController extends Controller
         $parentId = array_key_exists('parent_topic_id', $validated)
             ? $validated['parent_topic_id']
             : $topic->parent_topic_id;
-        $parent = $this->validatedParent($parentId, $topic->diploma, $topic->kind);
+        $parent = $this->validatedParent($parentId, $topic->diploma, $topic->kind, $topic);
         $name = $validated['name'] ?? $topic->name;
         $this->ensureUniqueName($name, $topic->diploma_node_id, $parent?->id, $topic->kind, $topic->id);
 
@@ -132,7 +131,43 @@ class TopicController extends Controller
     public function destroy(Topic $topic): JsonResponse
     {
         Gate::authorize('delete', $topic);
-        $references = $this->referenceSummary($topic);
+
+        if ($topic->kind === Topic::KIND_GROUP) {
+            $children = $topic->children()->get();
+            foreach ($children as $child) {
+                $childReferences = $this->usageReferences($child);
+                if (array_sum($childReferences) > 0) {
+                    return $this->deletionRefused($child, $childReferences);
+                }
+            }
+
+            $groupReferences = $this->usageReferences($topic);
+            if (array_sum($groupReferences) > 0) {
+                return $this->deletionRefused($topic, $groupReferences);
+            }
+
+            $deleted = ['id' => $topic->id, 'name' => $topic->name, 'kind' => $topic->kind];
+
+            try {
+                DB::transaction(function () use ($children, $topic) {
+                    foreach ($children as $child) {
+                        $child->delete();
+                    }
+                    $topic->delete();
+                });
+            } catch (QueryException $exception) {
+                Log::error('Topic group delete blocked by database references', [
+                    'topic_id' => $topic->id,
+                    'exception' => $exception,
+                ]);
+
+                return $this->deletionRefused($topic, $this->referenceSummary($topic));
+            }
+
+            return $this->success($deleted, 'Topic group deleted successfully');
+        }
+
+        $references = $this->usageReferences($topic);
 
         if (array_sum($references) > 0) {
             return $this->deletionRefused($topic, $references);
@@ -158,6 +193,13 @@ class TopicController extends Controller
     {
         Gate::authorize('retire', $topic);
 
+        if ($topic->kind === Topic::KIND_GROUP && $topic->status === Topic::STATUS_UPCOMING) {
+            return response()->json([
+                'message' => 'Activate this topic group before retiring it.',
+                'code' => 'upcoming_group_not_retired',
+            ], 409);
+        }
+
         if ($topic->kind === Topic::KIND_GROUP && $topic->children()->active()->exists()) {
             return response()->json([
                 'message' => 'Retire or move the active topics in this group first.',
@@ -178,6 +220,13 @@ class TopicController extends Controller
     {
         Gate::authorize('reactivate', $topic);
 
+        if ($topic->status === Topic::STATUS_UPCOMING) {
+            return response()->json([
+                'message' => 'Activate this upcoming topic group instead of reactivating it.',
+                'code' => 'upcoming_group_use_activate',
+            ], 409);
+        }
+
         if ($topic->kind === Topic::KIND_TOPIC && (! $topic->parent || $topic->parent->status !== Topic::STATUS_ACTIVE)) {
             return response()->json([
                 'message' => 'Reactivate the parent topic group first.',
@@ -192,6 +241,31 @@ class TopicController extends Controller
         ]);
 
         return $this->success(TopicResource::make($topic->fresh()), ucfirst($topic->kind).' reactivated successfully');
+    }
+
+    public function activate(Topic $topic): JsonResponse
+    {
+        Gate::authorize('activate', $topic);
+
+        if ($topic->kind !== Topic::KIND_GROUP) {
+            throw ValidationException::withMessages([
+                'status' => ['Only topic groups can be activated.'],
+            ]);
+        }
+
+        if ($topic->status !== Topic::STATUS_UPCOMING) {
+            throw ValidationException::withMessages([
+                'status' => ['Only upcoming topic groups can be activated.'],
+            ]);
+        }
+
+        // Activate this group only. Sibling Active/Retired groups and every
+        // topic parent_topic_id stay exactly as they are.
+        $topic->update([
+            'status' => Topic::STATUS_ACTIVE,
+        ]);
+
+        return $this->success(TopicResource::make($topic->fresh()), 'Topic group activated successfully');
     }
 
     private function taxonomyQuery(AcademicNode $diploma): Builder
@@ -215,7 +289,14 @@ class TopicController extends Controller
     private function referenceSummary(Topic $topic): array
     {
         return [
+            ...$this->usageReferences($topic),
             'child_topics' => $topic->children()->count(),
+        ];
+    }
+
+    private function usageReferences(Topic $topic): array
+    {
+        return [
             'questions' => $topic->questions()->count(),
             'mastery_records' => $topic->masteryScores()->count(),
             'plan_items' => $topic->planItems()->count(),
@@ -224,6 +305,7 @@ class TopicController extends Controller
             'session_links' => $topic->sessionTopics()->count(),
             'blueprint_rows' => $topic->assessmentBlueprintRows()->count(),
             'smart_groups' => $topic->focusedSmartGroups()->count(),
+            'learning_materials' => $topic->learningMaterials()->count(),
         ];
     }
 
@@ -241,6 +323,7 @@ class TopicController extends Controller
             'session_links' => 'session link',
             'blueprint_rows' => 'blueprint row',
             'smart_groups' => 'smart group',
+            'learning_materials' => 'learning material',
         ];
 
         foreach ($labels as $key => $label) {
@@ -279,16 +362,39 @@ class TopicController extends Controller
         }
     }
 
-    private function validatedParent(?string $parentId, AcademicNode $diploma, string $kind): ?Topic
+    private function validatedParent(?string $parentId, AcademicNode $diploma, string $kind, ?Topic $existing = null): ?Topic
     {
         if ($kind === Topic::KIND_GROUP) {
             return null;
         }
 
         $parent = $parentId ? Topic::query()->find($parentId) : null;
-        if (! $parent || $parent->kind !== Topic::KIND_GROUP || $parent->status !== Topic::STATUS_ACTIVE || $parent->diploma_node_id !== $diploma->id) {
+        if (! $parent || $parent->kind !== Topic::KIND_GROUP) {
             throw ValidationException::withMessages([
-                'parent_topic_id' => ['A topic must belong to an active topic group in the same diploma.'],
+                'parent_topic_id' => ['A topic must belong to a topic group in the same diploma.'],
+            ]);
+        }
+
+        if ((string) $parent->diploma_node_id !== (string) $diploma->id) {
+            throw ValidationException::withMessages([
+                'parent_topic_id' => ['The selected topic group does not belong to this diploma.'],
+            ]);
+        }
+
+        $parentUnchanged = $existing && (string) $existing->parent_topic_id === (string) $parent->id;
+        if ($parentUnchanged) {
+            return $parent;
+        }
+
+        if ($parent->status === Topic::STATUS_RETIRED) {
+            throw ValidationException::withMessages([
+                'parent_topic_id' => ['Cannot create a topic under a retired group.'],
+            ]);
+        }
+
+        if (! in_array($parent->status, [Topic::STATUS_UPCOMING, Topic::STATUS_ACTIVE], true)) {
+            throw ValidationException::withMessages([
+                'parent_topic_id' => ['A topic must belong to an upcoming or active topic group in the same diploma.'],
             ]);
         }
 

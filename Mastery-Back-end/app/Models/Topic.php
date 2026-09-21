@@ -16,6 +16,8 @@ class Topic extends Model
 
     public const KIND_TOPIC = 'topic';
 
+    public const STATUS_UPCOMING = 'upcoming';
+
     public const STATUS_ACTIVE = 'active';
 
     public const STATUS_RETIRED = 'retired';
@@ -106,6 +108,11 @@ class Topic extends Model
         return $this->hasMany(MasteryGroup::class, 'focus_topic_id');
     }
 
+    public function learningMaterials(): HasMany
+    {
+        return $this->hasMany(LearningMaterial::class);
+    }
+
     public function scopeActive(Builder $query): Builder
     {
         return $query->where(function (Builder $inner) {
@@ -114,6 +121,26 @@ class Topic extends Model
                     $legacy->whereNull('status')->where('is_active', true);
                 });
         });
+    }
+
+    public function scopeUpcoming(Builder $query): Builder
+    {
+        return $query->where('status', self::STATUS_UPCOMING);
+    }
+
+    public function scopeRetired(Builder $query): Builder
+    {
+        return $query->where('status', self::STATUS_RETIRED);
+    }
+
+    public function scopeOperational(Builder $query): Builder
+    {
+        return $query->leafTopics()
+            ->active()
+            ->whereHas('parentTopic', function (Builder $parent) {
+                $parent->where('kind', self::KIND_GROUP)
+                    ->where('status', self::STATUS_ACTIVE);
+            });
     }
 
     public function scopeLeafTopics(Builder $query): Builder

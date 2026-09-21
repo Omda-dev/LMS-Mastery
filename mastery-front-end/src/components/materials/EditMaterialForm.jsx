@@ -10,16 +10,27 @@ import {
 import { Modal } from '../ui'
 
 const fieldClass = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400'
+const disabledFieldClass = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 text-sm text-slate-500 outline-none'
 const MAX_MB = 50
 const MAX_BYTES = MAX_MB * 1024 * 1024
 const SUPPORTED_FORMATS_LABEL = SUPPORTED_MATERIAL_FORMATS.map(({ label, extension }) => `${label} (.${extension})`).join(', ')
 
+const diplomaOf = (diplomas, diplomaId) => diplomas.find((item) => String(item.id) === String(diplomaId))
+const courseIdForSession = (diploma, sessionId) => {
+  const courses = diploma?.course_nodes || []
+  const match = courses.find((course) => (course.session_nodes || []).some((session) => String(session.id) === String(sessionId)))
+  return match?.id ? String(match.id) : ''
+}
+
 export function EditMaterialForm({ material, diplomas = [], sessions = [], onClose, onUpdated }) {
+  const displayName = material.name || material.title || material.original_name || ''
+  const initialDiplomaId = String(material.diploma_node_id || '')
+  const initialSessionId = String(material.session_node_id || '')
   const [values, setValues] = useState({
-    name: material.name || material.title || '',
-    diploma: material.diploma_node_id || '',
-    session: material.session_node_id || '',
-    group: material.group_id || '',
+    diploma: initialDiplomaId,
+    course: courseIdForSession(diplomaOf(diplomas, initialDiplomaId), initialSessionId),
+    session: initialSessionId,
+    group: material.group_id ? String(material.group_id) : '',
   })
   const [file, setFile] = useState(null)
   const [error, setError] = useState('')
@@ -34,10 +45,16 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
     return () => { cancelled = true }
   }, [])
 
-  const sessionChoices = useMemo(
-    () => sessions.filter((item) => !values.diploma || String(item.diplomaId) === String(values.diploma)),
-    [sessions, values.diploma],
-  )
+  const selectedDiploma = diplomaOf(diplomas, values.diploma)
+  const courseChoices = selectedDiploma?.course_nodes || []
+  const selectedCourse = courseChoices.find((item) => String(item.id) === String(values.course))
+  const sessionChoices = useMemo(() => {
+    if (courseChoices.length) {
+      if (!values.course) return []
+      return selectedCourse?.session_nodes || []
+    }
+    return sessions.filter((item) => !values.diploma || String(item.diplomaId) === String(values.diploma))
+  }, [courseChoices.length, selectedCourse, sessions, values.course, values.diploma])
   const groupChoices = useMemo(
     () => groupOptions(diplomas, remoteGroups).filter((item) => !values.diploma || String(item.diploma_node_id) === String(values.diploma)),
     [diplomas, remoteGroups, values.diploma],
@@ -45,22 +62,21 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
 
   const change = (field) => (event) => {
     const value = event.target.value
-    setValues((current) => (
-      field === 'diploma'
-        ? { ...current, diploma: value, session: '', group: '' }
-        : { ...current, [field]: value }
-    ))
+    setValues((current) => {
+      if (field === 'diploma') return { diploma: value, course: '', session: '', group: '' }
+      if (field === 'course') return { ...current, course: value, session: '' }
+      return { ...current, [field]: value }
+    })
   }
 
   const submit = async (event) => {
     event.preventDefault()
-    const selectedDiploma = diplomas.find((item) => String(item.id) === String(values.diploma))
     const selectedSession = sessionChoices.find((item) => String(item.id) === String(values.session))
     const selectedGroup = groupChoices.find((item) => String(item.id) === String(values.group))
-    if (!selectedDiploma?.id || !selectedSession?.id || !selectedGroup?.id) {
-      setError('Diploma, session and group are required.')
-      return
-    }
+    if (!selectedDiploma?.id) return setError('Select a diploma.')
+    if (courseChoices.length && !selectedCourse?.id) return setError('Select a course.')
+    if (!selectedSession?.id) return setError('Select a session.')
+    if (!selectedGroup?.id) return setError('Select a group.')
 
     if (file) {
       if (!isSupportedMaterialFile(file)) {
@@ -74,13 +90,13 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
     }
 
     const fields = {
-      name: values.name,
       diploma: selectedDiploma.name || selectedDiploma.title,
       session: selectedSession.title || selectedSession.name,
       group: selectedGroup.name || selectedGroup.title,
       diploma_node_id: selectedDiploma.id,
       session_node_id: selectedSession.id,
       group_id: selectedGroup.id,
+      ...(selectedCourse?.id ? { course_node_id: selectedCourse.id } : {}),
     }
 
     setSubmitting(true)
@@ -102,7 +118,7 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
       <form onSubmit={submit} className="space-y-4">
         <label className="block text-xs font-bold text-slate-700">
           Display name
-          <input required maxLength={255} value={values.name} onChange={change('name')} className={fieldClass} />
+          <input disabled value={file?.name || displayName} className={disabledFieldClass} />
         </label>
         <label className="block text-xs font-bold text-slate-700">
           Diploma
@@ -111,11 +127,20 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
             {diplomas.map((item) => <option key={item.id || item.name} value={item.id}>{item.name || item.title}</option>)}
           </select>
         </label>
+        {!!courseChoices.length && (
+          <label className="block text-xs font-bold text-slate-700">
+            Course
+            <select required disabled={!values.diploma} value={values.course} onChange={change('course')} className={fieldClass}>
+              <option value="">{values.diploma ? 'Select course' : 'Choose a diploma first'}</option>
+              {courseChoices.map((item) => <option key={item.id} value={item.id}>{item.title || item.name}</option>)}
+            </select>
+          </label>
+        )}
         <label className="block text-xs font-bold text-slate-700">
           Session
-          <select required disabled={!values.diploma} value={values.session} onChange={change('session')} className={fieldClass}>
-            <option value="">{values.diploma ? 'Select session' : 'Choose a diploma first'}</option>
-            {sessionChoices.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+          <select required disabled={courseChoices.length ? !values.course : !values.diploma} value={values.session} onChange={change('session')} className={fieldClass}>
+            <option value="">{courseChoices.length ? (values.course ? 'Select session' : 'Choose a course first') : (values.diploma ? 'Select session' : 'Choose a diploma first')}</option>
+            {sessionChoices.map((item) => <option key={item.id} value={item.id}>{item.title || item.name}</option>)}
           </select>
         </label>
         <label className="block text-xs font-bold text-slate-700">
@@ -137,7 +162,7 @@ export function EditMaterialForm({ material, diplomas = [], sessions = [], onClo
             />
           </label>
           <p className="mt-1.5 text-[11px] leading-4 text-slate-500">
-            Current file: <span className="font-semibold text-slate-600">{material.original_name || material.name}</span>
+            Current file: <span className="font-semibold text-slate-600">{file?.name || material.original_name || material.name}</span>
           </p>
           <p className="mt-1 text-[10px] leading-4 text-slate-400">Supported formats: {SUPPORTED_FORMATS_LABEL}.</p>
           {file && (

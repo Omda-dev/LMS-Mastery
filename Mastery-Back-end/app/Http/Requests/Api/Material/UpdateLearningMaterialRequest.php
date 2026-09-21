@@ -22,23 +22,28 @@ class UpdateLearningMaterialRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        $payload = [];
         $name = $this->input('name');
         $diploma = $this->input('diploma');
         $session = $this->input('session');
 
-        $this->merge([
-            'name' => is_string($name)
-                ? trim($name)
-                : $name,
+        if (is_string($name)) {
+            $payload['name'] = trim($name);
+        } else {
+            $this->request->remove('name');
+        }
 
-            'diploma' => is_string($diploma)
-                ? trim($diploma)
-                : $diploma,
+        if (is_string($diploma)) {
+            $payload['diploma'] = trim($diploma);
+        }
 
-            'session' => is_string($session)
-                ? trim($session)
-                : $session,
-        ]);
+        if (is_string($session)) {
+            $payload['session'] = trim($session);
+        }
+
+        if ($payload) {
+            $this->merge($payload);
+        }
     }
 
     public function rules(): array
@@ -55,7 +60,7 @@ class UpdateLearningMaterialRequest extends FormRequest
             ],
 
             'name' => [
-                'sometimes',
+                'nullable',
                 'string',
                 'max:255',
             ],
@@ -68,6 +73,13 @@ class UpdateLearningMaterialRequest extends FormRequest
 
             'session_node_id' => [
                 'sometimes',
+                'uuid',
+                'exists:academic_nodes,id',
+            ],
+
+            'course_node_id' => [
+                'sometimes',
+                'nullable',
                 'uuid',
                 'exists:academic_nodes,id',
             ],

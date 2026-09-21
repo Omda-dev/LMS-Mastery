@@ -25,3 +25,6 @@ export const retireTaxonomyItem = async (itemId) =>
 
 export const reactivateTaxonomyItem = async (itemId) =>
   unwrapData(await apiRequest(`/api/topics/${itemId}/reactivate`, { method: 'POST' }))
+
+export const activateTaxonomyItem = async (itemId) =>
+  unwrapData(await apiRequest(`/api/topics/${itemId}/activate`, { method: 'POST' }))
