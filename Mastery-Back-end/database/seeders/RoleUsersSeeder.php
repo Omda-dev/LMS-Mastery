@@ -60,6 +60,8 @@ class RoleUsersSeeder extends Seeder
                 'name' => $data['name'],
                 'email' => $data['email'],
                 'password' => Hash::make('12345678'),
+                'status' => 'active',
+                'email_verified_at' => now(),
             ];
 
             if ($user) {
@@ -69,6 +71,17 @@ class RoleUsersSeeder extends Seeder
             }
 
             $user->syncRoles([$data['role']->value]);
+
+            if ($data['role'] === RoleEnum::STUDENT) {
+                \App\Models\Student::updateOrCreate(
+                    ['user_id' => $user->id],
+                    [
+                        'external_id' => 'STD-0001',
+                        'full_name' => $data['name'],
+                        'status' => 'active',
+                    ]
+                );
+            }
         }
     }
 }

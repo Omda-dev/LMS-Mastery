@@ -78,73 +78,71 @@ class SmartGroupDemoSeeder extends Seeder
 
     private function seedInstructors(?string $courseId, ?string $crmGroupId): void
     {
-        foreach (range(1, 10) as $n) {
-            $suffix = str_pad((string) $n, 2, '0', STR_PAD_LEFT);
-
-            $user = User::query()->firstOrNew(['email' => "instructor{$suffix}@amit.learning"]);
-            $user->name = "Instructor {$suffix}";
-            $user->status = 'active';
-            if (! $user->exists) {
-                $user->password = Hash::make('12345678');
-                $user->email_verified_at = now();
-            }
-            $user->save();
-            $user->syncRoles([RoleEnum::INSTRUCTOR->value]);
-
-            InstructorScope::query()->firstOrCreate([
-                'instructor_id' => $user->id,
-                'course_id' => $courseId,
-                'crm_group_id' => $crmGroupId,
-            ]);
+        $user = User::query()->firstOrNew(['email' => 'instructor@amit.learning']);
+        $user->name = 'Instructor';
+        $user->status = 'active';
+        if (! $user->exists) {
+            $user->password = Hash::make('12345678');
+            $user->email_verified_at = now();
         }
+        $user->save();
+        $user->syncRoles([RoleEnum::INSTRUCTOR->value]);
+
+        InstructorScope::query()->firstOrCreate([
+            'instructor_id' => $user->id,
+            'course_id' => $courseId,
+            'crm_group_id' => $crmGroupId,
+        ]);
     }
 
     private function seedStudents(Topic $topic, Assessment $assessment, AssessmentForm $form, ?CrmGroup $crmGroup, ?Round $round): void
     {
-        foreach (self::PROFILE as $n => $profile) {
-            $suffix = str_pad((string) $n, 2, '0', STR_PAD_LEFT);
+        $user = User::query()->firstOrNew(['email' => 'student@amit.learning']);
+        $user->name = 'Student';
+        $user->status = 'active';
+        if (! $user->exists) {
+            $user->password = Hash::make('12345678');
+            $user->email_verified_at = now();
+        }
+        $user->save();
+        $user->syncRoles([RoleEnum::STUDENT->value]);
 
-            $user = User::query()->firstOrNew(['email' => "student{$suffix}@amit.learning"]);
-            $user->name = "Student {$suffix}";
-            $user->status = 'active';
-            if (! $user->exists) {
-                $user->password = Hash::make('12345678');
-                $user->email_verified_at = now();
-            }
-            $user->save();
-            $user->syncRoles([RoleEnum::STUDENT->value]);
+        $student = Student::query()->updateOrCreate(
+            ['user_id' => $user->id],
+            ['external_id' => 'STD-0001', 'full_name' => 'Student', 'status' => 'active'],
+        );
 
-            $student = Student::query()->updateOrCreate(
-                ['user_id' => $user->id],
-                ['external_id' => "STD-DEMO-{$suffix}", 'full_name' => "Student {$suffix}", 'status' => 'active'],
-            );
-
-            if ($crmGroup) {
-                Enrolment::query()->updateOrCreate(
-                    ['student_id' => $student->id, 'crm_group_id' => $crmGroup->id],
-                    [
-                        'round_id' => $round?->id,
-                        'crm_external_id' => "ENR-DEMO-{$suffix}",
-                        'status' => 'active',
-                        'enrolled_at' => now(),
-                    ],
-                );
-            }
-
-            MasteryScore::query()->updateOrCreate(
-                ['student_id' => $student->id, 'topic_id' => $topic->id],
+        if ($crmGroup) {
+            Enrolment::query()->updateOrCreate(
+                ['student_id' => $student->id, 'crm_group_id' => $crmGroup->id],
                 [
-                    'score' => $profile['mastery'],
-                    'band' => $profile['band'],
-                    'confidence' => 0.8,
-                    'evidence_count' => max(1, $profile['attempts']),
-                    'calculated_at' => now(),
+                    'round_id' => $round?->id,
+                    'crm_external_id' => 'ENR-0001',
+                    'status' => 'active',
+                    'enrolled_at' => now(),
                 ],
             );
-
-            $student->attempts()->delete();
-            $this->seedAttempts($student, $assessment, $form, $profile);
         }
+
+        MasteryScore::query()->updateOrCreate(
+            ['student_id' => $student->id, 'topic_id' => $topic->id],
+            [
+                'score' => 55,
+                'band' => 'developing',
+                'confidence' => 0.85,
+                'evidence_count' => 2,
+                'calculated_at' => now(),
+            ],
+        );
+
+        $student->attempts()->delete();
+        $this->seedAttempts($student, $assessment, $form, [
+            'mastery' => 55,
+            'band' => 'developing',
+            'attempts' => 2,
+            'lastScore' => 60,
+            'lastActivityDaysAgo' => 1,
+        ]);
     }
 
     /**

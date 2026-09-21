@@ -40,16 +40,6 @@ class DiplomaSessionContentSeeder extends Seeder
             'sessions' => [
                 ['video_id' => 'dVgTBEYCseU', 'title' => '#04 - Head And Nested Elements'],
                 ['video_id' => '3lXuWHtm7PM', 'title' => '#05 - Comments And Use Cases'],
-                ['video_id' => 'sBFemL2Mfj4', 'title' => '#06 - Doctype And Standard And Quirks Mode'],
-            ],
-        ],
-        'AI' => [
-            'slug' => 'ai',
-            'playlist' => 'PL3dHSRMP0Vr4_zrSJ9q7vI24ZBvGKstKE',
-            'sessions' => [
-                ['video_id' => 'XxkX8wnRq3s', 'title' => '#07 - Headings And Use Cases'],
-                ['video_id' => 'S58smWj5Yn0', 'title' => '#08 - Syntax And Tests'],
-                ['video_id' => 'Fpibp-291xQ', 'title' => '#09 - Paragraph Element'],
             ],
         ],
     ];
