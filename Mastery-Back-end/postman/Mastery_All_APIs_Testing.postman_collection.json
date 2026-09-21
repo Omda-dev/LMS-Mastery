@@ -43,13 +43,71 @@
     { "key": "course_id", "value": "" },
     { "key": "reset_token", "value": "" }
   ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "var now = new Date();",
+          "var tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);",
+          "var dateStr = tomorrow.toISOString().split('T')[0];",
+          "if (!pm.environment.get('ai_plan_date')) {",
+          "    pm.environment.set('ai_plan_date', dateStr);",
+          "}",
+          "if (!pm.environment.get('target_date')) {",
+          "    pm.environment.set('target_date', dateStr);",
+          "}",
+          "pm.environment.set('correlation_id', 'postman-' + now.getTime() + '-' + Math.random().toString(36).substring(2, 8));",
+          "pm.environment.set('ai_question_id', 'q_dyn_' + now.getTime());"
+        ]
+      }
+    }
+  ],
   "item": [
     {
       "name": "01 - Authentication",
       "item": [
         { "name": "CSRF Cookie", "request": { "method": "GET", "auth": { "type": "noauth" }, "url": "{{base_url}}/api/sanctum/csrf-cookie" } },
         { "name": "Register Student", "request": { "method": "POST", "auth": { "type": "noauth" }, "header": [{ "key": "Accept", "value": "application/json" }], "body": { "mode": "formdata", "formdata": [{ "key": "name", "value": "Postman Student", "type": "text" }, { "key": "email", "value": "postman.student@gmail.com", "type": "text" }, { "key": "password", "value": "Password123!", "type": "text" }, { "key": "password_confirmation", "value": "Password123!", "type": "text" }] }, "url": "{{base_url}}/api/auth/register" } },
-        { "name": "Login", "request": { "method": "POST", "auth": { "type": "noauth" }, "header": [{ "key": "Accept", "value": "application/json" }], "body": { "mode": "formdata", "formdata": [{ "key": "email", "value": "{{email}}", "type": "text" }, { "key": "password", "value": "{{password}}", "type": "text" }] }, "url": "{{base_url}}/api/auth/login" } },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "noauth" },
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "email", "value": "{{email}}", "type": "text" },
+                { "key": "password", "value": "{{password}}", "type": "text" }
+              ]
+            },
+            "url": "{{base_url}}/api/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                  "var json = pm.response.json();",
+                  "if (json.token || json.access_token) {",
+                  "    var t = json.token || json.access_token;",
+                  "    pm.collectionVariables.set('token', t);",
+                  "    pm.environment.set('token', t);",
+                  "    pm.environment.set('instructor_token', t);",
+                  "    pm.environment.set('student_token', t);",
+                  "    if (json.user && json.user.id) {",
+                  "        pm.environment.set('user_id', json.user.id);",
+                  "    }",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
         { "name": "Verify MFA", "request": { "method": "POST", "auth": { "type": "noauth" }, "header": [{ "key": "Accept", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"challenge_id\": \"{{mfa_challenge_id}}\",\n  \"code\": \"{{mfa_code}}\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/auth/mfa/verify" } },
         { "name": "Forgot Password", "request": { "method": "POST", "auth": { "type": "noauth" }, "body": { "mode": "urlencoded", "urlencoded": [{ "key": "email", "value": "{{email}}", "type": "text" }] }, "url": "{{base_url}}/api/auth/forgot-password" } },
         { "name": "Reset Password", "request": { "method": "POST", "auth": { "type": "noauth" }, "body": { "mode": "urlencoded", "urlencoded": [{ "key": "token", "value": "{{reset_token}}", "type": "text" }, { "key": "email", "value": "{{email}}", "type": "text" }, { "key": "password", "value": "NewPassword123!", "type": "text" }, { "key": "password_confirmation", "value": "NewPassword123!", "type": "text" }] }, "url": "{{base_url}}/api/auth/reset-password" } },
@@ -78,19 +136,20 @@
       "name": "03 - AI Integration",
       "item": [
         {
-          "name": "Store AI Practice Exam",
+          "name": "Generate AI Practice Exam for Smart Group",
           "request": {
             "method": "POST",
             "header": [
               { "key": "Accept", "value": "application/json" },
-              { "key": "Content-Type", "value": "application/json" }
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{instructor_token}}" }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"assessment_type\": \"Exam\",\n  \"title\": \"Postman AI Practice Exam\",\n  \"group_aim\": \"Practice JavaScript fundamentals\",\n  \"module_ids\": [\"1\"],\n  \"session_ids\": [\"1_1\"],\n  \"questions\": [\n    {\n      \"id\": \"{{ai_question_id}}\",\n      \"question_text\": \"What does Array.prototype.map return?\",\n      \"type\": \"single_choice\",\n      \"difficulty\": \"medium\",\n      \"options\": [\"A new array\", \"The same array\", \"A boolean\", \"An object\"],\n      \"answer\": \"A new array\",\n      \"explanation\": \"map() returns a new array.\",\n      \"mark\": 2,\n      \"module_id\": \"1\",\n      \"session_id\": \"1_1\"\n    }\n  ]\n}",
+              "raw": "{\n  \"topic_id\": \"{{topic_id}}\",\n  \"aim\": \"Practice JavaScript fundamentals\",\n  \"question_count\": 3\n}",
               "options": { "raw": { "language": "json" } }
             },
-            "url": "{{base_url}}/api/ai/practice-exams"
+            "url": "{{base_url}}/api/instructor/smart-groups/{{group_id}}/generate-practice-exam"
           },
           "event": [
             {
@@ -100,27 +159,27 @@
                 "exec": [
                   "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
                   "var json = pm.response.json();",
-                  "pm.expect(json.success).to.eql(true);",
-                  "pm.expect(json.data.imported_count).to.eql(1);"
+                  "pm.expect(json.success).to.eql(true);"
                 ]
               }
             }
           ]
         },
         {
-          "name": "Store AI Daily Plan",
+          "name": "Generate Student Daily Plan",
           "request": {
             "method": "POST",
             "header": [
               { "key": "Accept", "value": "application/json" },
-              { "key": "Content-Type", "value": "application/json" }
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{student_token}}" }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"student_id\": \"{{user_id}}\",\n  \"plan_date\": \"{{ai_plan_date}}\",\n  \"capacity_minutes\": 90,\n  \"items\": [\n    {\n      \"session_id\": \"1_1\",\n      \"module_id\": 1,\n      \"title\": \"JavaScript Functions Practice\",\n      \"activity_type\": \"practice\",\n      \"estimated_minutes\": 90,\n      \"priority\": 1,\n      \"notes\": \"Postman AI plan item\"\n    }\n  ],\n  \"priority_practice_sets\": [\n    {\n      \"priority\": 1,\n      \"practice_title\": \"Functions Practice\",\n      \"questions\": [\n        {\n          \"id\": \"{{ai_question_id}}_daily\",\n          \"question_text\": \"What is a closure in JavaScript?\",\n          \"type\": \"single_choice\",\n          \"options\": [\"A function bundled with lexical scope\", \"A loop\", \"A DOM element\"],\n          \"correct_answer\": \"A function bundled with lexical scope\",\n          \"explanation\": \"Closures retain access to their lexical scope.\"\n        }\n      ]\n    }\n  ]\n}",
+              "raw": "{\n  \"date\": \"{{ai_plan_date}}\"\n}",
               "options": { "raw": { "language": "json" } }
             },
-            "url": "{{base_url}}/api/ai/daily-plans"
+            "url": "{{base_url}}/api/student/daily-plan/generate"
           },
           "event": [
             {
@@ -128,11 +187,9 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Status code is 201 or 200', function () { pm.expect([200, 201]).to.include(pm.response.code); });",
                   "var json = pm.response.json();",
-                  "pm.expect(json.success).to.eql(true);",
-                  "pm.expect(json.data.items_count).to.eql(1);",
-                  "pm.expect(json.data.practice_questions_imported).to.eql(1);"
+                  "pm.expect(json.success || json.status === 'success').to.eql(true);"
                 ]
               }
             }
@@ -283,7 +340,7 @@
     {
       "name": "07 - Chatbot and Smart Groups",
       "item": [
-        { "name": "Propose AI Smart Group", "request": { "method": "POST", "body": { "mode": "raw", "raw": "{\n  \"name\": \"AI Group\",\n  \"operator\": \"and\",\n  \"conditions\": [{\n    \"field\": \"mastery\",\n    \"operator\": \"lt\",\n    \"value\": 50\n  }]\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/ai/smart-groups" } },
+        { "name": "Generate AI Smart Group", "request": { "method": "POST", "header": [{ "key": "Accept", "value": "application/json" }, { "key": "Content-Type", "value": "application/json" }, { "key": "Authorization", "value": "Bearer {{instructor_token}}" }], "body": { "mode": "raw", "raw": "{\n  \"name\": \"AI Smart Group\",\n  \"topic_id\": \"{{topic_id}}\",\n  \"module_id\": \"{{module_id}}\",\n  \"session_id\": \"{{session_id}}\",\n  \"aim\": \"Remediation on low mastery topics\",\n  \"min_students\": 1,\n  \"max_students\": 15,\n  \"question_count\": 3\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/instructor/smart-groups/generate-ai" } },
         { "name": "Create Chatbot Thread", "request": { "method": "POST", "body": { "mode": "raw", "raw": "{\n  \"title\": \"Postman Thread\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/chatbot/threads" } },
         { "name": "List Chatbot Threads", "request": { "method": "GET", "url": "{{base_url}}/api/chatbot/threads" } },
         { "name": "Show Chatbot Thread", "request": { "method": "GET", "url": "{{base_url}}/api/chatbot/threads/{{thread_id}}" } },

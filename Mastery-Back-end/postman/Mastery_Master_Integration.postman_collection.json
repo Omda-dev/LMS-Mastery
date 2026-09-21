@@ -6,6 +6,27 @@
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
         "version": "1.0.0"
     },
+    "event": [
+        {
+            "listen": "prerequest",
+            "script": {
+                "type": "text/javascript",
+                "exec": [
+                    "var now = new Date();",
+                    "var tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);",
+                    "var dateStr = tomorrow.toISOString().split('T')[0];",
+                    "if (!pm.environment.get('ai_plan_date')) {",
+                    "    pm.environment.set('ai_plan_date', dateStr);",
+                    "}",
+                    "if (!pm.environment.get('target_date')) {",
+                    "    pm.environment.set('target_date', dateStr);",
+                    "}",
+                    "pm.environment.set('correlation_id', 'postman-' + now.getTime() + '-' + Math.random().toString(36).substring(2, 8));",
+                    "pm.environment.set('ai_question_id', 'q_dyn_' + now.getTime());"
+                ]
+            }
+        }
+    ],
     "item": [
         {
             "name": "01 - Authentication",
@@ -1580,7 +1601,7 @@
                     ]
                 },
                 {
-                    "name": "07.3 - Ingest AI Daily Plan to Laravel",
+                    "name": "07.3 - Generate Student Daily Plan via Laravel",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -1594,23 +1615,24 @@
                             },
                             {
                                 "key": "Authorization",
-                                "value": "Bearer {{service_token}}"
+                                "value": "Bearer {{student_token}}"
                             }
                         ],
                         "url": {
-                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/generate",
                             "host": [
                                 "{{laravel_base_url}}"
                             ],
                             "path": [
                                 "api",
-                                "ai",
-                                "daily-plans"
+                                "student",
+                                "daily-plan",
+                                "generate"
                             ]
                         },
                         "body": {
                             "mode": "raw",
-                            "raw": "{\n    \"student_id\": \"{{student_id}}\",\n    \"target_date\": \"2026-09-26\",\n    \"capacity_minutes\": 150,\n    \"items\": [\n        {\n            \"session_id\": null,\n            \"module_id\": 1,\n            \"title\": \"Postman Ingested AI Activity\",\n            \"activity_type\": \"practice\",\n            \"estimated_minutes\": 45,\n            \"priority\": 1\n        }\n    ]\n}",
+                            "raw": "{\n    \"date\": \"{{target_date}}\"\n}",
                             "options": {
                                 "raw": {
                                     "language": "json"
@@ -1624,10 +1646,9 @@
                             "script": {
                                 "type": "text/javascript",
                                 "exec": [
-                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                                    "pm.test('Status code is 201 or 200', function () { pm.expect([200, 201]).to.include(pm.response.code); });",
                                     "var json = pm.response.json();",
-                                    "pm.expect(json.success).to.eql(true);",
-                                    "pm.expect(json.data.plan_id).to.be.a('string');"
+                                    "pm.expect(json.success || json.status === 'success').to.eql(true);"
                                 ]
                             }
                         }
@@ -1731,7 +1752,7 @@
             "name": "09 - Practice Exams",
             "item": [
                 {
-                    "name": "09.1 - Ingest AI Practice Exam to Laravel",
+                    "name": "09.1 - Generate AI Smart Group with Practice Exam",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -1745,23 +1766,24 @@
                             },
                             {
                                 "key": "Authorization",
-                                "value": "Bearer {{service_token}}"
+                                "value": "Bearer {{instructor_token}}"
                             }
                         ],
                         "url": {
-                            "raw": "{{laravel_base_url}}/api/ai/practice-exams",
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/generate-ai",
                             "host": [
                                 "{{laravel_base_url}}"
                             ],
                             "path": [
                                 "api",
-                                "ai",
-                                "practice-exams"
+                                "instructor",
+                                "smart-groups",
+                                "generate-ai"
                             ]
                         },
                         "body": {
                             "mode": "raw",
-                            "raw": "{\n    \"assessment_type\": \"Exam\",\n    \"title\": \"Postman E2E Practice Exam\",\n    \"module_ids\": [\n        1\n    ],\n    \"questions\": [\n        {\n            \"id\": \"postman_q_001\",\n            \"question_text\": \"What is the purpose of database indexes?\",\n            \"question_type\": \"single_choice\",\n            \"difficulty\": \"easy\",\n            \"options\": [\n                \"Speed up searches\",\n                \"Save disk space\",\n                \"Enforce encryption\"\n            ],\n            \"correct_answer\": \"Speed up searches\",\n            \"explanation\": \"Indexes speed up retrieval.\",\n            \"mark\": 2\n        }\n    ]\n}",
+                            "raw": "{\n    \"name\": \"Postman Practice Exam Smart Group\",\n    \"topic_id\": \"{{topic_id}}\",\n    \"module_id\": \"{{module_id}}\",\n    \"session_id\": \"{{session_id}}\",\n    \"aim\": \"Practice Exam for targeted remediation\",\n    \"question_count\": 3\n}",
                             "options": {
                                 "raw": {
                                     "language": "json"
@@ -1777,9 +1799,9 @@
                                 "exec": [
                                     "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
                                     "var json = pm.response.json();",
-                                    "pm.expect(json.data.imported_count).to.be.at.least(1);",
-                                    "if (json.data.questions && json.data.questions.length > 0) {",
-                                    "    pm.environment.set('question_id', json.data.questions[0].id);",
+                                    "pm.expect(json.success).to.eql(true);",
+                                    "if (json.data && json.data.group && json.data.group.id) {",
+                                    "    pm.environment.set('group_id', json.data.group.id);",
                                     "}"
                                 ]
                             }
@@ -1998,7 +2020,7 @@
                     ]
                 },
                 {
-                    "name": "10.4 - AI Ingestion Missing Student ID Rejected (422)",
+                    "name": "10.4 - Instructor AI Smart Group Missing Topic Rejected (422)",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -2012,23 +2034,24 @@
                             },
                             {
                                 "key": "Authorization",
-                                "value": "Bearer {{service_token}}"
+                                "value": "Bearer {{instructor_token}}"
                             }
                         ],
                         "url": {
-                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/generate-ai",
                             "host": [
                                 "{{laravel_base_url}}"
                             ],
                             "path": [
                                 "api",
-                                "ai",
-                                "daily-plans"
+                                "instructor",
+                                "smart-groups",
+                                "generate-ai"
                             ]
                         },
                         "body": {
                             "mode": "raw",
-                            "raw": "{\n    \"target_date\": \"2026-09-25\",\n    \"items\": []\n}",
+                            "raw": "{\n    \"name\": \"Missing Topic Group\"\n}",
                             "options": {
                                 "raw": {
                                     "language": "json"
@@ -2051,7 +2074,7 @@
                     ]
                 },
                 {
-                    "name": "10.5 - AI Ingestion Invalid Student ID Rejected (422)",
+                    "name": "10.5 - Instructor AI Smart Group Invalid Topic ID Rejected (422)",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -2065,23 +2088,24 @@
                             },
                             {
                                 "key": "Authorization",
-                                "value": "Bearer {{service_token}}"
+                                "value": "Bearer {{instructor_token}}"
                             }
                         ],
                         "url": {
-                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/generate-ai",
                             "host": [
                                 "{{laravel_base_url}}"
                             ],
                             "path": [
                                 "api",
-                                "ai",
-                                "daily-plans"
+                                "instructor",
+                                "smart-groups",
+                                "generate-ai"
                             ]
                         },
                         "body": {
                             "mode": "raw",
-                            "raw": "{\n    \"student_id\": \"00000000-0000-0000-0000-000000000099\",\n    \"target_date\": \"2026-09-25\",\n    \"items\": []\n}",
+                            "raw": "{\n    \"topic_id\": \"00000000-0000-0000-0000-000000000099\"\n}",
                             "options": {
                                 "raw": {
                                     "language": "json"
@@ -2104,7 +2128,7 @@
                     ]
                 },
                 {
-                    "name": "10.6 - AI Ingestion Unresolvable Session ID Rejected (422)",
+                    "name": "10.6 - Instructor AI Smart Group Invalid Session ID Rejected (422)",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -2118,23 +2142,24 @@
                             },
                             {
                                 "key": "Authorization",
-                                "value": "Bearer {{service_token}}"
+                                "value": "Bearer {{instructor_token}}"
                             }
                         ],
                         "url": {
-                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/generate-ai",
                             "host": [
                                 "{{laravel_base_url}}"
                             ],
                             "path": [
                                 "api",
-                                "ai",
-                                "daily-plans"
+                                "instructor",
+                                "smart-groups",
+                                "generate-ai"
                             ]
                         },
                         "body": {
                             "mode": "raw",
-                            "raw": "{\n    \"student_id\": \"{{student_id}}\",\n    \"target_date\": \"2026-09-25\",\n    \"items\": [\n        {\n            \"session_id\": \"unresolvable_crm_id_99999\",\n            \"estimated_minutes\": 30\n        }\n    ]\n}",
+                            "raw": "{\n    \"topic_id\": \"{{topic_id}}\",\n    \"session_ids\": [\"00000000-0000-0000-0000-000000000099\"]\n}",
                             "options": {
                                 "raw": {
                                     "language": "json"
@@ -2157,7 +2182,7 @@
                     ]
                 },
                 {
-                    "name": "10.7 - Practice Exam Unresolvable Topic ID Rejected (422)",
+                    "name": "10.7 - Decommissioned Legacy Practice Exam Rejected (404)",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -2168,10 +2193,6 @@
                             {
                                 "key": "Content-Type",
                                 "value": "application/json"
-                            },
-                            {
-                                "key": "Authorization",
-                                "value": "Bearer {{service_token}}"
                             }
                         ],
                         "url": {
@@ -2187,7 +2208,7 @@
                         },
                         "body": {
                             "mode": "raw",
-                            "raw": "{\n    \"questions\": [\n        {\n            \"id\": \"q_invalid_topic_01\",\n            \"question_text\": \"Invalid topic question\",\n            \"type\": \"single_choice\",\n            \"topic_id\": \"00000000-0000-0000-0000-000000000088\",\n            \"answer\": \"A\"\n        }\n    ]\n}",
+                            "raw": "{\n    \"questions\": []\n}",
                             "options": {
                                 "raw": {
                                     "language": "json"
@@ -2201,14 +2222,14 @@
                             "script": {
                                 "type": "text/javascript",
                                 "exec": [
-                                    "pm.test('Status code is 422', function () { pm.response.to.have.status(422); });"
+                                    "pm.test('Status code is 404', function () { pm.response.to.have.status(404); });"
                                 ]
                             }
                         }
                     ]
                 },
                 {
-                    "name": "10.8 - Non-AI Token Calling AI Ingestion Rejected (403)",
+                    "name": "10.8 - Student Role Forbidden on Instructor AI Route (403)",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -2226,19 +2247,20 @@
                             }
                         ],
                         "url": {
-                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/generate-ai",
                             "host": [
                                 "{{laravel_base_url}}"
                             ],
                             "path": [
                                 "api",
-                                "ai",
-                                "daily-plans"
+                                "instructor",
+                                "smart-groups",
+                                "generate-ai"
                             ]
                         },
                         "body": {
                             "mode": "raw",
-                            "raw": "{\n    \"student_id\": \"{{student_id}}\",\n    \"target_date\": \"2026-09-25\",\n    \"items\": []\n}",
+                            "raw": "{\n    \"name\": \"Student Forbidden Attempt\"\n}",
                             "options": {
                                 "raw": {
                                     "language": "json"
@@ -2451,7 +2473,7 @@
                     ]
                 },
                 {
-                    "name": "11.4 - Workflow 4: AI Question & Practice Exam Sync to Assessment Bank",
+                    "name": "11.4 - Workflow 4: Instructor AI Practice Exam Generation",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -2465,23 +2487,25 @@
                             },
                             {
                                 "key": "Authorization",
-                                "value": "Bearer {{service_token}}"
+                                "value": "Bearer {{instructor_token}}"
                             }
                         ],
                         "url": {
-                            "raw": "{{laravel_base_url}}/api/ai/practice-exams",
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/{{group_id}}/generate-practice-exam",
                             "host": [
                                 "{{laravel_base_url}}"
                             ],
                             "path": [
                                 "api",
-                                "ai",
-                                "practice-exams"
+                                "instructor",
+                                "smart-groups",
+                                "{{group_id}}",
+                                "generate-practice-exam"
                             ]
                         },
                         "body": {
                             "mode": "raw",
-                            "raw": "{\n    \"assessment_type\": \"Exam\",\n    \"title\": \"E2E Workflow 4 Practice Exam\",\n    \"module_ids\": [\n        1\n    ],\n    \"questions\": [\n        {\n            \"id\": \"wf4_q_001\",\n            \"question_text\": \"Workflow 4 verified question\",\n            \"type\": \"single_choice\",\n            \"difficulty\": \"medium\",\n            \"options\": [\n                \"Option 1\",\n                \"Option 2\"\n            ],\n            \"correct_answer\": \"Option 1\",\n            \"explanation\": \"Workflow 4 explanation\",\n            \"mark\": 2\n        }\n    ]\n}",
+                            "raw": "{\n    \"topic_id\": \"{{topic_id}}\",\n    \"aim\": \"Workflow 4 verified practice exam\",\n    \"question_count\": 2\n}",
                             "options": {
                                 "raw": {
                                     "language": "json"
@@ -2502,7 +2526,7 @@
                     ]
                 },
                 {
-                    "name": "11.5 - Workflow 5: Invalid AI Payload Rejection & DB Integrity Check",
+                    "name": "11.5 - Workflow 5: Decommissioned Legacy AI Daily Plan Rejected (404)",
                     "request": {
                         "method": "POST",
                         "header": [
@@ -2513,10 +2537,6 @@
                             {
                                 "key": "Content-Type",
                                 "value": "application/json"
-                            },
-                            {
-                                "key": "Authorization",
-                                "value": "Bearer {{service_token}}"
                             }
                         ],
                         "url": {
@@ -2546,7 +2566,7 @@
                             "script": {
                                 "type": "text/javascript",
                                 "exec": [
-                                    "pm.test('Status code is 422', function () { pm.response.to.have.status(422); });"
+                                    "pm.test('Status code is 404', function () { pm.response.to.have.status(404); });"
                                 ]
                             }
                         }

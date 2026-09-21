@@ -13,16 +13,27 @@ use App\Http\Requests\Api\Instructor\MutateSmartGroupMembersRequest;
 use App\Http\Requests\Api\Instructor\PreviewSmartGroupRequest;
 use App\Http\Requests\Api\Instructor\StoreSmartGroupRequest;
 use App\Http\Requests\Api\Instructor\UpdateSmartGroupRequest;
+use App\Http\Requests\Api\Instructor\GenerateAiSmartGroupRequest;
 use App\Http\Resources\SmartGroupResource;
+use App\Models\AcademicScopeAssignment;
 use App\Models\MasteryGroup;
+use App\Models\Question;
+use App\Models\SmartGroupPracticeExam;
 use App\Models\Student;
+use App\Models\Topic;
 use App\Support\InstructorScopeGuard;
+use App\Enums\QuestionDifficulty;
+use App\Enums\QuestionSource;
+use App\Enums\QuestionStatus;
+use App\Enums\QuestionType;
 use App\Enums\RoleEnum;
+use App\Services\AI\SmartGroupAiClient;
 use App\Services\Notifications\InAppNotificationService;
 use App\Services\SmartGroupRuleEvaluator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 class SmartGroupController extends Controller
@@ -290,5 +301,264 @@ class SmartGroupController extends Controller
             'id' => $group->id,
             'matched_count' => $group->smartGroupMemberships()->count(),
         ], 'Smart group evaluated successfully');
+    }
+
+    public function generateAi(
+        GenerateAiSmartGroupRequest $request,
+        SmartGroupAiClient $aiClient,
+        CreateSmartGroup $action,
+        InstructorScopeGuard $scopeGuard,
+    ): JsonResponse {
+        $this->authorize('create', MasteryGroup::class);
+
+        $user = $request->user();
+        $topicId = $request->validated('topic_id');
+        $topic = Topic::findOrFail($topicId);
+
+        // Instructor scope check
+        if (! $scopeGuard->isPrivilegedAdmin($user)) {
+            $assignedDiplomaIds = AcademicScopeAssignment::where('user_id', $user->id)
+                ->pluck('diploma_node_id')
+                ->filter()
+                ->all();
+
+            if (! empty($assignedDiplomaIds) && $topic->diploma_node_id && ! in_array($topic->diploma_node_id, $assignedDiplomaIds, true)) {
+                return $this->error('The selected topic is outside your assigned academic scope.', 403);
+            }
+        }
+
+        // Build safe, authorized context for AI
+        $sessionIds = $request->validated('session_ids', []);
+        $moduleId = $request->validated('module_id');
+
+        if (empty($sessionIds)) {
+            $sessionIds = $topic->sessionTopics()->pluck('course_session_id')->filter()->map(fn ($id) => (string) $id)->all();
+        }
+
+        $groupAim = $request->validated('group_aim')
+            ?? $request->validated('purpose')
+            ?? "Targeted remediation on {$topic->name}";
+
+        $aiPayload = [
+            'assessment_type' => $request->validated('assessment_type') ?? 'Exam',
+            'exam_id' => $request->validated('exam_id'),
+            'module_ids' => $moduleId ? [$moduleId] : [],
+            'session_ids' => $sessionIds,
+            'group_aim' => $groupAim,
+        ];
+
+        // Call FastAPI (stateless pure function, NO tokens)
+        $aiResponse = $aiClient->generatePracticeExam($aiPayload);
+
+        if ($aiResponse === null) {
+            return $this->error('The AI service is temporarily unavailable. Please try again later.', 502);
+        }
+
+        $groupName = $request->validated('name')
+            ?? "AI Smart Group - {$topic->name}";
+
+        $ruleDefinition = [
+            'operator' => 'AND',
+            'conditions' => [
+                [
+                    'field' => 'attempt_count',
+                    'operator' => '>=',
+                    'value' => 1,
+                    'topic_id' => $topicId,
+                ],
+            ],
+        ];
+
+        // Authoritatively persist inside DB transaction
+        $group = DB::transaction(function () use ($request, $action, $groupName, $groupAim, $topicId, $ruleDefinition, $aiResponse) {
+            // 1. Create Smart Group (source='ai', status='pending_approval', created_by=instructor)
+            $group = $action->handle(
+                [
+                    'name' => $groupName,
+                    'purpose' => $groupAim,
+                    'source' => 'ai',
+                    'created_by' => $request->user()->id,
+                    'focus_topic_id' => $topicId,
+                ],
+                $ruleDefinition,
+            );
+
+            // 2. If AI generated questions, persist them to questions table
+            $questions = $aiResponse['questions'] ?? [];
+
+            foreach ($questions as $q) {
+                $rawType = strtolower((string) ($q['question_type'] ?? $q['type'] ?? 'single_choice'));
+                $type = match ($rawType) {
+                    'mcq', 'single_choice' => QuestionType::SINGLE_CHOICE->value,
+                    'multiple_response' => QuestionType::MULTIPLE_RESPONSE->value,
+                    'true_false' => QuestionType::TRUE_FALSE->value,
+                    'code', 'coding' => QuestionType::CODE->value,
+                    default => QuestionType::SINGLE_CHOICE->value,
+                };
+
+                $rawDiff = strtolower((string) ($q['difficulty'] ?? 'medium'));
+                $difficulty = match ($rawDiff) {
+                    'easy' => QuestionDifficulty::EASY->value,
+                    'hard' => QuestionDifficulty::HARD->value,
+                    default => QuestionDifficulty::MEDIUM->value,
+                };
+
+                $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
+                $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
+                $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
+
+                Question::updateOrCreate(
+                    ['ai_question_id' => $aiQuestionId],
+                    [
+                        'topic_id' => $topicId,
+                        'content' => $q['question_text'] ?? $q['content'] ?? 'AI Practice Question',
+                        'type' => $type,
+                        'difficulty' => $difficulty,
+                        'options' => $q['options'] ?? null,
+                        'correct_answer' => $correctAnswer,
+                        'explanation' => $q['explanation'] ?? null,
+                        'mark' => isset($q['mark']) ? (float) $q['mark'] : 1.0,
+                        'default_points' => isset($q['mark']) ? (float) $q['mark'] : 1.0,
+                        'source' => QuestionSource::AI->value,
+                        'status' => QuestionStatus::DRAFT->value,
+                        'language' => 'en',
+                        'created_by' => $request->user()->id,
+                    ]
+                );
+            }
+
+            // 3. Link practice exam to smart group
+            $practiceExamId = $aiResponse['practice_exam_id'] ?? (string) Str::uuid();
+            SmartGroupPracticeExam::updateOrCreate(
+                [
+                    'group_id' => $group->id,
+                    'practice_exam_id' => (string) $practiceExamId,
+                ],
+                [
+                    'group_aim' => $groupAim,
+                    'status' => 'assigned',
+                ]
+            );
+
+            return $group;
+        });
+
+        // Notify academic administrators
+        app(InAppNotificationService::class)->sendToRoles(
+            [RoleEnum::ACADEMIC_ADMINISTRATOR->value],
+            'approval',
+            'AI Smart Group needs review',
+            "{$group->name} was proposed via AI by {$request->user()->name}.",
+            'academic-smart-groups',
+            ['groupId' => $group->id],
+            $request->user()->id,
+        );
+
+        return $this->success(
+            SmartGroupResource::make(
+                $group->fresh()->load(['smartGroupRules', 'smartGroupMemberships.student', 'focusTopic', 'creator', 'smartGroupPracticeExams'])
+                    ->loadCount('smartGroupMemberships'),
+            ),
+            'Smart Group proposal and practice exam generated successfully and queued for approval',
+            201,
+        );
+    }
+
+    public function generatePracticeExam(
+        MasteryGroup $group,
+        Request $request,
+        SmartGroupAiClient $aiClient,
+    ): JsonResponse {
+        $this->authorize('update', $group);
+
+        $topic = $group->focusTopic;
+        $topicId = $topic?->id;
+        $sessionIds = $topic ? $topic->sessionTopics()->pluck('course_session_id')->filter()->map(fn ($id) => (string) $id)->all() : [];
+
+        $aiPayload = [
+            'assessment_type' => $request->input('assessment_type', 'Exam'),
+            'exam_id' => $request->input('exam_id'),
+            'module_ids' => [],
+            'session_ids' => $sessionIds,
+            'group_aim' => $group->purpose ?? 'Remediation practice exam',
+            'group_id' => (string) $group->id,
+        ];
+
+        $aiResponse = $aiClient->generatePracticeExam($aiPayload);
+        if ($aiResponse === null) {
+            return $this->error('The AI service is temporarily unavailable.', 502);
+        }
+
+        $questions = $aiResponse['questions'] ?? [];
+        $importedQuestions = [];
+
+        DB::transaction(function () use ($request, $group, $topicId, $aiResponse, $questions, &$importedQuestions) {
+            foreach ($questions as $q) {
+                $rawType = strtolower((string) ($q['question_type'] ?? $q['type'] ?? 'single_choice'));
+                $type = match ($rawType) {
+                    'mcq', 'single_choice' => QuestionType::SINGLE_CHOICE->value,
+                    'multiple_response' => QuestionType::MULTIPLE_RESPONSE->value,
+                    'true_false' => QuestionType::TRUE_FALSE->value,
+                    'code', 'coding' => QuestionType::CODE->value,
+                    default => QuestionType::SINGLE_CHOICE->value,
+                };
+
+                $rawDiff = strtolower((string) ($q['difficulty'] ?? 'medium'));
+                $difficulty = match ($rawDiff) {
+                    'easy' => QuestionDifficulty::EASY->value,
+                    'hard' => QuestionDifficulty::HARD->value,
+                    default => QuestionDifficulty::MEDIUM->value,
+                };
+
+                $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
+                $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
+                $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
+
+                $question = Question::updateOrCreate(
+                    ['ai_question_id' => $aiQuestionId],
+                    [
+                        'topic_id' => $topicId,
+                        'content' => $q['question_text'] ?? $q['content'] ?? 'AI Practice Question',
+                        'type' => $type,
+                        'difficulty' => $difficulty,
+                        'options' => $q['options'] ?? null,
+                        'correct_answer' => $correctAnswer,
+                        'explanation' => $q['explanation'] ?? null,
+                        'mark' => isset($q['mark']) ? (float) $q['mark'] : 1.0,
+                        'default_points' => isset($q['mark']) ? (float) $q['mark'] : 1.0,
+                        'source' => QuestionSource::AI->value,
+                        'status' => QuestionStatus::DRAFT->value,
+                        'language' => 'en',
+                        'created_by' => $request->user()->id,
+                    ]
+                );
+
+                $importedQuestions[] = [
+                    'id' => $question->id,
+                    'ai_question_id' => $question->ai_question_id,
+                    'content' => $question->content,
+                    'type' => $question->type?->value ?? $question->type,
+                    'difficulty' => $question->difficulty?->value ?? $question->difficulty,
+                ];
+            }
+
+            $practiceExamId = $aiResponse['practice_exam_id'] ?? (string) Str::uuid();
+            SmartGroupPracticeExam::updateOrCreate(
+                [
+                    'group_id' => $group->id,
+                    'practice_exam_id' => (string) $practiceExamId,
+                ],
+                [
+                    'group_aim' => $group->purpose ?? 'Remediation practice exam',
+                    'status' => 'assigned',
+                ]
+            );
+        });
+
+        return $this->success([
+            'group_id' => $group->id,
+            'imported_count' => count($importedQuestions),
+            'questions' => $importedQuestions,
+        ], 'Practice exam generated and assigned to Smart Group', 201);
     }
 }
