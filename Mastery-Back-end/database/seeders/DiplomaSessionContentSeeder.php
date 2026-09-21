@@ -8,6 +8,8 @@ use App\Models\CourseSession;
 use App\Models\Diploma;
 use App\Models\Playlist;
 use App\Models\PlaylistItem;
+use App\Models\SessionTopic;
+use App\Models\Topic;
 use Illuminate\Database\Seeder;
 
 /**
@@ -38,18 +40,18 @@ class DiplomaSessionContentSeeder extends Seeder
             'slug' => 'full_stack',
             'playlist' => 'PL3dHSRMP0Vr4_zrSJ9q7vI24ZBvGKstKE',
             'sessions' => [
-                ['video_id' => 'dVgTBEYCseU', 'title' => '#04 - Head And Nested Elements'],
-                ['video_id' => '3lXuWHtm7PM', 'title' => '#05 - Comments And Use Cases'],
-                ['video_id' => 'sBFemL2Mfj4', 'title' => '#06 - Doctype And Standard And Quirks Mode'],
+                ['video_id' => 'dVgTBEYCseU', 'title' => '#04 - Head And Nested Elements', 'topic' => 'Variables & Data Types'],
+                ['video_id' => '3lXuWHtm7PM', 'title' => '#05 - Comments And Use Cases', 'topic' => 'Control Flow'],
+                ['video_id' => 'sBFemL2Mfj4', 'title' => '#06 - Doctype And Standard And Quirks Mode', 'topic' => 'Functions & Scope'],
             ],
         ],
         'AI' => [
             'slug' => 'ai',
             'playlist' => 'PL3dHSRMP0Vr4_zrSJ9q7vI24ZBvGKstKE',
             'sessions' => [
-                ['video_id' => 'XxkX8wnRq3s', 'title' => '#07 - Headings And Use Cases'],
-                ['video_id' => 'S58smWj5Yn0', 'title' => '#08 - Syntax And Tests'],
-                ['video_id' => 'Fpibp-291xQ', 'title' => '#09 - Paragraph Element'],
+                ['video_id' => 'XxkX8wnRq3s', 'title' => '#07 - Headings And Use Cases', 'topic' => 'Arrays & Objects'],
+                ['video_id' => 'S58smWj5Yn0', 'title' => '#08 - Syntax And Tests', 'topic' => 'Recursion'],
+                ['video_id' => 'Fpibp-291xQ', 'title' => '#09 - Paragraph Element', 'topic' => 'Time Complexity'],
             ],
         ],
     ];
@@ -129,6 +131,28 @@ class DiplomaSessionContentSeeder extends Seeder
                     'sequence' => $sequence,
                 ],
             );
+
+            // Attach a topic to the session so daily planning and practice resolution find it
+            if (! empty($video['topic'])) {
+                $topic = Topic::query()->firstOrCreate(
+                    ['name' => $video['topic']],
+                    [
+                        'kind' => Topic::KIND_TOPIC,
+                        'status' => Topic::STATUS_ACTIVE,
+                        'display_order' => $sequence,
+                    ]
+                );
+
+                SessionTopic::query()->updateOrCreate(
+                    [
+                        'course_session_id' => $session->id,
+                        'topic_id' => $topic->id,
+                    ],
+                    [
+                        'weight' => 1.0,
+                    ]
+                );
+            }
         }
 
         $this->command?->info(sprintf(
