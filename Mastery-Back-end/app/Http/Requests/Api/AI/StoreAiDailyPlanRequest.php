@@ -17,7 +17,7 @@ class StoreAiDailyPlanRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'student_id' => ['nullable', 'string'],
+            'student_id' => ['required', 'string'],
             'plan_date' => ['nullable', 'date'],
             'target_date' => ['nullable', 'date'],
             'date' => ['nullable', 'date'],

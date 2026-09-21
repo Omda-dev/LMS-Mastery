@@ -40,10 +40,14 @@ class AiPracticeExamController extends Controller
             $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
             $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
 
-            $rawTopicId = $q['topic_id'] ?? $q['module_id'] ?? null;
+            $rawTopicId = $q['topic_id'] ?? null;
             $topicId = null;
-            if ($rawTopicId && \App\Models\Topic::where('id', $rawTopicId)->exists()) {
-                $topicId = $rawTopicId;
+            if ($rawTopicId) {
+                if (Str::isUuid($rawTopicId) && \App\Models\Topic::where('id', $rawTopicId)->exists()) {
+                    $topicId = $rawTopicId;
+                } else {
+                    return $this->error("The topic_id '{$rawTopicId}' does not exist.", 422);
+                }
             }
 
             $question = Question::updateOrCreate(
@@ -74,6 +78,21 @@ class AiPracticeExamController extends Controller
                 'difficulty' => $question->difficulty?->value ?? $question->difficulty,
                 'status' => $question->status?->value ?? $question->status,
             ];
+        }
+
+        $groupId = $request->validated('group_id');
+        $practiceExamId = $request->validated('practice_exam_id') ?? $request->validated('exam_id');
+        if ($groupId && $practiceExamId) {
+            \App\Models\SmartGroupPracticeExam::updateOrCreate(
+                [
+                    'group_id' => $groupId,
+                    'practice_exam_id' => (string) $practiceExamId,
+                ],
+                [
+                    'group_aim' => $request->validated('group_aim'),
+                    'status' => 'assigned',
+                ]
+            );
         }
 
         return $this->success([

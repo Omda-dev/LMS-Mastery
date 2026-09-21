@@ -19,7 +19,10 @@ class StoreAiPracticeExamRequest extends FormRequest
         return [
             'assessment_type' => ['nullable', 'string'],
             'exam_id' => ['nullable', 'string'],
+            'practice_exam_id' => ['nullable', 'string'],
             'assignment_id' => ['nullable', 'string'],
+            'source_assessment_id' => ['nullable', 'string'],
+            'group_id' => ['nullable', 'uuid', 'exists:mastery_groups,id'],
             'module_ids' => ['nullable', 'array'],
             'module_ids.*' => ['nullable'],
             'session_ids' => ['nullable', 'array'],

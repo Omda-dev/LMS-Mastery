@@ -18,7 +18,7 @@ use App\Http\Controllers\Api\Instructor\GradingController;
 use App\Http\Controllers\Api\Instructor\AssessmentReleaseController;
 use App\Http\Controllers\Api\Instructor\SmartGroupController;
 use App\Http\Controllers\Api\AcademicSmartGroupController;
-use App\Http\Controllers\Api\Chatbot\AiSmartGroupController;
+use App\Http\Controllers\Api\AI\AiSmartGroupController;
 use App\Http\Controllers\Api\Student\SmartGroupController as StudentSmartGroupController;
 use App\Http\Controllers\Api\AcademicStructureController;
 use App\Http\Controllers\Api\AcademicGroupController;
@@ -288,14 +288,13 @@ Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::A
     ->post('ai/smart-groups', [AiSmartGroupController::class, 'store'])
     ->name('ai.smart-groups.store');
 
-Route::middleware(['auth:sanctum'])
-    ->prefix('ai')
-    ->group(function () {
-        Route::post('practice-exams', [\App\Http\Controllers\Api\AI\AiPracticeExamController::class, 'store'])
-            ->name('ai.practice-exams.store');
-        Route::post('daily-plans', [\App\Http\Controllers\Api\AI\AiDailyPlanController::class, 'store'])
-            ->name('ai.daily-plans.store');
-    });
+Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM])
+    ->post('ai/practice-exams', [\App\Http\Controllers\Api\AI\AiPracticeExamController::class, 'store'])
+    ->name('ai.practice-exams.store');
+
+Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN])
+    ->post('ai/daily-plans', [\App\Http\Controllers\Api\AI\AiDailyPlanController::class, 'store'])
+    ->name('ai.daily-plans.store');
 
 Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
     Route::get('/telemetry', [\App\Http\Controllers\Api\Chatbot\ChatbotTelemetryController::class, 'index']);

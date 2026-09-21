@@ -51,7 +51,7 @@ return [
     |
     */
 
-    'expiration' => 15,
+    'expiration' => env('SANCTUM_EXPIRATION', null),
 
     /*
     |--------------------------------------------------------------------------

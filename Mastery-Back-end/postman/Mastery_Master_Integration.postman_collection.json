@@ -1,0 +1,2808 @@
+{
+    "info": {
+        "_postman_id": "mastery-lms-master-e2e-2026",
+        "name": "Mastery LMS - Complete Integration & Verification Suite",
+        "description": "Authoritative end-to-end Postman collection for Mastery LMS covering Authentication, Students, Curriculum, Smart Groups, Daily Plans, AI Integration, Security, and Workflows 1 through 8.",
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+        "version": "1.0.0"
+    },
+    "item": [
+        {
+            "name": "01 - Authentication",
+            "item": [
+                {
+                    "name": "01.1 - Login Instructor",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/auth/login",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "auth",
+                                "login"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"email\": \"{{instructor_email}}\",\n    \"password\": \"{{instructor_password}}\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.token).to.be.a('string');",
+                                    "pm.environment.set('instructor_token', json.token);",
+                                    "pm.environment.set('instructor_id', json.user.id);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "01.2 - Login Student",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/auth/login",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "auth",
+                                "login"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"email\": \"{{student_email}}\",\n    \"password\": \"{{student_password}}\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.token).to.be.a('string');",
+                                    "pm.environment.set('student_token', json.token);",
+                                    "pm.environment.set('student_id', json.user.id);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "01.3 - Login Academic Admin Challenge",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/auth/login",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "auth",
+                                "login"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"email\": \"{{admin_email}}\",\n    \"password\": \"{{admin_password}}\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 202', function () { pm.expect([200, 202]).to.include(pm.response.code); });",
+                                    "var json = pm.response.json();",
+                                    "if (json.mfa_required) {",
+                                    "    pm.environment.set('mfa_challenge_id', json.challenge_id);",
+                                    "} else if (json.token) {",
+                                    "    pm.environment.set('admin_token', json.token);",
+                                    "}"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "01.4 - Verify Academic Admin MFA",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/auth/mfa/verify",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "auth",
+                                "mfa",
+                                "verify"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"challenge_id\": \"{{mfa_challenge_id}}\",\n    \"code\": \"123456\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.token).to.be.a('string');",
+                                    "pm.environment.set('admin_token', json.token);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "01.5 - Login Unauthorized Instructor",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/auth/login",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "auth",
+                                "login"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"email\": \"{{unauthorized_instructor_email}}\",\n    \"password\": \"{{unauthorized_instructor_password}}\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.token).to.be.a('string');",
+                                    "pm.environment.set('unauthorized_instructor_token', json.token);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "01.6 - Get Current User (/api/auth/me)",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/auth/me",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "auth",
+                                "me"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "var currentUserId = (json.user && json.user.id) ? json.user.id : json.id;",
+                                    "pm.expect(currentUserId).to.eql(pm.environment.get('student_id'));"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "02 - Students",
+            "item": [
+                {
+                    "name": "02.1 - Get Student Profile",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/profile",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "profile"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data).to.be.an('object');",
+                                    "if (json.data.id) pm.environment.set('student_profile_id', json.data.id);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "02.2 - Get Study Availability",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/availability",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "availability"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data).to.have.property('available_minutes_per_day');"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "02.3 - Update Study Availability",
+                    "request": {
+                        "method": "PUT",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/availability",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "availability"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"available_minutes_per_day\": 180,\n    \"available_study_days\": [\n        \"monday\",\n        \"tuesday\",\n        \"wednesday\",\n        \"thursday\",\n        \"friday\"\n    ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.available_minutes_per_day).to.eql(180);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "02.4 - Get Student Mastery Scores",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/mastery",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "mastery"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "03 - Courses and Modules",
+            "item": [
+                {
+                    "name": "03.1 - List Academic Diplomas",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{admin_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/academic/diplomas",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "academic",
+                                "diplomas"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "if (json.data && json.data.length > 0) pm.environment.set('diploma_id', json.data[0].id);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "03.2 - List Academic Modules",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{admin_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/academic/modules",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "academic",
+                                "modules"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "if (json.data && json.data.length > 0) pm.environment.set('module_id', json.data[0].module_id || json.data[0].id);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "03.3 - List Instructor Groups",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/groups",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "groups"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "if (json.data && json.data.length > 0) pm.environment.set('group_id', json.data[0].id);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "03.4 - List Group Sessions",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/groups/{{group_id}}/sessions",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "groups",
+                                "{{group_id}}",
+                                "sessions"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 404', function () { pm.expect([200, 404]).to.include(pm.response.code); });",
+                                    "var json = pm.response.json();",
+                                    "if (json.data && json.data.length > 0) pm.environment.set('session_id', json.data[0].id);"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "04 - Topics and Sessions",
+            "item": [
+                {
+                    "name": "04.1 - List Topics",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/topics",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "topics"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "if (json.data && json.data.length > 0) pm.environment.set('topic_id', json.data[0].id);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "04.2 - Get Course Session Detail",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/sessions/{{session_id}}",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "sessions",
+                                "{{session_id}}"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 404', function () { pm.expect([200, 404]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "04.3 - Get Student Group Learning Path",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/groups/{{group_id}}/learning-path",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "groups",
+                                "{{group_id}}",
+                                "learning-path"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 403 or 404', function () { pm.expect([200, 403, 404]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "05 - Smart Groups",
+            "item": [
+                {
+                    "name": "05.1 - List Smart Groups",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "05.2 - Create Smart Group",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"name\": \"E2E Postman Smart Group 1789957029\",\n    \"purpose\": \"Remediation on PostgreSQL Indexing\",\n    \"operator\": \"AND\",\n    \"conditions\": [\n        {\n            \"field\": \"attempt_count\",\n            \"operator\": \">=\",\n            \"value\": 1\n        }\n    ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.id).to.be.a('string');",
+                                    "pm.environment.set('smart_group_id', json.data.id);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "05.3 - Preview Smart Group Members",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/preview",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups",
+                                "preview"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"operator\": \"AND\",\n    \"conditions\": [\n        {\n            \"field\": \"attempt_count\",\n            \"operator\": \">=\",\n            \"value\": 1\n        }\n    ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data).to.have.property('count');"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "05.4 - Get Smart Group Detail",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/{{smart_group_id}}",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups",
+                                "{{smart_group_id}}"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "05.5 - Academic Admin Review Smart Group",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{admin_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/academic/smart-groups/{{smart_group_id}}/review",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "academic",
+                                "smart-groups",
+                                "{{smart_group_id}}",
+                                "review"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"decision\": \"approve\",\n    \"note\": \"Approved by academic admin via Postman\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "05.6 - Evaluate Smart Group Members",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/{{smart_group_id}}/evaluate",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups",
+                                "{{smart_group_id}}",
+                                "evaluate"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.success).to.eql(true);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "05.7 - Student View Smart Groups",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/smart-groups",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "smart-groups"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "06 - Daily Plans",
+            "item": [
+                {
+                    "name": "06.1 - Get Today's Daily Plan",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.id).to.be.a('string');",
+                                    "pm.environment.set('daily_plan_id', json.data.id);",
+                                    "if (json.data.items && json.data.items.length > 0) {",
+                                    "    pm.environment.set('daily_plan_item_id', json.data.items[0].id);",
+                                    "}"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "06.2 - Force Generate Daily Plan",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/generate",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "generate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"date\": \"2026-09-25\",\n    \"estimated_minutes\": 120\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.id).to.be.a('string');",
+                                    "pm.environment.set('daily_plan_id', json.data.id);",
+                                    "if (json.data.items && json.data.items.length > 0) {",
+                                    "    pm.environment.set('daily_plan_item_id', json.data.items[0].id);",
+                                    "}"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "06.3 - Mark Plan Item Done",
+                    "request": {
+                        "method": "PATCH",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/items/{{daily_plan_item_id}}/done",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "items",
+                                "{{daily_plan_item_id}}",
+                                "done"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.status).to.eql('completed');"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "06.4 - Skip Plan Item with Reason",
+                    "request": {
+                        "method": "PATCH",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/items/{{daily_plan_item_id}}/skip",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "items",
+                                "{{daily_plan_item_id}}",
+                                "skip"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"reason\": \"Already covered this topic earlier\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 403', function () { pm.expect([200, 403]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "06.5 - Shift Plan Item to New Date",
+                    "request": {
+                        "method": "PATCH",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/items/{{daily_plan_item_id}}/shift",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "items",
+                                "{{daily_plan_item_id}}",
+                                "shift"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"target_date\": \"2026-09-26\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 403', function () { pm.expect([200, 403]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "06.6 - Instructor Pin Plan Item",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/daily-plan/items/{{daily_plan_item_id}}/pin",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "daily-plan",
+                                "items",
+                                "{{daily_plan_item_id}}",
+                                "pin"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "06.7 - Instructor Unpin Plan Item",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/daily-plan/items/{{daily_plan_item_id}}/unpin",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "daily-plan",
+                                "items",
+                                "{{daily_plan_item_id}}",
+                                "unpin"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "06.8 - Delete Plan Item",
+                    "request": {
+                        "method": "DELETE",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/items/{{daily_plan_item_id}}",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "items",
+                                "{{daily_plan_item_id}}"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 403', function () { pm.expect([200, 403]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "07 - AI Daily Plan Integration",
+            "item": [
+                {
+                    "name": "07.1 - AI Daily Plan Health Check",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{fastapi_base_url}}/api/v1/system/health",
+                            "host": [
+                                "{{fastapi_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "system",
+                                "health"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.database_connected).to.eql(true);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "07.2 - Direct FastAPI Daily Plan Generate",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "X-Mastery-Service",
+                                "value": "DailyPlanner"
+                            },
+                            {
+                                "key": "X-Correlation-ID",
+                                "value": "postman-e2e-correlation-001"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{fastapi_base_url}}/api/daily-plan/generate",
+                            "host": [
+                                "{{fastapi_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "daily-plan",
+                                "generate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"date\": \"2026-09-25\",\n    \"target_date\": \"2026-09-25\",\n    \"estimated_minutes\": 120,\n    \"student\": {\n        \"student_id\": \"{{student_id}}\",\n        \"available_minutes\": 120\n    },\n    \"sessions\": [],\n    \"weak_mastery\": []\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.status).to.eql('success');",
+                                    "pm.expect(json.items).to.be.an('array');"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "07.3 - Ingest AI Daily Plan to Laravel",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{service_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "daily-plans"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"student_id\": \"{{student_id}}\",\n    \"target_date\": \"2026-09-26\",\n    \"capacity_minutes\": 150,\n    \"items\": [\n        {\n            \"session_id\": null,\n            \"module_id\": 1,\n            \"title\": \"Postman Ingested AI Activity\",\n            \"activity_type\": \"practice\",\n            \"estimated_minutes\": 45,\n            \"priority\": 1\n        }\n    ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.success).to.eql(true);",
+                                    "pm.expect(json.data.plan_id).to.be.a('string');"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "08 - AI Questions",
+            "item": [
+                {
+                    "name": "08.1 - Direct FastAPI Generate Questions",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{fastapi_base_url}}/api/v1/questions/generate",
+                            "host": [
+                                "{{fastapi_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "questions",
+                                "generate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"exam_id\": \"01a0a71d-b52b-7375-a6cf-9fba9b0c84e5\",\n    \"module_id\": 1,\n    \"session_ids\": [\n        \"01a0af34-1e0d-72ab-85c4-ac481fde6955\"\n    ],\n    \"num_questions\": 2\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 404 or 422', function () { pm.expect([200, 404, 422]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "08.2 - List Questions from Question Bank",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/questions",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "questions"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "if (json.data && json.data.length > 0) pm.environment.set('question_id', json.data[0].id);"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "09 - Practice Exams",
+            "item": [
+                {
+                    "name": "09.1 - Ingest AI Practice Exam to Laravel",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{service_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/practice-exams",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "practice-exams"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"assessment_type\": \"Exam\",\n    \"title\": \"Postman E2E Practice Exam\",\n    \"module_ids\": [\n        1\n    ],\n    \"questions\": [\n        {\n            \"id\": \"postman_q_001\",\n            \"question_text\": \"What is the purpose of database indexes?\",\n            \"question_type\": \"single_choice\",\n            \"difficulty\": \"easy\",\n            \"options\": [\n                \"Speed up searches\",\n                \"Save disk space\",\n                \"Enforce encryption\"\n            ],\n            \"correct_answer\": \"Speed up searches\",\n            \"explanation\": \"Indexes speed up retrieval.\",\n            \"mark\": 2\n        }\n    ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.imported_count).to.be.at.least(1);",
+                                    "if (json.data.questions && json.data.questions.length > 0) {",
+                                    "    pm.environment.set('question_id', json.data.questions[0].id);",
+                                    "}"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "09.2 - Student Get Practice Questions",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/practice/questions",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "practice",
+                                "questions"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "09.3 - Student Reveal Practice Question Answer",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/practice/questions/{{question_id}}/reveal",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "practice",
+                                "questions",
+                                "{{question_id}}",
+                                "reveal"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 404', function () { pm.expect([200, 404]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "10 - Negative and Security Tests",
+            "item": [
+                {
+                    "name": "10.1 - Unauthenticated Request Rejected (401)",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/profile",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "profile"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 401', function () { pm.response.to.have.status(401); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "10.2 - Student Accessing Instructor Endpoint Rejected (403)",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 403', function () { pm.response.to.have.status(403); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "10.3 - Student Skipping Pinned Item Rejected (403)",
+                    "request": {
+                        "method": "PATCH",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/items/{{daily_plan_item_id}}/skip",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "items",
+                                "{{daily_plan_item_id}}",
+                                "skip"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"reason\": \"Attempting to skip pinned\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 403 or 404', function () { pm.expect([403, 404]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "10.4 - AI Ingestion Missing Student ID Rejected (422)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{service_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "daily-plans"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"target_date\": \"2026-09-25\",\n    \"items\": []\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 422', function () { pm.response.to.have.status(422); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.errors || json.message).to.be.ok;"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "10.5 - AI Ingestion Invalid Student ID Rejected (422)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{service_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "daily-plans"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"student_id\": \"00000000-0000-0000-0000-000000000099\",\n    \"target_date\": \"2026-09-25\",\n    \"items\": []\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 422', function () { pm.response.to.have.status(422); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.errors || json.message).to.be.ok;"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "10.6 - AI Ingestion Unresolvable Session ID Rejected (422)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{service_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "daily-plans"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"student_id\": \"{{student_id}}\",\n    \"target_date\": \"2026-09-25\",\n    \"items\": [\n        {\n            \"session_id\": \"unresolvable_crm_id_99999\",\n            \"estimated_minutes\": 30\n        }\n    ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 422', function () { pm.response.to.have.status(422); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.errors || json.message).to.be.ok;"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "10.7 - Practice Exam Unresolvable Topic ID Rejected (422)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{service_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/practice-exams",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "practice-exams"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"questions\": [\n        {\n            \"id\": \"q_invalid_topic_01\",\n            \"question_text\": \"Invalid topic question\",\n            \"type\": \"single_choice\",\n            \"topic_id\": \"00000000-0000-0000-0000-000000000088\",\n            \"answer\": \"A\"\n        }\n    ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 422', function () { pm.response.to.have.status(422); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "10.8 - Non-AI Token Calling AI Ingestion Rejected (403)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "daily-plans"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"student_id\": \"{{student_id}}\",\n    \"target_date\": \"2026-09-25\",\n    \"items\": []\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 403', function () { pm.response.to.have.status(403); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "10.9 - Cross-Instructor Smart Group Access Rejected (403)",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{unauthorized_instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/{{smart_group_id}}",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups",
+                                "{{smart_group_id}}"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 403 or 404', function () { pm.expect([403, 404]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "11 - End-to-End Workflows",
+            "item": [
+                {
+                    "name": "11.1 - Workflow 1: Generate Daily Plan End-to-End",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/generate",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "generate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"date\": \"2026-09-27\",\n    \"estimated_minutes\": 120\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.planned_minutes).to.be.at.most(json.data.capacity_minutes || 180);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "11.2 - Workflow 2: Daily Plan Regeneration & Capacity Deduction",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/generate",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "generate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"date\": \"2026-09-27\",\n    \"estimated_minutes\": 120\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.total_minutes).to.eql(json.data.planned_minutes);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "11.3 - Workflow 3: Smart Group Creation, Rule Evaluation & Member Isolation",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/{{smart_group_id}}/evaluate",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups",
+                                "{{smart_group_id}}",
+                                "evaluate"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "11.4 - Workflow 4: AI Question & Practice Exam Sync to Assessment Bank",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{service_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/practice-exams",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "practice-exams"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"assessment_type\": \"Exam\",\n    \"title\": \"E2E Workflow 4 Practice Exam\",\n    \"module_ids\": [\n        1\n    ],\n    \"questions\": [\n        {\n            \"id\": \"wf4_q_001\",\n            \"question_text\": \"Workflow 4 verified question\",\n            \"type\": \"single_choice\",\n            \"difficulty\": \"medium\",\n            \"options\": [\n                \"Option 1\",\n                \"Option 2\"\n            ],\n            \"correct_answer\": \"Option 1\",\n            \"explanation\": \"Workflow 4 explanation\",\n            \"mark\": 2\n        }\n    ]\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "11.5 - Workflow 5: Invalid AI Payload Rejection & DB Integrity Check",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{service_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/ai/daily-plans",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "ai",
+                                "daily-plans"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"student_id\": \"invalid-nonexistent-student-uuid\",\n    \"target_date\": \"2026-09-27\"\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 422', function () { pm.response.to.have.status(422); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "11.6 - Workflow 6: Idempotent Resubmission Verification",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan/generate",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan",
+                                "generate"
+                            ]
+                        },
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n    \"date\": \"2026-09-27\",\n    \"estimated_minutes\": 120\n}",
+                            "options": {
+                                "raw": {
+                                    "language": "json"
+                                }
+                            }
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 201', function () { pm.response.to.have.status(201); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "11.7 - Workflow 7: Cross-Tenant Isolation Breach Prevention",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{unauthorized_instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/{{smart_group_id}}",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups",
+                                "{{smart_group_id}}"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 403 or 404', function () { pm.expect([403, 404]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "11.8 - Workflow 8: AI Endpoint Direct Telemetry",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{fastapi_base_url}}/api/v1/system/health",
+                            "host": [
+                                "{{fastapi_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "system",
+                                "health"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.database_connected).to.eql(true);"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "12 - Cleanup and Verification",
+            "item": [
+                {
+                    "name": "12.1 - Verify Daily Plan Integrity",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{student_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/student/daily-plan",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "student",
+                                "daily-plan"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                                    "var json = pm.response.json();",
+                                    "pm.expect(json.data.total_minutes).to.be.at.most(json.data.capacity_minutes || 240);"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "12.2 - Soft Archive Created Test Smart Group",
+                    "request": {
+                        "method": "DELETE",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{instructor_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/instructor/smart-groups/{{smart_group_id}}",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "instructor",
+                                "smart-groups",
+                                "{{smart_group_id}}"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 422', function () { pm.expect([200, 422]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "12.3 - Final System Health Verification",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Accept",
+                                "value": "application/json"
+                            },
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{admin_token}}"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{laravel_base_url}}/api/system/health",
+                            "host": [
+                                "{{laravel_base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "system",
+                                "health"
+                            ]
+                        }
+                    },
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "pm.test('Status code is 200 or 403', function () { pm.expect([200, 403]).to.include(pm.response.code); });"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

@@ -13,6 +13,13 @@ class StoreAiSmartGroupRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('operator') && is_string($this->operator)) {
+            $this->merge(['operator' => strtoupper($this->operator)]);
+        }
+    }
+
     public function rules(): array
     {
         return [
@@ -20,8 +27,8 @@ class StoreAiSmartGroupRequest extends FormRequest
             'purpose' => ['nullable', 'string', 'max:1000'],
             'operator' => ['required', 'string', Rule::in(SmartGroupLogicalOperatorEnum::values())],
             'conditions' => ['required', 'array', 'min:1'],
-            'conditions.*.field' => ['required', 'string'],
-            'conditions.*.operator' => ['required', 'string'],
+            'conditions.*.field' => ['required', 'string', Rule::in(\App\Enums\SmartGroupConditionFieldEnum::values())],
+            'conditions.*.operator' => ['required', 'string', Rule::in(\App\Enums\SmartGroupConditionOperatorEnum::values())],
             'conditions.*.value' => ['nullable'],
             'conditions.*.topic_id' => ['nullable', 'string'],
             'delivery_scope_id' => ['nullable', 'uuid', 'exists:instructor_scopes,id'],

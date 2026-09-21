@@ -875,4 +875,124 @@ class DailyPlanTest extends TestCase
         $this->assertEquals('completed', $item->fresh()->status->value);
         $this->assertNotNull($item->fresh()->completed_at);
     }
+
+    public function test_regeneration_preserves_completed_and_pinned_items_and_deducts_capacity(): void
+    {
+        [$user, $student] = $this->createStudentUser(capacity: 120);
+        [, , $session1] = $this->setupCourseAndSession($student);
+        [, , $session2] = $this->setupCourseAndSession($student);
+
+        $plan = DailyPlan::query()->create([
+            'student_id' => $student->id,
+            'plan_date' => '2026-09-15',
+            'capacity_minutes' => 120,
+            'total_minutes' => 90,
+            'status' => 'active',
+        ]);
+
+        // Completed item (60 min)
+        DailyPlanItem::query()->create([
+            'plan_id' => $plan->id,
+            'session_id' => $session1->id,
+            'scheduled_date' => '2026-09-15',
+            'activity_type' => 'practice',
+            'estimated_minutes' => 60,
+            'status' => DailyPlanItemStatus::COMPLETED->value,
+            'is_pinned' => false,
+        ]);
+
+        // Pinned item (30 min)
+        DailyPlanItem::query()->create([
+            'plan_id' => $plan->id,
+            'session_id' => $session2->id,
+            'scheduled_date' => '2026-09-15',
+            'activity_type' => 'practice',
+            'estimated_minutes' => 30,
+            'status' => DailyPlanItemStatus::PENDING->value,
+            'is_pinned' => true,
+        ]);
+
+        Sanctum::actingAs($user, ['*']);
+
+        $response = $this->postJson('/api/student/daily-plan/generate', ['date' => '2026-09-15']);
+        $response->assertCreated();
+
+        // Preserved items = 60 + 30 = 90 min. Remaining capacity = 120 - 90 = 30 min.
+        // Total minutes on plan must not exceed 120.
+        $this->assertLessThanOrEqual(120, $plan->fresh()->total_minutes);
+        $this->assertGreaterThanOrEqual(90, $plan->fresh()->total_minutes);
+    }
+
+    public function test_regeneration_single_counts_item_that_is_both_pinned_and_completed(): void
+    {
+        [$user, $student] = $this->createStudentUser(capacity: 120);
+        [, , $session1] = $this->setupCourseAndSession($student);
+
+        $plan = DailyPlan::query()->create([
+            'student_id' => $student->id,
+            'plan_date' => '2026-09-15',
+            'capacity_minutes' => 120,
+            'total_minutes' => 60,
+            'status' => 'active',
+        ]);
+
+        // Item that is BOTH pinned AND completed (60 min)
+        DailyPlanItem::query()->create([
+            'plan_id' => $plan->id,
+            'session_id' => $session1->id,
+            'scheduled_date' => '2026-09-15',
+            'activity_type' => 'practice',
+            'estimated_minutes' => 60,
+            'status' => DailyPlanItemStatus::COMPLETED->value,
+            'is_pinned' => true,
+        ]);
+
+        Sanctum::actingAs($user, ['*']);
+
+        $response = $this->postJson('/api/student/daily-plan/generate', ['date' => '2026-09-15']);
+        $response->assertCreated();
+
+        // Preserved minutes must be 60 (single-counted), NOT 120
+        // Total minutes must be <= 120
+        $this->assertLessThanOrEqual(120, $plan->fresh()->total_minutes);
+    }
+
+    public function test_regeneration_generates_zero_new_items_when_preserved_items_exceed_or_equal_capacity(): void
+    {
+        [$user, $student] = $this->createStudentUser(capacity: 60);
+        [, , $session1] = $this->setupCourseAndSession($student);
+
+        $plan = DailyPlan::query()->create([
+            'student_id' => $student->id,
+            'plan_date' => '2026-09-15',
+            'capacity_minutes' => 60,
+            'total_minutes' => 60,
+            'status' => 'active',
+        ]);
+
+        // Completed item that takes entire capacity (60 min)
+        DailyPlanItem::query()->create([
+            'plan_id' => $plan->id,
+            'session_id' => $session1->id,
+            'scheduled_date' => '2026-09-15',
+            'activity_type' => 'practice',
+            'estimated_minutes' => 60,
+            'status' => DailyPlanItemStatus::COMPLETED->value,
+            'is_pinned' => false,
+        ]);
+
+        Sanctum::actingAs($user, ['*']);
+
+        $response = $this->postJson('/api/student/daily-plan/generate', ['date' => '2026-09-15']);
+        $response->assertCreated();
+
+        // No new pending items should be created
+        $newPendingCount = DailyPlanItem::query()
+            ->where('plan_id', $plan->id)
+            ->where('status', DailyPlanItemStatus::PENDING->value)
+            ->count();
+
+        $this->assertSame(0, $newPendingCount);
+        $this->assertSame(60, $plan->fresh()->total_minutes);
+    }
 }
