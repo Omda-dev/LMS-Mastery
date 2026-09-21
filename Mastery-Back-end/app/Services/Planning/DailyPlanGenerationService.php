@@ -74,47 +74,93 @@ class DailyPlanGenerationService
     public function generateForDate(
         Student $student,
         CarbonInterface|string|null $targetDate = null,
-        bool $forceRegenerate = false
+        bool $forceRegenerate = false,
+        ?int $customCapacity = null
     ): DailyPlan {
         $date = $targetDate ? Carbon::parse($targetDate)->toDateString() : now()->toDateString();
-        $capacity = $student->available_minutes_per_day !== null
+        $capacity = $customCapacity ?: ($student->available_minutes_per_day !== null
             ? (int) $student->available_minutes_per_day
-            : (int) config('daily_plan.default_daily_minutes', 120);
+            : (int) config('daily_plan.default_daily_minutes', 120));
+
+        // Check for existing plan and preserved items
+        $existingPlan = DailyPlan::query()
+            ->where('student_id', $student->id)
+            ->where('plan_date', $date)
+            ->first();
+
+        $preservedMinutes = 0;
+        $preservedSessionIds = [];
+        if ($existingPlan) {
+            $preservedItems = DailyPlanItem::query()
+                ->where('plan_id', $existingPlan->id)
+                ->where(function ($q) {
+                    $q->whereIn('status', [
+                        DailyPlanItemStatus::COMPLETED->value,
+                        DailyPlanItemStatus::SKIPPED->value,
+                        DailyPlanItemStatus::SHIFTED->value,
+                    ])->orWhere('is_pinned', true);
+                })
+                ->get();
+
+            // Single-count each preserved item once (even if both pinned and completed/skipped/shifted)
+            $preservedMinutes = (int) $preservedItems->sum('estimated_minutes');
+            $preservedSessionIds = $preservedItems->pluck('session_id')->filter()->map(fn ($id) => (string) $id)->all();
+        }
+
+        $remainingCapacity = max(0, $capacity - $preservedMinutes);
 
         // 1. Build today's normalized planning context
         $context = $this->contextBuilder->build($student, $date);
 
-        // 2. Attempt AI generation if enabled
+        // 2. Attempt AI generation if enabled and there is remaining capacity
         $selectedItems = null;
         $aiRationale = null;
         $priorityBudgets = null;
-        $aiPayload = $this->aiClient->generate($context);
 
-        if ($aiPayload !== null) {
-            $validation = $this->validator->validate($aiPayload, $student, $date, $context);
-            if ($validation['valid'] && ! empty($validation['items'])) {
-                $selectedItems = $validation['items'];
+        if ($remainingCapacity <= 0) {
+            $selectedItems = [];
+        } else {
+            $aiPayload = $this->aiClient->generate($context);
 
-                // Only kept when the plan itself was kept: reasoning that
-                // explains a discarded plan would describe work the student
-                // never sees.
-                $rationale = trim((string) (
-                    $aiPayload['ai_planning_rationale'] ?? $aiPayload['reasoning_summary'] ?? ''
-                ));
-                $aiRationale = $rationale !== '' ? $rationale : null;
+            if ($aiPayload !== null) {
+                $validation = $this->validator->validate($aiPayload, $student, $date, $context);
+                if ($validation['valid'] && ! empty($validation['items'])) {
+                    $aiItems = [];
+                    $accumulated = 0;
+                    foreach ($validation['items'] as $it) {
+                        $sid = ! empty($it['session_id']) ? (string) $it['session_id'] : null;
+                        if ($sid && in_array($sid, $preservedSessionIds, true)) {
+                            continue;
+                        }
+                        $dur = (int) ($it['estimated_minutes'] ?? 30);
+                        if ($accumulated + $dur <= $remainingCapacity || ! empty($it['is_pinned'])) {
+                            $aiItems[] = $it;
+                            $accumulated += $dur;
+                        }
+                    }
+                    $selectedItems = $aiItems;
 
-                $budgets = $aiPayload['priority_time_budgets'] ?? null;
-                $priorityBudgets = is_array($budgets) && $budgets !== [] ? $budgets : null;
-            } else {
-                Log::warning('DailyPlanGenerationService: AI response invalid or exceeded capacity, using deterministic fallback', [
-                    'errors' => $validation['errors'],
-                ]);
+                    // Only kept when the plan itself was kept: reasoning that
+                    // explains a discarded plan would describe work the student
+                    // never sees.
+                    $rationale = trim((string) (
+                        $aiPayload['ai_planning_rationale'] ?? $aiPayload['reasoning_summary'] ?? ''
+                    ));
+                    $aiRationale = $rationale !== '' ? $rationale : null;
+
+                    $budgets = $aiPayload['priority_time_budgets'] ?? null;
+                    $priorityBudgets = is_array($budgets) && $budgets !== [] ? $budgets : null;
+                } else {
+                    Log::warning('DailyPlanGenerationService: AI response invalid or exceeded capacity, using deterministic fallback', [
+                        'errors' => $validation['errors'],
+                    ]);
+                }
             }
-        }
 
-        // 3. Fallback: Deterministic selection if AI is disabled, failed, or invalid
-        if ($selectedItems === null) {
-            $selectedItems = $this->generateDeterministicPlanItems($context, $capacity);
+            // 3. Fallback: Deterministic selection if AI is disabled, failed, or invalid
+            if ($selectedItems === null) {
+                $selectedItems = $this->generateDeterministicPlanItems($context, $remainingCapacity, $preservedSessionIds);
+            }
         }
 
         // 4. Authoritatively persist the plan and items
@@ -129,28 +175,21 @@ class DailyPlanGenerationService
             $plan->ai_rationale = $aiRationale;
             $plan->priority_budgets = $priorityBudgets;
 
-            // Calculate total planned minutes
-            $totalMinutes = array_sum(array_column($selectedItems, 'estimated_minutes'));
-            $plan->total_minutes = $totalMinutes;
-            $plan->save();
-
             // Handle regeneration: clear existing pending items that are not pinned,
             // while preserving completed, skipped, or pinned items
-            $existingPinnedItemKeys = DailyPlanItem::query()
-                ->where('plan_id', $plan->id)
-                ->where('is_pinned', true)
-                ->pluck('id')
-                ->all();
-
-            DailyPlanItem::query()
-                ->where('plan_id', $plan->id)
-                ->where('status', DailyPlanItemStatus::PENDING->value)
-                ->where('is_pinned', false)
-                ->delete();
+            if ($plan->exists) {
+                DailyPlanItem::query()
+                    ->where('plan_id', $plan->id)
+                    ->where('status', DailyPlanItemStatus::PENDING->value)
+                    ->where('is_pinned', false)
+                    ->delete();
+            } else {
+                $plan->save();
+            }
 
             // Persist the items
             foreach ($selectedItems as $item) {
-                // If this session is already pinned on this plan, keep existing record
+                // If this session is already pinned or preserved on this plan, keep existing record
                 if (! empty($item['session_id'])) {
                     $existingItem = DailyPlanItem::query()
                         ->where('plan_id', $plan->id)
@@ -181,7 +220,7 @@ class DailyPlanGenerationService
                 ]);
             }
 
-            // Recalculate total minutes based on saved items
+            // Recalculate total minutes based on all saved items (preserved + newly generated)
             $actualTotal = (int) $plan->items()->sum('estimated_minutes');
             $plan->update(['total_minutes' => $actualTotal]);
 
@@ -193,9 +232,10 @@ class DailyPlanGenerationService
      * Deterministic plan item generation based on authoritative priority and capacity.
      *
      * @param array<string, mixed> $context
+     * @param array<int, string> $excludeSessionIds
      * @return array<int, array<string, mixed>>
      */
-    public function generateDeterministicPlanItems(array $context, int $capacity): array
+    public function generateDeterministicPlanItems(array $context, int $capacity, array $excludeSessionIds = []): array
     {
         if ($capacity <= 0) {
             return [];
@@ -205,8 +245,13 @@ class DailyPlanGenerationService
 
         // 1. Pinned items MUST be scheduled
         foreach ($context['pinned_items'] ?? [] as $pinned) {
+            $sessionId = $pinned['session_id'] ?? null;
+            if ($sessionId && in_array((string) $sessionId, $excludeSessionIds, true)) {
+                continue;
+            }
+
             $candidates[] = [
-                'session_id' => $pinned['session_id'] ?? null,
+                'session_id' => $sessionId,
                 'topic_id' => $pinned['topic_id'] ?? null,
                 'module_id' => $pinned['module_id'] ?? null,
                 'activity_type' => $pinned['activity_type'] ?? 'practice',
@@ -224,9 +269,8 @@ class DailyPlanGenerationService
 
         // 2. Unfinished items from previous days
         foreach ($context['unfinished_items'] ?? [] as $unfinished) {
-            // Avoid duplicate with pinned items
             $sessionId = $unfinished['session_id'] ?? null;
-            if ($sessionId && $this->containsSession($candidates, $sessionId)) {
+            if ($sessionId && (in_array((string) $sessionId, $excludeSessionIds, true) || $this->containsSession($candidates, $sessionId))) {
                 continue;
             }
 
@@ -250,7 +294,7 @@ class DailyPlanGenerationService
         // 3. Shifted items for today
         foreach ($context['shifted_items'] ?? [] as $shifted) {
             $sessionId = $shifted['session_id'] ?? null;
-            if ($sessionId && $this->containsSession($candidates, $sessionId)) {
+            if ($sessionId && (in_array((string) $sessionId, $excludeSessionIds, true) || $this->containsSession($candidates, $sessionId))) {
                 continue;
             }
 
@@ -274,7 +318,7 @@ class DailyPlanGenerationService
         // 4. Eligible sessions from learning path
         foreach ($context['sessions'] ?? [] as $session) {
             $sessionId = $session['session_id'] ?? null;
-            if ($sessionId && $this->containsSession($candidates, $sessionId)) {
+            if ($sessionId && (in_array((string) $sessionId, $excludeSessionIds, true) || $this->containsSession($candidates, $sessionId))) {
                 continue;
             }
 

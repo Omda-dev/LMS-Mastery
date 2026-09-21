@@ -39,15 +39,28 @@ class AiDailyPlanController extends Controller
         }
 
         if (! $student) {
-            $student = Student::query()->first();
-        }
-
-        if (! $student) {
-            return $this->error('No student found to attach the daily plan.', 422);
+            return $this->error('The provided student_id does not exist or is invalid.', 422);
         }
 
         $capacity = (int) ($request->validated('capacity_minutes') ?: $student->available_minutes_per_day ?: 240);
         $rawItems = $request->validated('items') ?: $request->validated('schedule') ?: [];
+
+        // Pre-validate all session_ids before opening transaction
+        foreach ($rawItems as $item) {
+            $rawSessionId = $item['session_id'] ?? null;
+            if ($rawSessionId !== null && $rawSessionId !== '') {
+                $exists = false;
+                if (Str::isUuid($rawSessionId)) {
+                    $exists = CourseSession::query()->where('id', $rawSessionId)->exists();
+                } else {
+                    $exists = CourseSession::query()->where('crm_external_id', (string) $rawSessionId)->exists();
+                }
+
+                if (! $exists) {
+                    return $this->error("The session_id '{$rawSessionId}' could not be resolved to a valid course session.", 422);
+                }
+            }
+        }
 
         return DB::transaction(function () use ($request, $student, $dateStr, $capacity, $rawItems) {
             $plan = DailyPlan::query()->firstOrNew([

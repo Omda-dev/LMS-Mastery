@@ -119,13 +119,18 @@ async def get_thread_messages(thread_id: str, limit: int = 20) -> list[dict[str,
                 SELECT messages, created_at
                 FROM chat_messages
                 WHERE thread_id = %s
-                ORDER BY created_at ASC
+                ORDER BY created_at DESC
                 LIMIT %s
                 """,
                 (thread_id, limit)
             )
             records = await rows.fetchall()
-            
+
+            # Take the NEWEST page of turns, then restore chronological order.
+            # (Previously ASC + LIMIT kept the oldest turns and silently dropped
+            # the newest ones once a thread outgrew the limit.)
+            records = list(reversed(records))
+
             messages = []
             for row in records:
                 raw_messages = row[0]
@@ -143,6 +148,53 @@ async def get_thread_messages(thread_id: str, limit: int = 20) -> list[dict[str,
     except Exception as e:
         logger.error(f"Failed to fetch thread messages via DB pool for {thread_id}: {e}")
         return []
+
+
+async def get_boundary_turn(thread_id: str, position: str = "last") -> Optional[dict[str, Any]]:
+    """
+    Fetch a single boundary turn for a thread: the most recent turn when
+    position='last', or the earliest when position='first'.
+
+    Unlike get_thread_messages_bounded, refusal turns are NOT filtered out:
+    "what was my last message" must quote the turn even if its answer was a
+    refusal. Returns {'user', 'assistant', 'created_at'} or None.
+    """
+    if not thread_id:
+        return None
+
+    order = "DESC" if position == "last" else "ASC"
+    try:
+        async with get_connection() as conn:
+            rows = await conn.execute(
+                f"""
+                SELECT messages, created_at
+                FROM chat_messages
+                WHERE thread_id = %s
+                ORDER BY created_at {order}, ctid {order}
+                LIMIT 1
+                """,
+                (thread_id,)
+            )
+            record = await rows.fetchone()
+
+        if not record:
+            return None
+
+        raw_messages = record[0]
+        turn = json.loads(raw_messages) if isinstance(raw_messages, str) else raw_messages
+        if not isinstance(turn, list):
+            return None
+
+        user_msg = next((m.get("content", "") for m in turn if m.get("role") == "user"), "")
+        assistant_msg = next((m.get("content", "") for m in turn if m.get("role") == "assistant"), "")
+        return {
+            "user": user_msg,
+            "assistant": assistant_msg,
+            "created_at": _format_created_at(record[1]),
+        }
+    except Exception as e:
+        logger.error(f"[ChatHistory] Failed to fetch {position} turn for {thread_id}: {e}")
+        return None
 
 
 def _estimate_tokens(text: str) -> int:

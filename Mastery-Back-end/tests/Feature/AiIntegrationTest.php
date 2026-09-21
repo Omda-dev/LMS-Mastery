@@ -10,8 +10,11 @@ use App\Models\CourseSession;
 use App\Models\DailyPlan;
 use App\Models\DailyPlanItem;
 use App\Models\Diploma;
+use App\Models\MasteryGroup;
 use App\Models\Question;
+use App\Models\SmartGroupPracticeExam;
 use App\Models\Student;
+use App\Models\Topic;
 use App\Models\User;
 use App\Support\AiServiceAccount;
 use Database\Seeders\AiServiceUserSeeder;
@@ -45,10 +48,19 @@ class AiIntegrationTest extends TestCase
         $this->postJson('/api/ai/daily-plans', [])->assertUnauthorized();
     }
 
+    public function test_token_without_ability_is_forbidden(): void
+    {
+        $ai = $this->aiUser();
+        Sanctum::actingAs($ai, []);
+
+        $this->postJson('/api/ai/practice-exams', ['questions' => []])->assertForbidden();
+        $this->postJson('/api/ai/daily-plans', ['student_id' => 'foo'])->assertForbidden();
+    }
+
     public function test_ai_can_store_practice_exam_with_questions(): void
     {
         $ai = $this->aiUser();
-        Sanctum::actingAs($ai);
+        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM]);
 
         $payload = [
             'assessment_type' => 'Exam',
@@ -108,7 +120,7 @@ class AiIntegrationTest extends TestCase
     public function test_ai_can_store_daily_plan_and_items(): void
     {
         $ai = $this->aiUser();
-        Sanctum::actingAs($ai);
+        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN]);
 
         $user = User::factory()->create(['name' => 'Test Student']);
         $user->assignRole(RoleEnum::STUDENT->value);
@@ -210,5 +222,109 @@ class AiIntegrationTest extends TestCase
             'source' => QuestionSource::AI->value,
             'status' => QuestionStatus::DRAFT->value,
         ]);
+    }
+
+    public function test_store_daily_plan_rejects_missing_or_invalid_student_id_with_422(): void
+    {
+        $ai = $this->aiUser();
+        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN]);
+
+        // Missing student_id
+        $this->postJson('/api/ai/daily-plans', [
+            'plan_date' => '2026-09-20',
+            'items' => [],
+        ])->assertStatus(422);
+
+        // Invalid non-existent student_id
+        $nonExistentUuid = '00000000-0000-0000-0000-000000000099';
+        $this->postJson('/api/ai/daily-plans', [
+            'student_id' => $nonExistentUuid,
+            'plan_date' => '2026-09-20',
+            'items' => [],
+        ])->assertStatus(422);
+    }
+
+    public function test_store_daily_plan_rejects_unresolvable_session_id_with_422(): void
+    {
+        $ai = $this->aiUser();
+        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN]);
+
+        $user = User::factory()->create();
+        $user->assignRole(RoleEnum::STUDENT->value);
+        $student = $user->resolveStudentProfile();
+
+        $response = $this->postJson('/api/ai/daily-plans', [
+            'student_id' => $student->id,
+            'plan_date' => '2026-09-20',
+            'items' => [
+                [
+                    'session_id' => 'unresolvable_crm_code_999',
+                    'estimated_minutes' => 30,
+                    'activity_type' => 'practice',
+                ],
+            ],
+        ]);
+
+        $response->assertStatus(422);
+        $response->assertJsonPath('success', false);
+    }
+
+    public function test_store_practice_exam_links_to_smart_group_practice_exams(): void
+    {
+        $ai = $this->aiUser();
+        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM]);
+
+        $group = MasteryGroup::query()->create([
+            'name' => 'Math Smart Group',
+            'type' => \App\Enums\GroupType::SMART->value,
+            'status' => \App\Enums\GroupStatus::ACTIVE->value,
+            'source' => 'ai',
+            'created_by' => $ai->id,
+        ]);
+
+        $payload = [
+            'group_id' => $group->id,
+            'practice_exam_id' => 'pe_test_123',
+            'group_aim' => 'Master algebra',
+            'questions' => [
+                [
+                    'id' => 'q_pe_01',
+                    'question_text' => 'What is x if 2x = 4?',
+                    'type' => 'single_choice',
+                    'difficulty' => 'easy',
+                    'answer' => '2',
+                ],
+            ],
+        ];
+
+        $response = $this->postJson('/api/ai/practice-exams', $payload);
+        $response->assertCreated();
+
+        $this->assertDatabaseHas('smart_group_practice_exams', [
+            'group_id' => $group->id,
+            'practice_exam_id' => 'pe_test_123',
+            'group_aim' => 'Master algebra',
+            'status' => 'assigned',
+        ]);
+    }
+
+    public function test_store_practice_exam_rejects_unresolvable_topic_id_with_422(): void
+    {
+        $ai = $this->aiUser();
+        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM]);
+
+        $payload = [
+            'questions' => [
+                [
+                    'id' => 'q_pe_02',
+                    'question_text' => 'Solve for y',
+                    'type' => 'single_choice',
+                    'topic_id' => '00000000-0000-0000-0000-000000000088',
+                    'answer' => '5',
+                ],
+            ],
+        ];
+
+        $this->postJson('/api/ai/practice-exams', $payload)->assertStatus(422);
     }
 }

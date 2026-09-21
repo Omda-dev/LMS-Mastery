@@ -25,67 +25,17 @@ class StudentProgressSeeder extends Seeder
             ['status' => 'active']
         );
 
-        // 2. Define full student set (std_001 to std_005 + main student@amit.learning)
+        // 2. Define single important student (student@amit.learning)
         $studentsData = [
             [
-                'name' => 'Student One',
+                'name' => 'Student',
                 'email' => 'student@amit.learning',
                 'external_id' => 'std_000',
                 'group_id' => 'group_001',
                 'group' => $group1,
                 'diploma_id' => 'testing_diploma',
-                'current_module' => 10,
-                'current_session' => 10,
-            ],
-            [
-                'name' => 'Student Two (std_001)',
-                'email' => 'std_001@amit.learning',
-                'external_id' => 'std_001',
-                'group_id' => 'group_001',
-                'group' => $group1,
-                'diploma_id' => 'ai_mastery',
-                'current_module' => 2,
-                'current_session' => 3,
-            ],
-            [
-                'name' => 'Student Three (std_002)',
-                'email' => 'std_002@amit.learning',
-                'external_id' => 'std_002',
-                'group_id' => 'group_001',
-                'group' => $group1,
-                'diploma_id' => 'ai_mastery',
                 'current_module' => 1,
                 'current_session' => 1,
-            ],
-            [
-                'name' => 'Student Four (std_003)',
-                'email' => 'std_003@amit.learning',
-                'external_id' => 'std_003',
-                'group_id' => 'group_002',
-                'group' => $group2,
-                'diploma_id' => 'fullstack_mastery',
-                'current_module' => 3,
-                'current_session' => 5,
-            ],
-            [
-                'name' => 'Student Five (std_004)',
-                'email' => 'std_004@amit.learning',
-                'external_id' => 'std_004',
-                'group_id' => 'group_001',
-                'group' => $group1,
-                'diploma_id' => 'ai_mastery',
-                'current_module' => 4,
-                'current_session' => 6,
-            ],
-            [
-                'name' => 'Student Six (std_005)',
-                'email' => 'std_005@amit.learning',
-                'external_id' => 'std_005',
-                'group_id' => 'group_002',
-                'group' => $group2,
-                'diploma_id' => 'fullstack_mastery',
-                'current_module' => 5,
-                'current_session' => 8,
             ],
         ];
 

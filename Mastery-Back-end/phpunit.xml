@@ -43,5 +43,7 @@
         <env name="CHATBOT_BASE_URL" value="http://127.0.0.1:8001"/>
         <env name="QUESTION_BANK_ENABLED" value="false"/>
         <env name="QUESTION_BANK_BASE_URL" value="http://127.0.0.1:8002"/>
+        <env name="DAILY_PLAN_AI_ENABLED" value="false"/>
+        <env name="DAILY_PLAN_AI_BASE_URL" value="http://127.0.0.1:8003"/>
     </php>
 </phpunit>

@@ -27,49 +27,35 @@ class GroupLearningPathSeeder extends Seeder
         Role::firstOrCreate(['name' => RoleEnum::INSTRUCTOR->value, 'guard_name' => 'api']);
         Role::firstOrCreate(['name' => RoleEnum::STUDENT->value, 'guard_name' => 'api']);
 
-        // 2. Users
+        // 2. Users: Use canonical accounts
         $instructor = User::updateOrCreate(
-            ['email' => 'instructor@example.com'],
+            ['email' => 'instructor@amit.learning'],
             [
-                'name' => 'Instructor User',
-                'password' => Hash::make('password'),
+                'name' => 'Instructor',
+                'password' => Hash::make('12345678'),
+                'status' => 'active',
+                'email_verified_at' => now(),
             ]
         );
         $instructor->syncRoles([RoleEnum::INSTRUCTOR->value]);
 
-        $studentUserA = User::updateOrCreate(
-            ['email' => 'student_a@example.com'],
+        $studentUser = User::updateOrCreate(
+            ['email' => 'student@amit.learning'],
             [
-                'name' => 'Student A',
-                'password' => Hash::make('password'),
-            ]
-        );
-        $studentUserA->syncRoles([RoleEnum::STUDENT->value]);
-
-        $studentUserB = User::updateOrCreate(
-            ['email' => 'student_b@example.com'],
-            [
-                'name' => 'Student B',
-                'password' => Hash::make('password'),
-            ]
-        );
-        $studentUserB->syncRoles([RoleEnum::STUDENT->value]);
-
-        // Student profiles
-        $studentA = Student::updateOrCreate(
-            ['user_id' => $studentUserA->id],
-            [
-                'external_id' => 'STD-GLP-A',
-                'full_name' => 'Student A',
+                'name' => 'Student',
+                'password' => Hash::make('12345678'),
                 'status' => 'active',
+                'email_verified_at' => now(),
             ]
         );
+        $studentUser->syncRoles([RoleEnum::STUDENT->value]);
 
-        $studentB = Student::updateOrCreate(
-            ['user_id' => $studentUserB->id],
+        // Student profile
+        $student = Student::updateOrCreate(
+            ['user_id' => $studentUser->id],
             [
-                'external_id' => 'STD-GLP-B',
-                'full_name' => 'Student B',
+                'external_id' => 'STD-0001',
+                'full_name' => 'Student',
                 'status' => 'active',
             ]
         );
@@ -157,12 +143,8 @@ class GroupLearningPathSeeder extends Seeder
         ]);
 
         // Enrollments
-        if (! $studentA->groups()->where('groups.id', $group1->id)->exists()) {
-            $studentA->groups()->attach($group1->id, ['id' => (string) str()->uuid(), 'status' => 'active', 'enrolled_at' => now()]);
-        }
-
-        if (! $studentB->groups()->where('groups.id', $group2->id)->exists()) {
-            $studentB->groups()->attach($group2->id, ['id' => (string) str()->uuid(), 'status' => 'active', 'enrolled_at' => now()]);
+        if (! $student->groups()->where('groups.id', $group1->id)->exists()) {
+            $student->groups()->attach($group1->id, ['id' => (string) str()->uuid(), 'status' => 'active', 'enrolled_at' => now()]);
         }
 
         // 5. Playlist

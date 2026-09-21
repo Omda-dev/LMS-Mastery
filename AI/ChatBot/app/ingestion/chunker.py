@@ -1,17 +1,38 @@
 from __future__ import annotations
 import logging
 from app.ingestion.models import ParsedDocument, ParsedSection, DocumentChunk
+from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-MAX_CHUNK_CHARS = 4000  # ~1000 tokens
+# Chunk sizing is configurable via CHUNK_SIZE / CHUNK_OVERLAP (characters).
+# These module constants are only last-resort fallbacks if settings fail to load.
+MAX_CHUNK_CHARS = 1000  # ~250 tokens per chunk with E5-grade models
 MIN_CHUNK_CHARS = 50    # Skip very short sections
-OVERLAP_CHARS = 400     # Overlap for context continuity
+OVERLAP_CHARS = 150     # Overlap for context continuity
+
+
+def _chunk_params() -> tuple[int, int]:
+    """Resolve chunk size/overlap from settings, with safety clamps.
+
+    The previous implementation ignored config entirely and hard-coded
+    4000/400 chars. Size is clamped to >= 200 chars; overlap is clamped to
+    [0, size // 2] so chunks always progress forward.
+    """
+    try:
+        settings = get_settings()
+        size = max(200, int(settings.chunk_size))
+        overlap = max(0, min(int(settings.chunk_overlap), size // 2))
+        return size, overlap
+    except Exception as e:  # pragma: no cover - settings should always load
+        logger.warning("Chunk params fell back to defaults (%s)", e)
+        return MAX_CHUNK_CHARS, OVERLAP_CHARS
 
 def chunk_document(doc: ParsedDocument, file_hash: str) -> list[DocumentChunk]:
     """
     Convert a ParsedDocument into embeddable DocumentChunks.
     """
+    max_chunk_chars, overlap_chars = _chunk_params()
     chunks = []
     global_index = 0
     buffer = ""
@@ -34,7 +55,7 @@ def chunk_document(doc: ParsedDocument, file_hash: str) -> list[DocumentChunk]:
         # Process buffer if exists
         if buffer:
             combined = buffer + "\n\n" + text
-            if len(combined) <= MAX_CHUNK_CHARS:
+            if len(combined) <= max_chunk_chars:
                 # Merge them
                 text = combined
                 # keep current section as primary
@@ -46,8 +67,8 @@ def chunk_document(doc: ParsedDocument, file_hash: str) -> list[DocumentChunk]:
             buffer_section = None
             
         # If text is too long, split it
-        if len(text) > MAX_CHUNK_CHARS:
-            parts = _split_text_with_overlap(text, MAX_CHUNK_CHARS, OVERLAP_CHARS)
+        if len(text) > max_chunk_chars:
+            parts = _split_text_with_overlap(text, max_chunk_chars, overlap_chars)
             for i, part in enumerate(parts):
                 chunks.append(_build_chunk(part, section, doc, global_index, file_hash, sub_chunk=i))
                 global_index += 1

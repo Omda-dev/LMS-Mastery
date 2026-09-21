@@ -3,7 +3,7 @@ Generation node: produces the final answer grounded in retrieved context.
 """
 from __future__ import annotations
 import logging
-from langchain_groq import ChatGroq
+import re
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
 from app.graph.state import GraphState
@@ -12,6 +12,70 @@ from app.rag.context_builder import build_scope_description
 from app.database.chat_history import get_thread_messages_bounded
 
 logger = logging.getLogger(__name__)
+
+# Decides whether the answer is grounded in course material (keep citations)
+# or conversational/identity/refusal in nature (suppress citations). The LLM
+# returns exactly one label; any ambiguity falls back to non-citation.
+CITATION_JUDGE_PROMPT = """You classify a previous answer produced by an educational assistant.
+Classify it into exactly one category:
+- "grounded": the answer explains a topic using the provided course materials or performs a technical task (code, math, definitions) based on those materials.
+- "non_grounded": the answer is conversational, a greeting, small talk, identity/system-meta content ("I am an AI assistant..."), a refusal, a scope notice (topic not covered / not unlocked yet), or a request to rephrase.
+
+Answer with EXACTLY one word: grounded or non_grounded. No punctuation, no explanation."""
+
+
+def _parse_citation_verdict(text: str) -> bool:
+    """Parse the judge's output into a keep-citations decision.
+
+    Tolerant of punctuation, markdown, truncation, and verdict prefixes
+    ('**grounded**', 'The answer is grounded.'). The negative pattern is
+    checked first so 'non-grounded' / 'not grounded' never match the
+    positive one. Any ambiguous output KEEPS citations: generation only
+    runs for authorized course questions with non-empty context, so the
+    deterministic guards already handled the obvious non-grounded cases.
+    """
+    verdict = (text or "").strip().lower()
+    if re.search(r"\bnon[\s_-]?grounded\b|\bnot\s+grounded\b", verdict):
+        return False
+    if re.search(r"\bgrounded\b", verdict):
+        return True
+    return True  # ambiguous -> keep citations
+
+
+def _judge_needs_citations_sync(answer: str) -> bool:
+    """Synchronous judge body - run in a thread executor by the async wrapper.
+
+    The judge replaces the previous ~40-entry substring blacklist, which
+    wrongly suppressed citations on any answer merely containing a phrase
+    like 'not covered' and kept them on unlisted conversational phrasings.
+
+    Failure behaviour: if the judge call errors out, citations are KEPT.
+    This is deliberate - the judge is a refinement on top of deterministic
+    guards (chitchat flag, empty-context check), so losing it must not
+    strip provenance from legitimately grounded answers.
+    """
+    if not answer or not answer.strip():
+        return False
+    try:
+        from app.utils.llm import get_resilient_llm
+        llm = get_resilient_llm(temperature=0.0, max_tokens=256)
+        response = llm.invoke([
+            SystemMessage(content=CITATION_JUDGE_PROMPT),
+            HumanMessage(content=answer[:4000]),
+        ])
+        raw = str(response.content)
+        keep = _parse_citation_verdict(raw)
+        logger.info("[Generation] Citation judge verdict: %r -> citations %s", raw.strip()[:60], "kept" if keep else "suppressed")
+        return keep
+    except Exception as e:
+        logger.warning("[Generation] Citation judge failed (%s) - keeping citations.", e)
+        return True
+
+
+async def _judge_needs_citations(answer: str) -> bool:
+    """Async wrapper: run the blocking judge call off the event loop."""
+    import asyncio
+    return await asyncio.get_event_loop().run_in_executor(None, _judge_needs_citations_sync, answer)
 
 async def generation_node(state: GraphState) -> dict:
     """
@@ -43,6 +107,35 @@ async def generation_node(state: GraphState) -> dict:
     )
     
     system_prompt = settings.corrective_llm_system_prompt
+
+    # Deterministic language directive: the model self-detecting the question's
+    # language intermittently adds unrequested Arabic sections to English
+    # answers (observed in production). Compute the language in code instead
+    # and append a hard per-request instruction.
+    from app.rules.chitchat import is_arabic as _question_is_arabic
+
+    # Language-switch requests ("in arabic", "by arabic", "respond in Arabic")
+    # are English text with zero Arabic characters, so is_arabic() alone would
+    # miss them — and an "English-only" directive against them makes the model
+    # deliberate the contradiction (observed: gpt-oss-120b leaked its whole
+    # scratchpad as the answer). Detect the switch request in code and route
+    # to the Arabic directive.
+    _switch_re = r"\b(?:respond|reply|answer|explain|translate|switch|talk|speak|write)\b.*\bin\s+arabic\b|\bin\s+arabic\s*(?:please|plz)?$|^in\s+arabic$"
+    wants_arabic = _question_is_arabic(question) or re.search(
+        _switch_re, (question or "").lower().strip()
+    )
+    if wants_arabic:
+        system_prompt += (
+            "\n\n5. LANGUAGE DIRECTIVE FOR THIS REQUEST (overrides any earlier language guidance):\n"
+            "- The student asked in ARABIC (or explicitly requested an Arabic response). Respond in Arabic.\n"
+            "- Keep all technical terminology, code, and keywords in English."
+        )
+    else:
+        system_prompt += (
+            "\n\n5. LANGUAGE DIRECTIVE FOR THIS REQUEST (overrides any earlier language guidance):\n"
+            "- The student asked in ENGLISH. Respond 100% in English.\n"
+            "- Do NOT add Arabic sections, translations, or clarifications of any kind."
+        )
     
     # Prepend scope info to context to guide the model
     full_context = f"""{scope_desc}
@@ -69,51 +162,40 @@ Here is the retrieved course material:
     response = await llm.ainvoke(messages)
     answer = str(response.content)
     step_times['generation'] = round((time.time() - t0) * 1000, 1)
+
+    # Canonical not-covered closing, enforced in CODE. The system prompt asks
+    # for the "unlocked materials" wording, but the model may paraphrase it
+    # (observed: "The provided course materials do not contain a detailed
+    # explanation of ..."). When the answer is a not-covered response, strip
+    # every phrasing variant of that closing and append the canonical line so
+    # the student always sees consistent, accurate wording.
+    _nc_variants = (
+        r"this topic is not covered"
+        r"|isn't detailed in your currently unlocked materials"
+        r"|do(?:es)? not contain a detailed (?:explanation|coverage)"
+        r"|not covered in your (?:provided course\s+materials|[\w\s]*curriculum)"
+        r"|غير مشمول|غير مفصل|غير مغطى|ليست جزءا من"
+    )
+    if re.search(_nc_variants, answer, re.IGNORECASE):
+        _nc_sentence = re.compile(
+            r"(?:^|(?<=[.!?\n]))\s*[^.!?\n]*(?:" + _nc_variants + r")[^.!?\n]*[.!?\n]*",
+            re.IGNORECASE,
+        )
+        cleaned = _nc_sentence.sub("", answer).strip()
+        canonical_close = (
+            "هذا الموضوع غير مفصّل في موادك المتاحة حاليًا — قد يُغطى أو لا يُغطى بتفصيل أكبر في الوحدات القادمة."
+            if wants_arabic else
+            "This topic isn't detailed in your currently unlocked materials — it may or may not be covered in more depth in your upcoming modules."
+        )
+        answer = cleaned + ("\n\n" if cleaned else "") + canonical_close
+        logger.info("[Generation] Canonical not-covered closing enforced in code.")
     
-    # Suppress sources if the answer is conversational, identity-related, or not grounded in materials
-    non_citation_indicators = [
-        "not covered",
-        "is not covered",
-        "isn't covered",
-        "are not covered",
-        "aren't covered",
-        "has not been covered",
-        "hasn't been covered",
-        "not mentioned in",
-        "not found in",
-        "not present in",
-        "not included in",
-        "in a later module",
-        "in an upcoming module",
-        "not in your current authorized scope",
-        "not available in your current learning scope",
-        "uncovered topic",
-        "don't have access to your name",
-        "do not have access to your name",
-        "don't know your name",
-        "do not know your name",
-        "don't have access to your personal",
-        "do not have access to your personal",
-        "i am your mastery educational",
-        "i am the mastery educational",
-        "mastery educational ai assistant",
-        "i am your educational ai assistant",
-        "developed specifically to help you",
-        "designed to help you",
-        "as an ai assistant",
-        "as an educational ai",
-        "أنا المساعد التعليمي",
-        "غير مغطى",
-        "لم يتم تغطيتها",
-        "غير موجود في المواد",
-        "غير مذكور في المواد",
-        "لا يتضمن نطاق الدورة",
-        "ليس لدي وصول إلى اسمك",
-        "لا اعرف اسمك",
-    ]
-    
-    is_non_citation = any(indicator.lower() in answer.lower() for indicator in non_citation_indicators)
-    
+    # Suppress sources for conversational/identity/refusal answers. Decided by
+    # an explicit judge LLM call instead of the former substring blacklist.
+    # L1 chitchat already answers directly (no generation happens for it), so
+    # here the decision is purely: does the answer explain course material?
+    is_non_citation = not await _judge_needs_citations(answer)
+
     # Also suppress if context is empty or state was marked as chitchat
     if state.get('is_chitchat') or not state.get('context', '').strip():
         is_non_citation = True

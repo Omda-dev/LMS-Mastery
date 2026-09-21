@@ -64,6 +64,39 @@ def _extract_number_from_name(name: str) -> int | None:
     return None
 
 
+# Filename-based placement parsing. Only explicit keyword forms are accepted
+# ('Module2_...', 'Session 3 ...') - deliberately NOT bare prefixes like 'm5'
+# or 's2', and NOT bare leading digits ('2024_review.pdf' must not become
+# module 2024). Numbers are clamped to 1..99 to catch pathological names.
+# Note the boundaries: (?<![a-zA-Z]) allows '_Module3' style names while
+# rejecting 'Submodule3'; (?!\d) rejects longer numbers ('Module100' must not
+# match '10') without tripping on the following underscore, which a \b would.
+_FILENAME_MODULE_RE = re.compile(r'(?<![a-zA-Z])module[\s_\-\.]*(\d{1,2})(?!\d)', re.IGNORECASE)
+_FILENAME_SESSION_RE = re.compile(r'(?<![a-zA-Z])session[\s_\-\.]*(\d{1,2})(?!\d)', re.IGNORECASE)
+_PLACEMENT_CLAMP = (1, 99)
+
+
+def _parse_module_session_from_filename(name: str) -> tuple[int | None, int | None]:
+    """Parse an explicit (module_id, session_num) pair from a *file* name.
+
+    Recognises forms like 'Module2_Session2_Deck.pptx.pdf' or
+    'Session 3 - Intro.pdf'. Either component may be absent. This exists
+    because course files are frequently flattened into a single module/session
+    folder before manual ingestion (e.g. everything dropped into
+    'Module 1 - AI/Session 1/'), which silently mislabels modules 2+ content
+    into module 1 scope. The folder structure remains authoritative whenever
+    the filename carries no explicit module number.
+    """
+    module_id = session_num = None
+    m = _FILENAME_MODULE_RE.search(name)
+    if m:
+        module_id = max(_PLACEMENT_CLAMP[0], min(_PLACEMENT_CLAMP[1], int(m.group(1))))
+    s = _FILENAME_SESSION_RE.search(name)
+    if s:
+        session_num = max(_PLACEMENT_CLAMP[0], min(_PLACEMENT_CLAMP[1], int(s.group(1))))
+    return module_id, session_num
+
+
 def _normalize_name(name: str) -> str:
     """Strip leading numbers and common separators from *name*.
 
@@ -227,7 +260,7 @@ def scan_course_folder(
     # If there are direct files in course_root and no module subdirectories exist
     root_files = [f for f in course_root.iterdir() if f.is_file() and not f.name.startswith('.')]
     if root_files and not module_dirs:
-        logger.debug("No module subdirectories found. Processing %d direct root files under Module 1/Session 1.", len(root_files))
+        logger.debug("No module subdirectories found. Processing %d direct root file(s), module/session parsed from filenames when possible.", len(root_files))
         for file_path in sorted(root_files, key=lambda f: f.name):
             record = _make_record(
                 file_path=file_path,
@@ -255,6 +288,71 @@ def scan_course_folder(
 
 from app.ingestion.loaders.txt import is_sensitive_file
 
+def _resolve_placement(
+    *,
+    file_path: Path,
+    module_id: int,
+    module_name: str,
+    session_id: str,
+    session_name: str,
+    session_num: int,
+) -> tuple[int, str, str, str, int]:
+    """Apply filename-derived module/session overrides to folder placement.
+
+    Storage conventions match the rest of the pipeline exactly:
+    ``module_id`` int, ``session_num`` int, ``session_id = f'{m}_{s}'``,
+    names like 'Module 2' / 'Session 2' (same shapes the portal upload path
+    synthesizes).
+
+    Override rules (folder placement stays authoritative when the filename
+    encodes nothing):
+    * filename module parsed and different from the folder module → the file
+      is reclassified to the filename module (session follows the filename
+      too when present); a WARNING is logged so misplacements stay visible.
+    * filename module agrees or is absent, but the filename session differs
+      → session-only reclassification, also with a warning.
+    """
+    file_module, file_session = _parse_module_session_from_filename(file_path.name)
+
+    if file_module is not None and file_module != module_id:
+        old = (module_id, session_num)
+        module_id = file_module
+        module_name = f"Module {module_id}"
+        if file_session is not None:
+            session_num = file_session
+        session_name = f"Session {session_num}"
+        session_id = f"{module_id}_{session_num}"
+        logger.warning(
+            "PLACEMENT OVERRIDE: '%s' folder-assigned module/session %s but the "
+            "filename encodes %s - indexing under module=%d session=%s (id=%s). "
+            "Fix the source folder structure to silence this warning.",
+            file_path.name,
+            old,
+            (file_module, file_session),
+            module_id,
+            session_num,
+            session_id,
+        )
+        return module_id, module_name, session_id, session_name, session_num
+
+    if file_session is not None and file_session != session_num:
+        logger.warning(
+            "PLACEMENT OVERRIDE: '%s' folder-assigned session %s but the filename "
+            "encodes session %d - indexing under module=%d session=%d (id=%s).",
+            file_path.name,
+            session_num,
+            file_session,
+            module_id,
+            file_session,
+            f"{module_id}_{file_session}",
+        )
+        session_num = file_session
+        session_name = f"Session {session_num}"
+        session_id = f"{module_id}_{session_num}"
+
+    return module_id, module_name, session_id, session_name, session_num
+
+
 def _make_record(
     *,
     file_path: Path,
@@ -273,6 +371,15 @@ def _make_record(
     if ext not in SUPPORTED_EXTENSIONS:
         logger.debug("Skipping unsupported file: '%s'", file_path)
         return None
+
+    module_id, module_name, session_id, session_name, session_num = _resolve_placement(
+        file_path=file_path,
+        module_id=module_id,
+        module_name=module_name,
+        session_id=session_id,
+        session_name=session_name,
+        session_num=session_num,
+    )
 
     try:
         relative_path = str(file_path.relative_to(course_root))

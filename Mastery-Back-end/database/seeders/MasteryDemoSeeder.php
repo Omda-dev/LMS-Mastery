@@ -60,10 +60,6 @@ class MasteryDemoSeeder extends Seeder
         $leaves = [
             'Variables & Data Types',
             'Control Flow',
-            'Functions & Scope',
-            'Arrays & Objects',
-            'Recursion',
-            'Time Complexity',
         ];
 
         $topics = [];
@@ -95,110 +91,11 @@ class MasteryDemoSeeder extends Seeder
                 'explanation' => '`const` creates a block-scoped binding that cannot be reassigned.',
             ],
             [
-                'topic' => 'Variables & Data Types', 'type' => 'true_false', 'difficulty' => 'easy',
+                'topic' => 'Control Flow', 'type' => 'true_false', 'difficulty' => 'easy',
                 'status' => 'approved', 'source' => 'human', 'marks' => 1,
                 'content' => 'The value `NaN` is equal to itself when compared with `===`.',
                 'options' => null, 'correct_answer' => ['correct' => false],
                 'explanation' => '`NaN === NaN` is false; use `Number.isNaN()` to test for it.',
-            ],
-            [
-                'topic' => 'Variables & Data Types', 'type' => 'multiple_response', 'difficulty' => 'medium',
-                'status' => 'approved', 'source' => 'human', 'marks' => 2,
-                'content' => 'Which of the following are primitive types in JavaScript? (select all that apply)',
-                'options' => ['string', 'number', 'object', 'symbol', 'array'],
-                'correct_answer' => ['correct' => ['string', 'number', 'symbol']],
-                'explanation' => 'Objects and arrays are reference types, not primitives.',
-            ],
-            [
-                'topic' => 'Control Flow', 'type' => 'single_choice', 'difficulty' => 'easy',
-                'status' => 'approved', 'source' => 'human', 'marks' => 1,
-                'content' => 'What does a `break` statement do inside a `for` loop?',
-                'options' => ['Skips the current iteration', 'Exits the loop entirely', 'Restarts the loop', 'Throws an error'],
-                'correct_answer' => ['correct' => 'Exits the loop entirely'],
-                'explanation' => '`continue` skips an iteration; `break` terminates the loop.',
-            ],
-            [
-                'topic' => 'Control Flow', 'type' => 'numeric', 'difficulty' => 'medium',
-                'status' => 'approved', 'source' => 'human', 'marks' => 2,
-                'content' => 'How many times does the body of `for (let i = 0; i < 5; i++)` run?',
-                'options' => null, 'correct_answer' => ['correct' => '5'],
-                'explanation' => 'i takes the values 0,1,2,3,4 — five iterations.',
-            ],
-            [
-                'topic' => 'Control Flow', 'type' => 'short_answer', 'difficulty' => 'hard',
-                'status' => 'in_review', 'source' => 'human', 'marks' => 3,
-                'content' => 'Explain the difference between `==` and `===` in one sentence.',
-                'options' => null, 'correct_answer' => ['model_answer' => '`==` compares after type coercion, `===` compares value and type without coercion.'],
-                'explanation' => null,
-            ],
-            [
-                'topic' => 'Functions & Scope', 'type' => 'single_choice', 'difficulty' => 'medium',
-                'status' => 'approved', 'source' => 'human', 'marks' => 2,
-                'content' => 'What is the value of a variable accessed before its `let` declaration in the same scope?',
-                'options' => ['undefined', 'null', 'ReferenceError (temporal dead zone)', '0'],
-                'correct_answer' => ['correct' => 'ReferenceError (temporal dead zone)'],
-                'explanation' => '`let` and `const` bindings are hoisted but not initialised.',
-            ],
-            [
-                'topic' => 'Functions & Scope', 'type' => 'code', 'difficulty' => 'hard',
-                'status' => 'draft', 'source' => 'human', 'marks' => 4,
-                'content' => 'Write a function `once(fn)` that returns a wrapper calling `fn` at most one time and caching its result.',
-                'options' => null,
-                'correct_answer' => ['starter_code' => "function once(fn) {\n  // your code\n}", 'rubric' => 'Caches result; ignores later calls; preserves `this` and arguments.'],
-                'explanation' => null,
-            ],
-            [
-                'topic' => 'Arrays & Objects', 'type' => 'single_choice', 'difficulty' => 'easy',
-                'status' => 'approved', 'source' => 'human', 'marks' => 1,
-                'content' => 'Which array method creates a new array with the results of calling a function on every element?',
-                'options' => ['forEach', 'map', 'filter', 'reduce'],
-                'correct_answer' => ['correct' => 'map'],
-                'explanation' => '`map` returns a new array of the same length.',
-            ],
-            [
-                'topic' => 'Arrays & Objects', 'type' => 'multiple_response', 'difficulty' => 'medium',
-                'status' => 'approved', 'source' => 'ai', 'marks' => 2,
-                'content' => 'Which expressions produce a shallow copy of the array `a`? (select all that apply)',
-                'options' => ['[...a]', 'a.slice()', 'Array.from(a)', 'a'],
-                'correct_answer' => ['correct' => ['[...a]', 'a.slice()', 'Array.from(a)']],
-                'explanation' => 'Assigning `a` copies the reference, not the array.',
-            ],
-            [
-                'topic' => 'Arrays & Objects', 'type' => 'short_answer', 'difficulty' => 'hard',
-                'status' => 'rejected', 'source' => 'ai', 'marks' => 3,
-                'content' => 'Name the method that merges own enumerable properties from source objects into a target object.',
-                'options' => null, 'correct_answer' => ['model_answer' => 'Object.assign'],
-                'explanation' => null,
-            ],
-            [
-                'topic' => 'Recursion', 'type' => 'single_choice', 'difficulty' => 'medium',
-                'status' => 'approved', 'source' => 'human', 'marks' => 2,
-                'content' => 'What is the essential component that prevents infinite recursion?',
-                'options' => ['A base case', 'A global counter', 'A try/catch block', 'A while loop'],
-                'correct_answer' => ['correct' => 'A base case'],
-                'explanation' => 'The base case stops the recursive descent.',
-            ],
-            [
-                'topic' => 'Recursion', 'type' => 'numeric', 'difficulty' => 'hard',
-                'status' => 'in_review', 'source' => 'human', 'marks' => 3,
-                'content' => 'For the classic recursive Fibonacci, what is fib(7) given fib(0)=0 and fib(1)=1?',
-                'options' => null, 'correct_answer' => ['correct' => '13'],
-                'explanation' => '0,1,1,2,3,5,8,13 — index 7 is 13.',
-            ],
-            [
-                'topic' => 'Time Complexity', 'type' => 'single_choice', 'difficulty' => 'easy',
-                'status' => 'approved', 'source' => 'human', 'marks' => 1,
-                'content' => 'What is the time complexity of accessing an element in an array by index?',
-                'options' => ['O(1)', 'O(log n)', 'O(n)', 'O(n log n)'],
-                'correct_answer' => ['correct' => 'O(1)'],
-                'explanation' => 'Array index access is constant time.',
-            ],
-            [
-                'topic' => 'Time Complexity', 'type' => 'true_false', 'difficulty' => 'medium',
-                'status' => 'approved', 'source' => 'human', 'marks' => 1,
-                'content' => 'A binary search on a sorted array of n elements runs in O(log n) time.',
-                'options' => null, 'correct_answer' => ['correct' => true],
-                'explanation' => 'Each step halves the search space.',
             ],
         ];
 
@@ -248,60 +145,11 @@ class MasteryDemoSeeder extends Seeder
                 'result_release_mode' => 'immediate',
             ],
         );
-        $this->syncBlueprint($practice, 12, [
-            ['topic' => 'Variables & Data Types', 'easy' => 2, 'medium' => 1, 'hard' => 0],
-            ['topic' => 'Control Flow', 'easy' => 1, 'medium' => 1, 'hard' => 0],
+        $this->syncBlueprint($practice, 2, [
+            ['topic' => 'Variables & Data Types', 'easy' => 1, 'medium' => 0, 'hard' => 0],
+            ['topic' => 'Control Flow', 'easy' => 1, 'medium' => 0, 'hard' => 0],
         ], $topics, [
-            'single_choice' => 3, 'true_false' => 1, 'multiple_response' => 1,
-        ]);
-
-        $session = Assessment::updateOrCreate(
-            ['title' => 'Programming Fundamentals — Session Quiz'],
-            [
-                'created_by' => $author->id,
-                'type' => 'session_quiz',
-                'is_graded' => true,
-                'status' => 'draft',
-                'form_count' => 2,
-                'randomize_item_order' => true,
-                'randomize_option_order' => true,
-                'duration_minutes' => 45,
-                'attempt_limit' => 1,
-                'result_selection_rule' => 'highest',
-                'result_release_mode' => 'manual',
-            ],
-        );
-        $this->syncBlueprint($session, 20, [
-            ['topic' => 'Variables & Data Types', 'easy' => 2, 'medium' => 1, 'hard' => 0],
-            ['topic' => 'Control Flow', 'easy' => 1, 'medium' => 1, 'hard' => 1],
-            ['topic' => 'Functions & Scope', 'easy' => 0, 'medium' => 1, 'hard' => 1],
-        ], $topics, [
-            'single_choice' => 5, 'multiple_response' => 1, 'true_false' => 1, 'short_answer' => 1,
-        ]);
-
-        $final = Assessment::updateOrCreate(
-            ['title' => 'Programming Diploma — Final Exam'],
-            [
-                'created_by' => $author->id,
-                'type' => 'diploma_final_exam',
-                'is_graded' => true,
-                'status' => 'draft',
-                'form_count' => 3,
-                'randomize_item_order' => true,
-                'randomize_option_order' => true,
-                'duration_minutes' => 120,
-                'attempt_limit' => 1,
-                'result_selection_rule' => 'first',
-                'result_release_mode' => 'scheduled',
-            ],
-        );
-        $this->syncBlueprint($final, 50, [
-            ['topic' => 'Recursion', 'easy' => 1, 'medium' => 2, 'hard' => 1],
-            ['topic' => 'Time Complexity', 'easy' => 1, 'medium' => 1, 'hard' => 2],
-            ['topic' => 'Arrays & Objects', 'easy' => 2, 'medium' => 2, 'hard' => 1],
-            ['topic' => 'Functions & Scope', 'easy' => 1, 'medium' => 1, 'hard' => 1],
-        ], $topics, [
-            'single_choice' => 9, 'multiple_response' => 3, 'true_false' => 2, 'short_answer' => 1, 'code' => 1,
+            'single_choice' => 1, 'true_false' => 1,
         ]);
     }
 

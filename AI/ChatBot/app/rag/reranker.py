@@ -2,10 +2,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from app.rag.retriever import RetrievedDocument
 
 logger = logging.getLogger(__name__)
+
+# Characters covered by major non-Latin scripts the platform must serve
+# (Arabic first and foremost). If the query or any candidate chunk contains
+# a meaningful share of these, the English-only cross-encoder is skipped.
+_NON_LATIN_RE = re.compile(
+    r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u0400-\u04FF\u0370-\u03FF"
+    r"\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]"
+)
+
+
+def _contains_non_latin(text: str) -> bool:
+    """True when *text* has at least 4 non-Latin-script characters."""
+    return len(_NON_LATIN_RE.findall(text)) >= 4
 
 # Module-level cache for the cross-encoder.
 #   None  -> not yet attempted.
@@ -99,6 +113,21 @@ async def rerank(
     """
     if not documents:
         return []
+
+    # The ms-marco cross-encoder is English-only: for Arabic (or any other
+    # non-Latin-script) queries/content it scores meaningless pairs, so use
+    # the pgvector cosine similarity ordering instead, which is model-based
+    # and multilingual. This mirrors the documented fallback behaviour.
+    if _contains_non_latin(query) or any(
+        _contains_non_latin(doc.content) for doc in documents
+    ):
+        sorted_docs = sorted(documents, key=lambda d: d.similarity, reverse=True)
+        logger.debug(
+            "Non-Latin script detected (query or candidates) - "
+            "returning top-%d by cosine similarity (skipping English cross-encoder).",
+            top_k,
+        )
+        return sorted_docs[:top_k]
 
     encoder = _get_cross_encoder()
 

@@ -346,6 +346,7 @@ class DailyPlanResponse(BaseModel):
     capacity_minutes: int
     planned_minutes: int
     total_allocated_minutes: int
+    student_id: Optional[str] = None
     items: List[DailyPlanItem] = Field(default_factory=list)
     plan_items: List[DailyPlanItem] = Field(default_factory=list)
     schedule: List[ScheduleItem] = Field(default_factory=list)

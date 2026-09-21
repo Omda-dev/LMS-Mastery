@@ -348,7 +348,7 @@ class AuthController extends Controller
 
         $refreshTokenService = $refreshTokenService ?? app(RefreshTokenService::class);
         $refreshSession = $refreshTokenService->createSession($user, $ip, $userAgent);
-        $token = $user->createToken('auth_token', ['*'], now()->addMinutes(RefreshTokenService::ACCESS_TOKEN_MINUTES))->plainTextToken;
+        $token = $user->createToken('auth_token', ['user'], now()->addMinutes(RefreshTokenService::ACCESS_TOKEN_MINUTES))->plainTextToken;
 
         return [
             'token' => $token,
