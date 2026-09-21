@@ -2,6 +2,7 @@
 
 namespace App\Services\Planning;
 
+use App\Actions\Planning\AttachAiPracticeSets;
 use App\Enums\DailyPlanItemStatus;
 use App\Models\CourseSession;
 use App\Models\DailyPlan;
@@ -19,6 +20,7 @@ class DailyPlanGenerationService
         private readonly DailyPlanPriorityEngine $priorityEngine,
         private readonly DailyPlanAiClient $aiClient,
         private readonly DailyPlanValidator $validator,
+        private readonly AttachAiPracticeSets $practiceSets,
     ) {
     }
 
@@ -116,6 +118,8 @@ class DailyPlanGenerationService
         $selectedItems = null;
         $aiRationale = null;
         $priorityBudgets = null;
+        // Held until the plan exists, since the questions are attached to it.
+        $practiceSets = [];
 
         if ($remainingCapacity <= 0) {
             $selectedItems = [];
@@ -123,6 +127,15 @@ class DailyPlanGenerationService
             $aiPayload = $this->aiClient->generate($context);
 
             if ($aiPayload !== null) {
+                // Kept whether or not the item list validates. Unlike the
+                // rationale, these questions do not describe the plan — they
+                // are practice generated for this student's day, and are just
+                // as useful behind a deterministic plan as behind an accepted
+                // one. Discarding them with a rejected item list left Practice
+                // empty for a student whose plan had simply been rebuilt.
+                $sets = $aiPayload['priority_practice_sets'] ?? null;
+                $practiceSets = is_array($sets) ? $sets : [];
+
                 $validation = $this->validator->validate($aiPayload, $student, $date, $context);
                 if ($validation['valid'] && ! empty($validation['items'])) {
                     $aiItems = [];
@@ -164,7 +177,7 @@ class DailyPlanGenerationService
         }
 
         // 4. Authoritatively persist the plan and items
-        return DB::transaction(function () use ($student, $date, $capacity, $selectedItems, $aiRationale, $priorityBudgets) {
+        return DB::transaction(function () use ($student, $date, $capacity, $selectedItems, $aiRationale, $priorityBudgets, $practiceSets) {
             $plan = DailyPlan::query()->firstOrNew([
                 'student_id' => $student->id,
                 'plan_date' => $date,
@@ -218,6 +231,13 @@ class DailyPlanGenerationService
                     'pinned_by' => $item['pinned_by'] ?? null,
                     'pinned_at' => $item['pinned_at'] ?? null,
                 ]);
+            }
+
+            // The day's practice, attached to the plan that now exists. Without
+            // this the questions the planner generated are written and then
+            // orphaned, and Practice opens empty on a plan that named one.
+            if ($practiceSets !== []) {
+                $this->practiceSets->handle($plan, $practiceSets, $student->user_id ?? null);
             }
 
             // Recalculate total minutes based on all saved items (preserved + newly generated)

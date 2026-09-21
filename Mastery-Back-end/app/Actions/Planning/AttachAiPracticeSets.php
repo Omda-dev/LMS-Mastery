@@ -1,0 +1,106 @@
+<?php
+
+namespace App\Actions\Planning;
+
+use App\Enums\QuestionDifficulty;
+use App\Enums\QuestionSource;
+use App\Enums\QuestionStatus;
+use App\Enums\QuestionType;
+use App\Models\DailyPlan;
+use App\Models\Question;
+use Illuminate\Support\Str;
+
+/**
+ * Stores the practice questions an AI generated for a day, and records that
+ * they belong to that day's plan.
+ *
+ * The recording is the point. These questions are written as drafts, and the
+ * practice player refuses drafts for good reason: the Question Bank writes the
+ * same source and status for a generated question still awaiting its author's
+ * acceptance. Being attached to this student's own plan is what separates one
+ * from the other, so nothing here is reachable without it.
+ *
+ * Shared by both directions of the integration: the AI pushing a plan in
+ * (AiDailyPlanController) and the backend asking the AI for one
+ * (DailyPlanGenerationService). They used to differ — only the first kept the
+ * questions — so the same Generate button produced practice or no practice
+ * depending on which way the request had travelled.
+ */
+class AttachAiPracticeSets
+{
+    /**
+     * @param  array<int, mixed>  $practiceSets  the AI's `priority_practice_sets`
+     * @return int  how many questions were stored
+     */
+    public function handle(DailyPlan $plan, array $practiceSets, ?int $createdBy = null): int
+    {
+        $attachments = [];
+
+        foreach ($practiceSets as $set) {
+            if (! is_array($set)) {
+                continue;
+            }
+
+            $priority = isset($set['priority']) ? (int) $set['priority'] : null;
+            $position = 0;
+
+            foreach ($set['questions'] ?? [] as $raw) {
+                if (! is_array($raw) || blank($raw['question_text'] ?? null)) {
+                    continue;
+                }
+
+                $question = $this->store($raw, $createdBy);
+
+                $attachments[$question->id] = [
+                    'priority' => $priority,
+                    'position' => $position++,
+                ];
+            }
+        }
+
+        if ($attachments === []) {
+            return 0;
+        }
+
+        // sync, not attach: regenerating a day replaces its practice set rather
+        // than stacking another copy of it onto the plan.
+        $plan->practiceQuestions()->sync($attachments);
+
+        return count($attachments);
+    }
+
+    /** @param array<string, mixed> $raw */
+    private function store(array $raw, ?int $createdBy): Question
+    {
+        $rawType = strtolower((string) ($raw['question_type'] ?? $raw['type'] ?? 'single_choice'));
+        $answer = $raw['correct_answer'] ?? $raw['answer'] ?? null;
+
+        return Question::updateOrCreate(
+            ['ai_question_id' => $raw['ai_question_id'] ?? $raw['id'] ?? (string) Str::uuid()],
+            [
+                'content' => $raw['question_text'],
+                'type' => match ($rawType) {
+                    'mcq', 'single_choice' => QuestionType::SINGLE_CHOICE->value,
+                    'multiple_response' => QuestionType::MULTIPLE_RESPONSE->value,
+                    'true_false' => QuestionType::TRUE_FALSE->value,
+                    'code', 'coding' => QuestionType::CODE->value,
+                    default => QuestionType::SINGLE_CHOICE->value,
+                },
+                'difficulty' => match (strtolower((string) ($raw['difficulty'] ?? 'medium'))) {
+                    'easy' => QuestionDifficulty::EASY->value,
+                    'hard' => QuestionDifficulty::HARD->value,
+                    default => QuestionDifficulty::MEDIUM->value,
+                },
+                'options' => $raw['options'] ?? null,
+                'correct_answer' => is_array($answer) ? $answer : ['correct' => $answer],
+                'explanation' => $raw['explanation'] ?? null,
+                'mark' => isset($raw['mark']) ? (float) $raw['mark'] : 1.0,
+                'default_points' => isset($raw['mark']) ? (float) $raw['mark'] : 1.0,
+                'source' => QuestionSource::AI->value,
+                'status' => QuestionStatus::DRAFT->value,
+                'language' => 'en',
+                'created_by' => $createdBy,
+            ],
+        );
+    }
+}

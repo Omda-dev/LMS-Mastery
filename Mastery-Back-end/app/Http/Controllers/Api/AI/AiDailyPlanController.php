@@ -2,16 +2,12 @@
 
 namespace App\Http\Controllers\Api\AI;
 
-use App\Enums\QuestionDifficulty;
-use App\Enums\QuestionSource;
-use App\Enums\QuestionStatus;
-use App\Enums\QuestionType;
+use App\Actions\Planning\AttachAiPracticeSets;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\AI\StoreAiDailyPlanRequest;
 use App\Models\CourseSession;
 use App\Models\DailyPlan;
 use App\Models\DailyPlanItem;
-use App\Models\Question;
 use App\Models\Student;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
@@ -129,62 +125,13 @@ class AiDailyPlanController extends Controller
             $plan->total_minutes = $totalMinutes;
             $plan->save();
 
-            // Import any attached practice set questions
-            $importedQuestionsCount = 0;
-            // Collected so each one can be attached to this plan below. Without
-            // that link they are unreachable: they are stored as drafts, and a
-            // draft is only safe to show when it was assigned to this student.
-            $practiceAttachments = [];
-            $practiceSets = $request->validated('priority_practice_sets', []);
-            foreach ($practiceSets as $pSet) {
-                $setPriority = isset($pSet['priority']) ? (int) $pSet['priority'] : null;
-                $position = 0;
-                $qs = $pSet['questions'] ?? [];
-                foreach ($qs as $q) {
-                    $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
-                    $rawType = strtolower((string) ($q['question_type'] ?? $q['type'] ?? 'single_choice'));
-                    $type = match ($rawType) {
-                        'mcq', 'single_choice' => QuestionType::SINGLE_CHOICE->value,
-                        'multiple_response' => QuestionType::MULTIPLE_RESPONSE->value,
-                        'true_false' => QuestionType::TRUE_FALSE->value,
-                        'code', 'coding' => QuestionType::CODE->value,
-                        default => QuestionType::SINGLE_CHOICE->value,
-                    };
-
-                    $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
-                    $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
-
-                    $question = Question::updateOrCreate(
-                        ['ai_question_id' => $aiQuestionId],
-                        [
-                            'content' => $q['question_text'],
-                            'type' => $type,
-                            'difficulty' => QuestionDifficulty::MEDIUM->value,
-                            'options' => $q['options'] ?? null,
-                            'correct_answer' => $correctAnswer,
-                            'explanation' => $q['explanation'] ?? null,
-                            'mark' => 1.0,
-                            'default_points' => 1.0,
-                            'source' => QuestionSource::AI->value,
-                            'status' => QuestionStatus::DRAFT->value,
-                            'language' => 'en',
-                            'created_by' => $request->user()?->id,
-                        ]
-                    );
-
-                    $practiceAttachments[$question->id] = [
-                        'priority' => $setPriority,
-                        'position' => $position++,
-                    ];
-                    $importedQuestionsCount++;
-                }
-            }
-
-            if ($practiceAttachments !== []) {
-                // sync rather than attach: re-sending a day's plan replaces its
-                // practice set instead of stacking a second copy onto it.
-                $plan->practiceQuestions()->sync($practiceAttachments);
-            }
+            // Import any attached practice set questions. Shared with the
+            // outbound path so a plan carries the same practice either way.
+            $importedQuestionsCount = app(AttachAiPracticeSets::class)->handle(
+                $plan,
+                $request->validated('priority_practice_sets', []),
+                $request->user()?->id,
+            );
 
             return $this->success([
                 'plan_id' => $plan->id,
