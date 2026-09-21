@@ -128,6 +128,8 @@ class DailyPlanContextBuilder
                 'topic_id' => $item->topic_id,
                 'module_id' => $item->module_id,
                 'activity_type' => $item->activity_type,
+                'title' => $item->title,
+                'notes' => $item->notes,
                 'estimated_minutes' => $item->estimated_minutes,
                 'priority' => $item->priority ?? 0,
                 'status' => 'pending',
@@ -306,8 +308,26 @@ class DailyPlanContextBuilder
      */
     private function getWeakTopics(Student $student): array
     {
+        $enrolledGroups = $student->groups()->where(function ($q) {
+            $q->where('enrollments.status', 'active')->orWhereNull('enrollments.status');
+        })->get();
+
+        $enrolledCourseIds = $enrolledGroups->pluck('course_id')->filter()->all();
+        $academicNodeIds = $enrolledGroups->pluck('academic_node_id')->filter()->all();
+
+        $enrolledTopicIds = \App\Models\SessionTopic::whereHas('session', function ($q) use ($enrolledCourseIds, $academicNodeIds) {
+            $q->whereIn('course_id', $enrolledCourseIds)
+              ->orWhereHas('course', fn ($cq) => $cq->whereIn('academic_node_id', $academicNodeIds));
+        })->pluck('topic_id')->unique()->all();
+
+        if (! empty($academicNodeIds)) {
+            $nodeTopicIds = \App\Models\Topic::whereIn('diploma_node_id', $academicNodeIds)->pluck('id')->all();
+            $enrolledTopicIds = array_unique(array_merge($enrolledTopicIds, $nodeTopicIds));
+        }
+
         return $student->masteryScores()
             ->where('score', '<', 70)
+            ->when(! empty($enrolledTopicIds), fn ($q) => $q->whereIn('topic_id', $enrolledTopicIds))
             ->with('topic')
             ->orderBy('score')
             ->limit(5)

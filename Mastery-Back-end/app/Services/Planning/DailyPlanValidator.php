@@ -5,6 +5,7 @@ namespace App\Services\Planning;
 use App\Models\CourseSession;
 use App\Models\Module;
 use App\Models\Student;
+use Illuminate\Support\Str;
 
 class DailyPlanValidator
 {
@@ -55,6 +56,11 @@ class DailyPlanValidator
         foreach ($context['pinned_items'] ?? [] as $p) {
             if (! empty($p['session_id'])) {
                 $eligibleSessionIds[(string) $p['session_id']] = $p;
+            }
+        }
+        foreach ($context['shifted_items'] ?? [] as $sh) {
+            if (! empty($sh['session_id'])) {
+                $eligibleSessionIds[(string) $sh['session_id']] = $sh;
             }
         }
 
@@ -135,12 +141,36 @@ class DailyPlanValidator
                 $pinnedAt = $pinnedLookup[(string) $sessionId]['pinned_at'] ?? null;
             }
 
-            // The topic comes from the context the backend built, never from the
-            // response: the planner may name a session, but which topic that
-            // session teaches is not its to decide.
+            // The topic comes from the context the backend built, or resolves
+            // from weak mastery/topic name for standalone practice items.
             $topicId = null;
             if ($sessionId !== null && isset($eligibleSessionIds[(string) $sessionId])) {
                 $topicId = $eligibleSessionIds[(string) $sessionId]['topic_id'] ?? null;
+            } elseif (! empty($item['topic_id']) && Str::isUuid($item['topic_id'])) {
+                $topicId = $item['topic_id'];
+            } elseif ($title) {
+                $clean = fn (string $s) => preg_replace('/[^\p{L}\p{N}]+/u', '', mb_strtolower($s));
+                $targetClean = $clean($title);
+
+                $matchedTopic = collect($context['weak_mastery'] ?? [])->first(function ($t) use ($clean, $targetClean, $title) {
+                    $name = $t['topic_name'] ?? '';
+                    return $name === $title || $clean($name) === $targetClean;
+                });
+
+                if ($matchedTopic) {
+                    $topicId = $matchedTopic['topic_id'] ?? null;
+                } else {
+                    $normalizedTitle = preg_replace('/[\x{2010}-\x{2015}\x{2212}]/u', '-', $title);
+                    $topicId = \App\Models\Topic::query()
+                        ->where('name', $title)
+                        ->orWhere('name', $normalizedTitle)
+                        ->value('id');
+
+                    if (! $topicId) {
+                        $allTopics = \App\Models\Topic::query()->get(['id', 'name']);
+                        $topicId = $allTopics->first(fn ($t) => $clean($t->name) === $targetClean)?->id;
+                    }
+                }
             }
 
             $totalMinutes += $estimatedMinutes;

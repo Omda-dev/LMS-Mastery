@@ -36,6 +36,32 @@ class DailyPlanGenerationService
             ->first();
 
         if ($existing) {
+            $shiftedItems = DailyPlanItem::query()
+                ->whereHas('plan', fn ($q) => $q->where('student_id', $student->id))
+                ->where('plan_id', '!=', $existing->id)
+                ->where('status', DailyPlanItemStatus::SHIFTED->value)
+                ->whereDate('shifted_to_date', $date)
+                ->get();
+
+            if ($shiftedItems->isNotEmpty()) {
+                $existingSessionIds = $existing->items->pluck('session_id')->filter()->all();
+                $existingTitles = $existing->items->pluck('title')->filter()->all();
+
+                $hasUnmerged = $shiftedItems->contains(function ($item) use ($existingSessionIds, $existingTitles) {
+                    if ($item->session_id) {
+                        return ! in_array($item->session_id, $existingSessionIds, true);
+                    }
+                    if ($item->title) {
+                        return ! in_array($item->title, $existingTitles, true);
+                    }
+                    return true;
+                });
+
+                if ($hasUnmerged) {
+                    return $this->generateForDate($student, $date, forceRegenerate: true);
+                }
+            }
+
             return $existing;
         }
 
@@ -209,6 +235,8 @@ class DailyPlanGenerationService
                 'topic_id' => $unfinished['topic_id'] ?? null,
                 'module_id' => $unfinished['module_id'] ?? null,
                 'activity_type' => $unfinished['activity_type'] ?? 'practice',
+                'title' => $unfinished['title'] ?? null,
+                'notes' => $unfinished['notes'] ?? null,
                 'estimated_minutes' => (int) ($unfinished['estimated_minutes'] ?? 30),
                 'priority' => 0,
                 'is_pinned' => (bool) ($unfinished['is_pinned'] ?? false),
@@ -231,6 +259,8 @@ class DailyPlanGenerationService
                 'topic_id' => $shifted['topic_id'] ?? null,
                 'module_id' => $shifted['module_id'] ?? null,
                 'activity_type' => $shifted['activity_type'] ?? 'practice',
+                'title' => $shifted['title'] ?? null,
+                'notes' => $shifted['notes'] ?? null,
                 'estimated_minutes' => (int) ($shifted['estimated_minutes'] ?? 30),
                 'priority' => $shifted['priority'] ?? 0,
                 'is_pinned' => (bool) ($shifted['is_pinned'] ?? false),

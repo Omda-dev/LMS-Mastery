@@ -781,8 +781,10 @@ export default function Dashboard({ onNavigate }) {
                     {/* Why this item is on the plan. The planner writes one per
                         item; the deterministic engine does not, so the line is
                         simply absent rather than filled with a guess. */}
-                    {item.notes && (
-                      <p className="mt-1.5 text-[11px] leading-5 text-slate-500">{item.notes}</p>
+                    {(item.description || item.notes) && (
+                      <p className="mt-1.5 text-[11px] leading-5 text-slate-500">
+                        {item.description || item.notes}
+                      </p>
                     )}
                   </div>
 
