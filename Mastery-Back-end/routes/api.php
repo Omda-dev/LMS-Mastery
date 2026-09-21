@@ -20,6 +20,7 @@ use App\Http\Controllers\Api\Instructor\SmartGroupController;
 use App\Http\Controllers\Api\AcademicSmartGroupController;
 use App\Http\Controllers\Api\AI\AiSmartGroupController;
 use App\Http\Controllers\Api\Student\SmartGroupController as StudentSmartGroupController;
+use App\Http\Controllers\Api\Student\SmartGroupPracticeExamController as StudentSmartGroupPracticeExamController;
 use App\Http\Controllers\Api\AcademicStructureController;
 use App\Http\Controllers\Api\AcademicGroupController;
 use App\Http\Controllers\Api\AcademicModuleController;
@@ -118,6 +119,13 @@ Route::middleware([
     Route::post('/groups/{group}/sessions/{session}/complete', [StudentLearningPathController::class, 'completeSession'])->name('groups.sessions.complete');
     Route::post('/groups/{group}/sessions/{session}/ai/ask', [StudentLearningPathController::class, 'askAi'])->name('groups.sessions.ai.ask');
     Route::get('/smart-groups', [StudentSmartGroupController::class, 'index'])->name('smart-groups.index');
+
+    // The practice papers an AI proposed for the student's Smart Groups. Held
+    // apart from /practice/questions because these are authorised by group
+    // membership, not by a question's standing in the shared bank.
+    Route::get('/smart-group-practice-exams', [StudentSmartGroupPracticeExamController::class, 'index'])->name('smart-group-practice-exams.index');
+    Route::get('/smart-group-practice-exams/{practiceExam}', [StudentSmartGroupPracticeExamController::class, 'show'])->name('smart-group-practice-exams.show');
+    Route::get('/smart-group-practice-exams/{practiceExam}/questions/{question}/reveal', [StudentSmartGroupPracticeExamController::class, 'reveal'])->name('smart-group-practice-exams.reveal');
 
     Route::get('/mastery', [StudentMasteryController::class, 'index'])->name('mastery.index');
     Route::get('/mastery/{topic}', [StudentMasteryController::class, 'show'])->name('mastery.show');

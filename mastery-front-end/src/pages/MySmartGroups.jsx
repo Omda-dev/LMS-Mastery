@@ -1,6 +1,7 @@
-import { ArrowRight, BookOpenCheck, CalendarDays, Layers3, Sparkles } from 'lucide-react'
+import { ArrowRight, BookOpenCheck, CalendarDays, FileText, Layers3, Sparkles } from 'lucide-react'
 import { useCallback, useState } from 'react'
-import { listMySmartGroups } from '../api/smartGroups'
+import { listMySmartGroups, listSmartGroupPracticeExams } from '../api/smartGroups'
+import PracticeExamPanel from '../components/smart-groups/PracticeExamPanel'
 import { EmptyState, PageIntro, Panel, SectionHeader, StatCard } from '../components/ui'
 import { useRemoteList } from '../hooks/useRemoteList'
 
@@ -9,6 +10,14 @@ export default function MySmartGroups({ onNavigate }) {
   const { items, loading, error, reload } = useRemoteList(load)
   const [selectedId, setSelectedId] = useState(null)
   const selected = items.find((item) => item.id === selectedId) || null
+
+  // Papers the AI proposed for this student's groups. Loaded for all groups at
+  // once and filtered per group below: there are only ever a handful, and a
+  // request per group card would be worse.
+  const loadExams = useCallback((options) => listSmartGroupPracticeExams(options), [])
+  const { items: exams } = useRemoteList(loadExams)
+  const [openExamId, setOpenExamId] = useState(null)
+  const examsForSelected = exams.filter((exam) => exam.group?.id === selected?.group?.id)
 
   // The practice player filters by topic id. `topic` on this response is the
   // topic's name, which would filter to nothing, so only focus_topic_id will do.
@@ -45,6 +54,38 @@ export default function MySmartGroups({ onNavigate }) {
           )}
           <button onClick={() => setSelectedId(null)} className="mt-4 block text-xs font-bold text-teal-700">Close details</button></div>
       </div>
+
+      {examsForSelected.length > 0 && (
+        <div className="border-t border-slate-100 px-5 pb-5 pt-4 sm:px-6">
+          <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Practice exams for this group</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {examsForSelected.map((exam) => (
+              <button
+                key={exam.id}
+                type="button"
+                onClick={() => setOpenExamId(openExamId === exam.id ? null : exam.id)}
+                className={`rounded-2xl border p-4 text-left transition ${
+                  openExamId === exam.id
+                    ? 'border-teal-400 bg-teal-50'
+                    : 'border-slate-200 hover:border-teal-300 hover:bg-slate-50'}`}
+              >
+                <span className="flex items-center gap-2 text-sm font-bold text-ink-950">
+                  <FileText size={15} className="text-teal-700" />
+                  {exam.aim || 'Targeted practice'}
+                </span>
+                <span className="mt-2 block text-xs font-semibold text-slate-500">
+                  {exam.questions_count} question{exam.questions_count === 1 ? '' : 's'} · not graded
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </Panel>}
+
+    {openExamId && <Panel className="mt-6">
+      <SectionHeader title="Practice exam" subtitle="Answer at your own pace. Nothing here counts towards a grade." />
+      <PracticeExamPanel examId={openExamId} onClose={() => setOpenExamId(null)} />
     </Panel>}
   </div>
 }

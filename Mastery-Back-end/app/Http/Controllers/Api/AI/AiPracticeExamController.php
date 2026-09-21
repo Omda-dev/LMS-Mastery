@@ -18,6 +18,8 @@ class AiPracticeExamController extends Controller
     {
         $questionsData = $request->validated('questions', []);
         $imported = [];
+        // Kept in the order received so the paper can be rebuilt as it was sent.
+        $importedIds = [];
 
         foreach ($questionsData as $q) {
             $rawType = strtolower((string) ($q['question_type'] ?? $q['type'] ?? 'single_choice'));
@@ -69,6 +71,8 @@ class AiPracticeExamController extends Controller
                 ]
             );
 
+            $importedIds[] = $question->id;
+
             $imported[] = [
                 'id' => $question->id,
                 'ai_question_id' => $question->ai_question_id,
@@ -83,7 +87,7 @@ class AiPracticeExamController extends Controller
         $groupId = $request->validated('group_id');
         $practiceExamId = $request->validated('practice_exam_id') ?? $request->validated('exam_id');
         if ($groupId && $practiceExamId) {
-            \App\Models\SmartGroupPracticeExam::updateOrCreate(
+            $exam = \App\Models\SmartGroupPracticeExam::updateOrCreate(
                 [
                     'group_id' => $groupId,
                     'practice_exam_id' => (string) $practiceExamId,
@@ -92,6 +96,17 @@ class AiPracticeExamController extends Controller
                     'group_aim' => $request->validated('group_aim'),
                     'status' => 'assigned',
                 ]
+            );
+
+            // Attach the paper. Without this the exam row records only that
+            // some exam was assigned, and the questions it was sent with can
+            // never be found again. Re-posting the same exam replaces the
+            // paper rather than appending to it.
+            $exam->questions()->sync(
+                collect($importedIds)
+                    ->values()
+                    ->mapWithKeys(fn (string $id, int $index) => [$id => ['position' => $index]])
+                    ->all()
             );
         }
 
