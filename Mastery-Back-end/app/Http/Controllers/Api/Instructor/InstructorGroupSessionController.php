@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Instructor;
 
+use App\Actions\Academic\SyncAcademicStructureSessions;
 use App\Actions\Instructor\EndGroupSession;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\GroupSessionResource;
@@ -39,7 +40,10 @@ class InstructorGroupSessionController extends Controller
             )
             ->unique();
 
-        $groups = Group::query()->whereIn('id', $groupIds)->get();
+        $groups = Group::query()
+            ->whereIn('id', $groupIds)
+            ->with('academicNode')
+            ->get();
 
         return $this->success(\App\Http\Resources\GroupResource::collection($groups), 'Instructor groups retrieved successfully');
     }
@@ -91,6 +95,17 @@ class InstructorGroupSessionController extends Controller
             return $this->error('Forbidden. You do not manage this group.', 403);
         }
 
+        // Keep operational course_sessions aligned with Academic Structure so
+        // this screen lists the same courses and sessions as the diploma tree,
+        // and so materials filed on those session nodes can be found.
+        $group->loadMissing('academicNode');
+        if ($group->academic_node_id) {
+            $diploma = $group->academicNode ?: AcademicNode::query()->find($group->academic_node_id);
+            if ($diploma) {
+                app(SyncAcademicStructureSessions::class)->handle($diploma);
+            }
+        }
+
         $sessions = $this->learningPathService->getCourseSessions($group);
         $groupSessions = $group->groupSessions->keyBy('course_session_id');
 
@@ -104,25 +119,28 @@ class InstructorGroupSessionController extends Controller
 
         $nodeIds = $sessions->pluck('academic_node_id')->filter()->unique();
 
-        $nodeTitles = $nodeIds->isEmpty()
+        $nodes = $nodeIds->isEmpty()
             ? collect()
-            : AcademicNode::query()->whereIn('id', $nodeIds)->pluck('title', 'id');
+            : AcademicNode::query()->whereIn('id', $nodeIds)->with('parent')->get()->keyBy('id');
 
-        // Materials are filed against the academic session node, which is the
-        // link course_sessions.academic_node_id exists to preserve. A session
-        // synced before that column was added has none, and simply shows no
-        // materials rather than borrowing another session's.
+        // Materials are filed against the academic session node. Only this
+        // group's copies (or diploma-wide rows) belong on this screen.
         $materials = $nodeIds->isEmpty()
             ? collect()
             : LearningMaterial::query()
                 ->whereIn('session_node_id', $nodeIds)
+                ->where(fn ($query) => $query
+                    ->whereNull('group_id')
+                    ->orWhere('group_id', $group->id))
                 ->orderBy('name')
                 ->get()
                 ->groupBy('session_node_id');
 
-        $data = $sessions->map(function (CourseSession $session) use ($groupSessions, $videos, $materials, $nodeTitles) {
+        $data = $sessions->map(function (CourseSession $session) use ($groupSessions, $videos, $materials, $nodes) {
             $gSession = $groupSessions->get($session->id);
             $video = $videos->get($session->id);
+            $node = $session->academic_node_id ? $nodes->get($session->academic_node_id) : null;
+            $courseNode = $node?->parent?->level === 'course' ? $node->parent : null;
             $sessionMaterials = $session->academic_node_id
                 ? ($materials->get($session->academic_node_id) ?? collect())
                 : collect();
@@ -130,7 +148,10 @@ class InstructorGroupSessionController extends Controller
             return [
                 'id' => $session->id,
                 'sequence' => $session->sequence,
-                'title' => $session->academic_node_id ? $nodeTitles->get($session->academic_node_id) : null,
+                'title' => $node?->title,
+                'session_node_id' => $session->academic_node_id,
+                'course_id' => $courseNode?->id,
+                'course_title' => $courseNode?->title,
                 'instructor_status' => $gSession?->instructor_status?->value ?? 'not_started',
                 'ended_at' => $gSession?->ended_at?->toISOString(),
                 'ended_by' => $gSession?->ended_by,
@@ -149,10 +170,22 @@ class InstructorGroupSessionController extends Controller
                     'status' => $material->status,
                 ])->values(),
             ];
-        });
+        })
+            ->sortBy(fn (array $session) => [
+                strtolower((string) ($session['course_title'] ?? '')),
+                (int) ($session['sequence'] ?? 0),
+            ])
+            ->values();
 
         return $this->success([
             'group_id' => $group->id,
+            'diploma' => $group->academicNode
+                ? [
+                    'id' => $group->academicNode->id,
+                    'title' => $group->academicNode->title,
+                    'name' => $group->academicNode->title,
+                ]
+                : null,
             'sessions' => $data,
         ], 'Group sessions retrieved successfully');
     }

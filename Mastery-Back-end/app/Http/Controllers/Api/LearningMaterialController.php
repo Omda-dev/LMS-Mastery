@@ -164,7 +164,7 @@ class LearningMaterialController extends Controller
         }
 
         // Target cohorts: none (diploma-wide) or one or more groups — the file
-        // is stored once per group.
+        // is stored once per group so it appears only in the selected groups.
         $groupInput = $validated['group_ids']
             ?? (isset($validated['group_id']) ? [$validated['group_id']] : []);
         $groups = $this->resolveUploadGroups(array_values(array_unique(array_filter($groupInput))), $diploma);

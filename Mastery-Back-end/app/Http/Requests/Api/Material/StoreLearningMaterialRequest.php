@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Api\Material;
 
+use App\Enums\RoleEnum;
 use App\Policies\LearningMaterialPolicy;
 use Illuminate\Foundation\Http\FormRequest;
 
@@ -46,9 +47,8 @@ class StoreLearningMaterialRequest extends FormRequest
             'diploma_node_id' => ['required', 'uuid', 'exists:academic_nodes,id'],
             'course_node_id' => ['nullable', 'uuid', 'exists:academic_nodes,id'],
             'session_node_id' => ['nullable', 'uuid', 'exists:academic_nodes,id'],
-            // Optional cohort(s). Academic uploads are diploma-wide (no group);
-            // an instructor may target one or several of their assigned groups
-            // and the file is stored once per group.
+            // Optional cohort(s). Academic and instructor uploads may target
+            // one or several groups; the file is stored once per group.
             'group_id' => ['nullable', 'uuid', 'exists:groups,id'],
             'group_ids' => ['nullable', 'array'],
             'group_ids.*' => ['uuid', 'distinct', 'exists:groups,id'],
@@ -72,6 +72,21 @@ class StoreLearningMaterialRequest extends FormRequest
                 'application/x-mach-binary',
                 'application/octet-stream-executable',
             ];
+
+            $user = $this->user();
+            $isAcademic = $user && $user->hasRole(RoleEnum::ACADEMIC_ADMINISTRATOR->value);
+            $isTopicUpload = filled($this->input('topic_id'));
+            if ($isAcademic && ! $isTopicUpload) {
+                $groupIds = $this->input('group_ids');
+                if (! is_array($groupIds) || $groupIds === []) {
+                    $single = $this->input('group_id');
+                    $groupIds = filled($single) ? [$single] : [];
+                }
+                if (empty(array_filter($groupIds))) {
+                    $validator->errors()->add('group_ids', 'Choose at least one group. The material will appear only in the selected groups.');
+                    return;
+                }
+            }
 
             foreach ($files as $file) {
                 if (! $file instanceof \Illuminate\Http\UploadedFile) {

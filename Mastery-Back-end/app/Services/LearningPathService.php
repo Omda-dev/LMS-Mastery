@@ -60,7 +60,12 @@ class LearningPathService
                 $nodeIds = $this->getNodeFamilyIds($node);
                 $course = Course::query()->whereIn('academic_node_id', $nodeIds)->first();
                 $hasSessions = $course && CourseSession::query()->where('course_id', $course->id)->where('is_active', true)->exists();
-                if (! $hasSessions) {
+                $needsAcademicLink = $course && CourseSession::query()
+                    ->where('course_id', $course->id)
+                    ->where('is_active', true)
+                    ->whereNull('academic_node_id')
+                    ->exists();
+                if (! $hasSessions || $needsAcademicLink) {
                     $course = app(SyncAcademicStructureSessions::class)->handle($node);
                 }
             }
