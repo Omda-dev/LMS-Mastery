@@ -3,6 +3,8 @@ import requests
 import logging
 from typing import Dict, Any, Optional
 
+from app.services.logger_utils import TerminalLogger
+
 logger = logging.getLogger(__name__)
 
 BACKEND_API_BASE = os.getenv("BACKEND_API_URL", "http://127.0.0.1:8000/api").rstrip("/")
@@ -74,17 +76,25 @@ class BackendDispatcher:
             ]
         }
         try:
+            TerminalLogger.log_backend_dispatch("PROPOSE_SMART_GROUP", url, payload)
             res = requests.post(url, json=payload, headers=cls._headers(token), timeout=15)
             if res.status_code in (200, 201):
                 logger.info("Successfully created/proposed Smart Group in backend: %s", cohort_name)
-                return res.json()
+                resp_data = res.json()
+                TerminalLogger.log_backend_response("PROPOSE_SMART_GROUP", res.status_code, resp_data)
+                return resp_data
             elif res.status_code == 409:
-                return {"success": True, "message": "Smart Group proposal already exists", "data": res.json().get("data", {})}
+                resp_data = {"success": True, "message": "Smart Group proposal already exists", "data": res.json().get("data", {})}
+                TerminalLogger.log_backend_response("PROPOSE_SMART_GROUP", res.status_code, resp_data)
+                return resp_data
             else:
                 logger.warning("Smart Group proposal returned %s: %s", res.status_code, res.text)
-                return {"success": False, "error": res.text}
+                err_data = {"success": False, "error": res.text}
+                TerminalLogger.log_backend_response("PROPOSE_SMART_GROUP", res.status_code, err_data)
+                return err_data
         except Exception as e:
             logger.error("Failed to propose Smart Group to backend: %s", e)
+            TerminalLogger.log_backend_response("PROPOSE_SMART_GROUP", 500, {"error": str(e)})
             return {"success": False, "error": str(e)}
 
     @classmethod
@@ -103,6 +113,7 @@ class BackendDispatcher:
 
         try:
             logger.info("Dispatching practice exam to %s...", url)
+            TerminalLogger.log_backend_dispatch("SYNC_PRACTICE_EXAM", url, exam_data)
             res = requests.post(url, json=exam_data, headers=cls._headers(token), timeout=15)
             group_res = cls.send_smart_group(exam_data, backend_url=backend_url, token=token)
 
@@ -111,17 +122,21 @@ class BackendDispatcher:
                 resp_json = res.json()
                 if isinstance(resp_json, dict) and "data" in resp_json:
                     resp_json["data"]["smart_group"] = group_res.get("data")
+                TerminalLogger.log_backend_response("SYNC_PRACTICE_EXAM", res.status_code, resp_json)
                 return resp_json
             else:
                 logger.warning("Backend returned non-200 for practice exam: %s %s", res.status_code, res.text)
-                return {
+                err_resp = {
                     "success": False,
                     "status_code": res.status_code,
                     "error": res.text,
                     "smart_group": group_res
                 }
+                TerminalLogger.log_backend_response("SYNC_PRACTICE_EXAM", res.status_code, err_resp)
+                return err_resp
         except requests.RequestException as e:
             logger.error("Failed to dispatch practice exam to backend: %s", e)
+            TerminalLogger.log_backend_response("SYNC_PRACTICE_EXAM", 500, {"error": str(e)})
             return {"success": False, "error": str(e)}
 
     @classmethod
@@ -139,17 +154,23 @@ class BackendDispatcher:
 
         try:
             logger.info("Dispatching daily plan to %s...", url)
+            TerminalLogger.log_backend_dispatch("SYNC_DAILY_PLAN", url, plan_data)
             res = requests.post(url, json=plan_data, headers=cls._headers(token), timeout=15)
             if res.status_code in (200, 201):
                 logger.info("Successfully synced daily plan to backend: status %s", res.status_code)
-                return res.json()
+                resp_data = res.json()
+                TerminalLogger.log_backend_response("SYNC_DAILY_PLAN", res.status_code, resp_data)
+                return resp_data
             else:
                 logger.warning("Backend returned non-200 for daily plan: %s %s", res.status_code, res.text)
-                return {
+                err_resp = {
                     "success": False,
                     "status_code": res.status_code,
                     "error": res.text
                 }
+                TerminalLogger.log_backend_response("SYNC_DAILY_PLAN", res.status_code, err_resp)
+                return err_resp
         except requests.RequestException as e:
             logger.error("Failed to dispatch daily plan to backend: %s", e)
+            TerminalLogger.log_backend_response("SYNC_DAILY_PLAN", 500, {"error": str(e)})
             return {"success": False, "error": str(e)}

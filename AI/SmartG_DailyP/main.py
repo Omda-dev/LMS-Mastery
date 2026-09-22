@@ -27,6 +27,8 @@ from app.services.content_fetcher import ContentFetcher, InsufficientSourceConte
 from app.services.curriculum_resolver import CurriculumResolver
 from app.services.validator import InputValidator
 from app.services.backend_client import BackendDispatcher
+from app.services.logger_utils import TerminalLogger
+import time
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("main")
@@ -71,7 +73,8 @@ def get_db_health_status():
 
 try:
     import uvicorn
-    from fastapi import FastAPI, HTTPException, Query, Body
+    from fastapi import FastAPI, HTTPException, Query, Body, Request
+    from fastapi.exceptions import RequestValidationError
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import FileResponse, JSONResponse
 
@@ -88,6 +91,26 @@ try:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        path = str(request.url.path)
+        category = "DAILY_PLAN" if "daily" in path or "plan" in path else ("SMART_GROUP" if "smart" in path else "QUESTION_GEN")
+        client_ip = request.client.host if request.client else None
+        TerminalLogger.log_validation_error(
+            category=category,
+            endpoint=path,
+            method=request.method,
+            raw_payload=body,
+            errors=exc.errors(),
+            headers=dict(request.headers),
+            client_ip=client_ip
+        )
+        return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
     @app.get("/")
     async def serve_studio():
@@ -234,16 +257,63 @@ try:
         tags=["Daily Study Plan"],
         include_in_schema=False
     )
-    async def generate_daily_plan(req: DailyPlanRequest):
+    async def generate_daily_plan(req: DailyPlanRequest, request: Request = None):
         """
         Generates Personalized Daily Study Plan returning:
         - 'items': Formatted study activities for the backend validator
         - 'schedule': Calendar day blocks for frontend review
         - 'priority_practice_sets': Practice questions with QB-style schema
         """
+        start_t = time.time()
+        raw_body = None
+        if request is not None:
+            try:
+                raw_body = await request.json()
+            except Exception:
+                pass
+        if raw_body is None:
+            raw_body = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+
+        client_ip = request.client.host if (request and request.client) else None
+        headers = dict(request.headers) if request else {}
+        endpoint = str(request.url.path) if request else "/api/v1/daily-plans/generate"
+        method = request.method if request else "POST"
+
+        TerminalLogger.log_inbound_inspection(
+            category="DAILY_PLAN",
+            endpoint=endpoint,
+            method=method,
+            raw_payload=raw_body,
+            headers=headers,
+            client_ip=client_ip
+        )
         try:
-            return DailyPlanService.generate_plan(req)
+            res = DailyPlanService.generate_plan(req)
+            duration_ms = (time.time() - start_t) * 1000
+            items = getattr(res, "items", []) or []
+            TerminalLogger.log_outbound_response(
+                category="DAILY PLAN",
+                endpoint=endpoint,
+                status="success",
+                summary={
+                    "Status": "success",
+                    "Items Count": len(items),
+                    "Planned Minutes": getattr(res, "planned_minutes", "N/A"),
+                    "Capacity Minutes": getattr(res, "capacity_minutes", "N/A"),
+                    "Target Date": getattr(res, "date", "N/A")
+                },
+                duration_ms=duration_ms
+            )
+            return res
         except Exception as e:
+            duration_ms = (time.time() - start_t) * 1000
+            TerminalLogger.log_outbound_response(
+                category="DAILY PLAN",
+                endpoint=endpoint,
+                status="failed",
+                summary={"Error": str(e)},
+                duration_ms=duration_ms
+            )
             logger.exception("Error in generate_daily_plan: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
@@ -317,15 +387,61 @@ try:
         tags=["Smart Group Remediation"],
         include_in_schema=False
     )
-    async def generate_smart_group_practice_exam(req: SmartGroupRequest):
+    async def generate_smart_group_practice_exam(req: SmartGroupRequest, request: Request = None):
         """
         Generates Smart Group Practice Exam using RAG and QB question formatting:
         - 'questions': Array of questions matching Question Bank schema (type, difficulty, options, answer, mark, explanation)
         - 'practice_exam_id': Generated assessment identifier
         """
+        start_t = time.time()
+        raw_body = None
+        if request is not None:
+            try:
+                raw_body = await request.json()
+            except Exception:
+                pass
+        if raw_body is None:
+            raw_body = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+
+        client_ip = request.client.host if (request and request.client) else None
+        headers = dict(request.headers) if request else {}
+        endpoint = str(request.url.path) if request else "/api/v1/smart-groups/practice-exam"
+        method = request.method if request else "POST"
+
+        TerminalLogger.log_inbound_inspection(
+            category="SMART_GROUP",
+            endpoint=endpoint,
+            method=method,
+            raw_payload=raw_body,
+            headers=headers,
+            client_ip=client_ip
+        )
         try:
-            return SmartGroupService.generate_practice_exam(req)
+            res = SmartGroupService.generate_practice_exam(req)
+            duration_ms = (time.time() - start_t) * 1000
+            questions = getattr(res, "questions", []) or []
+            TerminalLogger.log_outbound_response(
+                category="SMART GROUP PRACTICE EXAM",
+                endpoint=endpoint,
+                status="success",
+                summary={
+                    "Status": "success",
+                    "Questions Count": len(questions),
+                    "Practice Exam ID": getattr(res, "practice_exam_id", "N/A"),
+                    "Source Assessment Type": getattr(res, "source_assessment_type", "N/A")
+                },
+                duration_ms=duration_ms
+            )
+            return res
         except Exception as e:
+            duration_ms = (time.time() - start_t) * 1000
+            TerminalLogger.log_outbound_response(
+                category="SMART GROUP PRACTICE EXAM",
+                endpoint=endpoint,
+                status="failed",
+                summary={"Error": str(e)},
+                duration_ms=duration_ms
+            )
             logger.exception("Error in generate_smart_group_practice_exam: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
@@ -380,24 +496,82 @@ try:
         tags=["Question Generation"],
         include_in_schema=False
     )
-    async def generate_questions_endpoint(req: QuestionGenerationRequest):
+    async def generate_questions_endpoint(req: QuestionGenerationRequest, request: Request = None):
         """
         Generates questions strictly from the selected module & session content in PostgreSQL,
         governed by the specified blueprint rules (exam_id_or_blueprint_id).
         """
+        start_t = time.time()
+        raw_body = None
+        if request is not None:
+            try:
+                raw_body = await request.json()
+            except Exception:
+                pass
+        if raw_body is None:
+            raw_body = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+
+        client_ip = request.client.host if (request and request.client) else None
+        headers = dict(request.headers) if request else {}
+        endpoint = str(request.url.path) if request else "/api/v1/questions/generate"
+        method = request.method if request else "POST"
+
+        TerminalLogger.log_inbound_inspection(
+            category="QUESTION_GEN",
+            endpoint=endpoint,
+            method=method,
+            raw_payload=raw_body,
+            headers=headers,
+            client_ip=client_ip
+        )
         try:
-            return QuestionGeneratorService.generate_questions(req)
+            res = QuestionGeneratorService.generate_questions(req)
+            duration_ms = (time.time() - start_t) * 1000
+            questions = getattr(res, "questions", []) or []
+            TerminalLogger.log_outbound_response(
+                category="QUESTION GENERATION",
+                endpoint=endpoint,
+                status="success",
+                summary={
+                    "Status": "success",
+                    "Questions Count": len(questions),
+                    "Blueprint ID": getattr(res, "blueprint_id", "N/A")
+                },
+                duration_ms=duration_ms
+            )
+            return res
         except ValueError as ve:
+            duration_ms = (time.time() - start_t) * 1000
             msg = str(ve)
-            if "BLUEPRINT_NOT_FOUND" in msg:
-                raise HTTPException(status_code=404, detail=msg)
-            elif "INVALID_SESSION_RELATIONSHIP" in msg or "INSUFFICIENT_SOURCE_CONTENT" in msg:
-                raise HTTPException(status_code=422, detail=msg)
-            else:
-                raise HTTPException(status_code=422, detail=msg)
+            status_code = 404 if "BLUEPRINT_NOT_FOUND" in msg else 422
+            TerminalLogger.log_outbound_response(
+                category="QUESTION GENERATION",
+                endpoint=endpoint,
+                status="failed",
+                summary={"Error": msg, "StatusCode": status_code},
+                duration_ms=duration_ms
+            )
+            raise HTTPException(status_code=status_code, detail=msg)
         except InsufficientSourceContentError as ise:
-            raise HTTPException(status_code=422, detail=f"INSUFFICIENT_SOURCE_CONTENT: {str(ise)}")
+            duration_ms = (time.time() - start_t) * 1000
+            msg = f"INSUFFICIENT_SOURCE_CONTENT: {str(ise)}"
+            TerminalLogger.log_outbound_response(
+                category="QUESTION GENERATION",
+                endpoint=endpoint,
+                status="failed",
+                summary={"Error": msg, "StatusCode": 422},
+                duration_ms=duration_ms
+            )
+            raise HTTPException(status_code=422, detail=msg)
         except Exception as e:
+            duration_ms = (time.time() - start_t) * 1000
+            TerminalLogger.log_outbound_response(
+                category="QUESTION GENERATION",
+                endpoint=endpoint,
+                status="failed",
+                summary={"Error": str(e)},
+                duration_ms=duration_ms
+            )
             logger.exception("Error in generate_questions_endpoint: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
@@ -410,6 +584,7 @@ try:
     )
     async def sync_practice_exam_to_backend(
         req: SmartGroupRequest,
+        request: Request = None,
         backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
         token: Optional[str] = Query(None, description="Sanctum token for AI service account")
     ):
@@ -417,6 +592,22 @@ try:
         Generates practice exam questions and dispatches them directly to Laravel Backend
         via POST /api/ai/practice-exams.
         """
+        raw_body = None
+        if request is not None:
+            try:
+                raw_body = await request.json()
+            except Exception:
+                pass
+        if raw_body is None:
+            raw_body = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+        TerminalLogger.log_inbound_inspection(
+            category="SMART_GROUP",
+            endpoint=str(request.url.path) if request else "/api/v1/sync/practice-exam",
+            method=request.method if request else "POST",
+            raw_payload=raw_body,
+            headers=dict(request.headers) if request else {},
+            client_ip=request.client.host if (request and request.client) else None
+        )
         try:
             exam_res = SmartGroupService.generate_practice_exam(req)
             payload = exam_res.model_dump() if hasattr(exam_res, "model_dump") else exam_res.dict()
@@ -436,6 +627,7 @@ try:
     )
     async def sync_questions_to_backend(
         req: QuestionGenerationRequest,
+        request: Request = None,
         backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
         token: Optional[str] = Query(None, description="Sanctum token for AI service account")
     ):
@@ -443,6 +635,22 @@ try:
         Generates questions strictly grounded in module & session content and dispatches them
         directly to Laravel Backend via POST /api/ai/practice-exams (persisting into questions table).
         """
+        raw_body = None
+        if request is not None:
+            try:
+                raw_body = await request.json()
+            except Exception:
+                pass
+        if raw_body is None:
+            raw_body = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+        TerminalLogger.log_inbound_inspection(
+            category="QUESTION_GEN",
+            endpoint=str(request.url.path) if request else "/api/v1/sync/questions",
+            method=request.method if request else "POST",
+            raw_payload=raw_body,
+            headers=dict(request.headers) if request else {},
+            client_ip=request.client.host if (request and request.client) else None
+        )
         try:
             gen_res = QuestionGeneratorService.generate_questions(req)
             payload = gen_res.model_dump() if hasattr(gen_res, "model_dump") else gen_res.dict()
@@ -468,6 +676,7 @@ try:
     )
     async def sync_daily_plan_to_backend(
         req: DailyPlanRequest,
+        request: Request = None,
         backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
         token: Optional[str] = Query(None, description="Sanctum token for AI service account")
     ):
@@ -475,6 +684,22 @@ try:
         Generates personalized daily study plan and dispatches it directly to Laravel Backend
         via POST /api/ai/daily-plans.
         """
+        raw_body = None
+        if request is not None:
+            try:
+                raw_body = await request.json()
+            except Exception:
+                pass
+        if raw_body is None:
+            raw_body = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+        TerminalLogger.log_inbound_inspection(
+            category="DAILY_PLAN",
+            endpoint=str(request.url.path) if request else "/api/v1/sync/daily-plan",
+            method=request.method if request else "POST",
+            raw_payload=raw_body,
+            headers=dict(request.headers) if request else {},
+            client_ip=request.client.host if (request and request.client) else None
+        )
         try:
             plan_res = DailyPlanService.generate_plan(req)
             payload = plan_res.model_dump() if hasattr(plan_res, "model_dump") else plan_res.dict()
@@ -485,6 +710,8 @@ try:
             }
         except Exception as e:
             logger.exception("Error in sync_daily_plan_to_backend: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
     @app.post(
         "/api/v1/sync/dispatch-exam",
         tags=["Backend Integration"],
@@ -492,12 +719,22 @@ try:
     )
     async def dispatch_exam_to_backend(
         payload: Dict[str, Any] = Body(...),
+        request: Request = None,
         backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
         token: Optional[str] = Query(None, description="Sanctum token for AI service account")
     ):
         """
         Takes an already-generated practice exam payload and syncs it to Laravel Backend.
         """
+        if request:
+            TerminalLogger.log_inbound_inspection(
+                category="SMART_GROUP",
+                endpoint=str(request.url.path),
+                method=request.method,
+                raw_payload=payload,
+                headers=dict(request.headers),
+                client_ip=request.client.host if request.client else None
+            )
         try:
             sync_res = BackendDispatcher.send_practice_exam(payload, backend_url=backend_url, token=token)
             return {
@@ -515,12 +752,22 @@ try:
     )
     async def dispatch_daily_plan_to_backend(
         payload: Dict[str, Any] = Body(...),
+        request: Request = None,
         backend_url: Optional[str] = Query(None, description="Override backend URL (e.g. http://127.0.0.1:8000/api)"),
         token: Optional[str] = Query(None, description="Sanctum token for AI service account")
     ):
         """
         Takes an already-generated daily plan payload and syncs it to Laravel Backend.
         """
+        if request:
+            TerminalLogger.log_inbound_inspection(
+                category="DAILY_PLAN",
+                endpoint=str(request.url.path),
+                method=request.method,
+                raw_payload=payload,
+                headers=dict(request.headers),
+                client_ip=request.client.host if request.client else None
+            )
         try:
             sync_res = BackendDispatcher.send_daily_plan(payload, backend_url=backend_url, token=token)
             return {
@@ -546,6 +793,7 @@ if __name__ == "__main__":
             uvicorn.run("main:app", host="127.0.0.1", port=8003, reload=True)
         except Exception:
             uvicorn.run(app, host="127.0.0.1", port=8003)
+    else:
         # Fallback to Python standard library http.server with full API handling
         import http.server
         import socketserver
@@ -677,7 +925,18 @@ if __name__ == "__main__":
                 except Exception:
                     data = {}
 
+                headers_dict = {k: v for k, v in self.headers.items()}
+                client_ip = self.client_address[0] if hasattr(self, "client_address") else None
+
                 if parsed.path in ("/api/v1/daily-plans/generate", "/api/v1/daily-plan/generate", "/api/daily-plan/generate"):
+                    TerminalLogger.log_inbound_inspection(
+                        category="DAILY_PLAN",
+                        endpoint=parsed.path,
+                        method="POST",
+                        raw_payload=data,
+                        headers=headers_dict,
+                        client_ip=client_ip
+                    )
                     try:
                         req = DailyPlanRequest(**data)
                         res = DailyPlanService.generate_plan(req)
@@ -687,6 +946,14 @@ if __name__ == "__main__":
                         self._send_json({"status": "error", "message": str(e)}, status=500)
 
                 elif parsed.path in ("/api/v1/smart-groups/practice-exam", "/api/v1/smart-group/practice-exam", "/api/v1/smart-groups/generate-exam"):
+                    TerminalLogger.log_inbound_inspection(
+                        category="SMART_GROUP",
+                        endpoint=parsed.path,
+                        method="POST",
+                        raw_payload=data,
+                        headers=headers_dict,
+                        client_ip=client_ip
+                    )
                     try:
                         req = SmartGroupRequest(**data)
                         res = SmartGroupService.generate_practice_exam(req)
@@ -696,6 +963,14 @@ if __name__ == "__main__":
                         self._send_json({"status": "error", "message": str(e)}, status=500)
 
                 elif parsed.path in ("/api/v1/questions/generate", "/api/ai/questions/generate"):
+                    TerminalLogger.log_inbound_inspection(
+                        category="QUESTION_GEN",
+                        endpoint=parsed.path,
+                        method="POST",
+                        raw_payload=data,
+                        headers=headers_dict,
+                        client_ip=client_ip
+                    )
                     try:
                         req = QuestionGenerationRequest(**data)
                         res = QuestionGeneratorService.generate_questions(req)
