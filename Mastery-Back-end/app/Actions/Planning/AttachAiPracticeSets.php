@@ -2,6 +2,7 @@
 
 namespace App\Actions\Planning;
 
+use App\Actions\Practice\PublishPracticeAssessment;
 use App\Enums\QuestionDifficulty;
 use App\Enums\QuestionSource;
 use App\Enums\QuestionStatus;
@@ -54,18 +55,28 @@ class AttachAiPracticeSets
             // opened from a plan item filters it straight back out.
             $setTopicId = ($priority !== null ? $topicsByPriority->get($priority) : null) ?? $fallbackTopicId;
 
+            /** @var array<int, Question> $setQuestions */
+            $setQuestions = [];
+
             foreach ($set['questions'] ?? [] as $raw) {
                 if (! is_array($raw) || blank($raw['question_text'] ?? null)) {
                     continue;
                 }
 
                 $question = $this->store($raw, $createdBy, $setTopicId);
+                $setQuestions[] = $question;
 
                 $attachments[$question->id] = [
                     'priority' => $priority,
                     'position' => $position++,
                 ];
             }
+
+            // Each tier is sat as its own paper. A day can carry three of them,
+            // and a student opening one must never be shown another's
+            // questions — so they are three assessments, not three filters over
+            // one pool.
+            $this->publishSet($plan, $priority, $setTopicId, $setQuestions, $createdBy);
         }
 
         if ($attachments === []) {
@@ -77,6 +88,57 @@ class AttachAiPracticeSets
         $plan->practiceQuestions()->sync($attachments);
 
         return count($attachments);
+    }
+
+    /**
+     * Publish one tier's questions as the paper the student sits, and point the
+     * tier's plan items at it.
+     *
+     * The title is what the student reads in their assessments tab, so it names
+     * both the tier and the topic — a day with three practice sets otherwise
+     * shows three rows there with nothing to tell them apart.
+     *
+     * @param  array<int, Question>  $questions
+     */
+    private function publishSet(
+        DailyPlan $plan,
+        ?int $priority,
+        ?string $topicId,
+        array $questions,
+        ?int $createdBy,
+    ): void {
+        if ($questions === []) {
+            return;
+        }
+
+        $student = $plan->student;
+
+        if (! $student) {
+            return;
+        }
+
+        $topicName = $topicId ? Topic::query()->whereKey($topicId)->value('name') : null;
+        $tier = $priority !== null ? "Priority {$priority}" : 'Practice';
+
+        $assessment = app(PublishPracticeAssessment::class)->handle(
+            title: 'Daily Plan · '.$tier.($topicName ? " — {$topicName}" : ''),
+            questions: $questions,
+            student: $student,
+            createdBy: $createdBy,
+        );
+
+        if (! $assessment) {
+            return;
+        }
+
+        // A tier's plan items carry the link, so the day's own screen can open
+        // the paper. When the AI produced a set for a tier the plan has no item
+        // for, the paper is still published and reachable from the assessments
+        // tab — it simply has no plan row pointing at it.
+        $plan->items()
+            ->when($priority !== null, fn ($query) => $query->where('priority', $priority))
+            ->when($priority === null, fn ($query) => $query->whereNull('priority'))
+            ->update(['practice_assessment_id' => $assessment->id]);
     }
 
     /**

@@ -13,6 +13,7 @@ class SmartGroupPracticeExam extends Model
 
     protected $fillable = [
         'group_id',
+        'assessment_id',
         'source_assessment_id',
         'practice_exam_id',
         'group_aim',

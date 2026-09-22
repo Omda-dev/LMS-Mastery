@@ -346,6 +346,16 @@ export default function Dashboard({ onNavigate }) {
   // Launch item activity
   const openItemActivity = (item) => {
     if (item.activity_type === ACTIVITY_TYPE.PRACTICE) {
+      // A day's practice is published as one assessment per priority tier, so
+      // a plan carrying several of them opens each on its own paper holding
+      // only its own questions — and each lands in Assessments and Results
+      // afterwards. Tiers planned before this, or ones the AI returned empty,
+      // have no paper and still open the topic-filtered player below.
+      if (item.practice_assessment_id) {
+        onNavigate('assessments', { assessment_id: item.practice_assessment_id })
+        return
+      }
+
       // Only a real topic id, and only as a filter. The old chain fell back to
       // the module id and then to the plan item's own id — neither is a topic,
       // and the practice endpoint now filters strictly, so either would have

@@ -33,6 +33,10 @@ class DailyPlanItemResource extends JsonResource
             'pinned_by' => $this->pinned_by,
             'pinned_at' => $this->pinned_at?->toISOString(),
             'completed_at' => $this->completed_at?->toISOString(),
+            // The practice paper for this item's priority tier, sat in the exam
+            // player. A day can carry several tiers and each has its own paper,
+            // so this is per item rather than per plan.
+            'practice_assessment_id' => $this->practice_assessment_id,
             'session' => CourseSessionResource::make($this->whenLoaded('session')),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),

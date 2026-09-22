@@ -28,6 +28,7 @@ class DailyPlanItem extends Model
         'pinned_by',
         'pinned_at',
         'completed_at',
+        'practice_assessment_id',
     ];
 
     protected function casts(): array

@@ -98,6 +98,14 @@ class SmartGroupController extends Controller
                         'topic' => $topic?->name,
                         'focus_topic_id' => $group->focus_topic_id,
                         'assigned_sessions' => $sessionsData,
+                        // The paper the group sits, held as an ordinary
+                        // assessment so it opens in the exam player and lands
+                        // in the assessments tab and the results page like any
+                        // other. Null until an instructor has generated one.
+                        'practice_assessment_id' => $group->practiceExams()
+                            ->whereNotNull('assessment_id')
+                            ->latest('created_at')
+                            ->value('assessment_id'),
                     ],
                 ];
             });

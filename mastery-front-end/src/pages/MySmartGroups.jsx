@@ -24,9 +24,10 @@ export default function MySmartGroups({ onNavigate }) {
 
   const selected = items.find((item) => item.id === selectedId) || null
 
-  // The practice player filters by topic id. `topic` on this response is the
-  // topic's name, which would filter to nothing, so only focus_topic_id will do.
-  const practiceTopicId = selected?.group?.focus_topic_id || null
+  // The group's practice paper, sat in the exam player like any other
+  // assessment. Its form holds exactly this group's questions, so nothing else
+  // can reach it and nothing it contains leaks into another set.
+  const practiceAssessmentId = selected?.group?.practice_assessment_id || null
 
   const assignedSessions = selected?.group?.assigned_sessions || []
 
@@ -167,27 +168,30 @@ export default function MySmartGroups({ onNavigate }) {
                 {selected.joined_at ? new Date(selected.joined_at).toLocaleDateString() : 'recently'}
               </p>
               <p className="mt-4 text-sm leading-6 text-slate-600">
-                {practiceTopicId
+                {practiceAssessmentId
                   ? 'Complete the assigned remediation materials below to unlock targeted practice.'
                   : 'Dedicated practice materials will appear here when they are assigned to this group.'}
               </p>
 
-              {practiceTopicId && (
+              {practiceAssessmentId && (
                 <div className="mt-4 space-y-2">
                   {allSessionsCompleted ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onNavigate?.('practice', {
-                          topic_id: practiceTopicId,
-                          group_id: selected.group?.id,
-                        })
-                      }
-                      className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800"
-                    >
-                      <BookOpenCheck size={14} />
-                      Start targeted practice
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onNavigate?.('assessments', { assessment_id: practiceAssessmentId })
+                        }
+                        className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800"
+                      >
+                        <BookOpenCheck size={14} />
+                        Start targeted practice
+                      </button>
+                      <p className="text-[11px] font-medium text-slate-500">
+                        Opens as an exam. You get one attempt, and it appears in your
+                        Assessments and Results afterwards.
+                      </p>
+                    </>
                   ) : (
                     <div className="space-y-1.5">
                       <button
