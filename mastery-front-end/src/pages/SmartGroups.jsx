@@ -162,16 +162,23 @@ export function SmartGroups() {
   const [topicSessions, setTopicSessions] = useState([])
   const [selectedSessionIds, setSelectedSessionIds] = useState([])
 
+  const availableToAppend = useMemo(
+    () => topicSessions.filter((s) => !selectedSessionIds.includes(s.id)),
+    [topicSessions, selectedSessionIds],
+  )
+
   useEffect(() => {
     if (form.topic_id) {
-      listTopicSessions(form.topic_id).then((data) => {
-        const list = Array.isArray(data) ? data : []
-        setTopicSessions(list)
-        setSelectedSessionIds(list.map((s) => s.id))
-      }).catch(() => {
-        setTopicSessions([])
-        setSelectedSessionIds([])
-      })
+      listTopicSessions(form.topic_id)
+        .then((data) => {
+          const list = Array.isArray(data) ? data : []
+          setTopicSessions(list)
+          setSelectedSessionIds([])
+        })
+        .catch(() => {
+          setTopicSessions([])
+          setSelectedSessionIds([])
+        })
     } else {
       setTopicSessions([])
       setSelectedSessionIds([])
@@ -476,38 +483,77 @@ export function SmartGroups() {
             </label>
 
             {!!topicSessions.length && (
-              <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-teal-900">Assigned Remediation Sessions:</span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSessionIds(
-                      selectedSessionIds.length === topicSessions.length ? [] : topicSessions.map((s) => s.id)
-                    )}
-                    className="text-[11px] font-bold text-teal-700 hover:underline"
+              <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-teal-950">
+                    Assigned Remediation Sessions
+                    {selectedSessionIds.length > 0 && ` (${selectedSessionIds.length})`}
+                  </span>
+                  {selectedSessionIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSessionIds([])}
+                      className="text-[11px] font-bold text-slate-500 hover:text-rose-600 hover:underline"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const id = e.target.value
+                      if (id && !selectedSessionIds.includes(id)) {
+                        setSelectedSessionIds((prev) => [...prev, id])
+                      }
+                    }}
+                    className={inputClass}
+                    disabled={creating || availableToAppend.length === 0}
                   >
-                    {selectedSessionIds.length === topicSessions.length ? 'Clear all' : 'Select all'}
-                  </button>
+                    <option value="">
+                      {availableToAppend.length > 0
+                        ? '+ Select a session to append…'
+                        : 'All sessions in this module have been added'}
+                    </option>
+                    {availableToAppend.map((session) => (
+                      <option key={session.id} value={session.id}>
+                        {session.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                  {topicSessions.map((session) => (
-                    <label key={session.id} className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selectedSessionIds.includes(session.id)}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedSessionIds([...selectedSessionIds, session.id])
-                          } else {
-                            setSelectedSessionIds(selectedSessionIds.filter((id) => id !== session.id))
-                          }
-                        }}
-                        className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-                      />
-                      <span>{session.name}</span>
-                    </label>
-                  ))}
-                </div>
+
+                {selectedSessionIds.length > 0 ? (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {selectedSessionIds.map((id) => {
+                      const session = topicSessions.find((s) => s.id === id)
+                      return (
+                        <span
+                          key={id}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-semibold text-teal-950 shadow-sm"
+                        >
+                          <span>{session?.name || id}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedSessionIds((prev) => prev.filter((sid) => sid !== id))
+                            }
+                            className="grid h-4 w-4 place-items-center rounded-full text-slate-400 hover:bg-rose-100 hover:text-rose-700 transition"
+                            title="Remove session"
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    No remediation sessions appended yet. Select a session above to append it.
+                  </p>
+                )}
               </div>
             )}
 
