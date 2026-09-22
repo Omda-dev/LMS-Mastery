@@ -9,6 +9,7 @@ use App\Http\Requests\Api\Topic\StoreTopicRequest;
 use App\Http\Requests\Api\Topic\UpdateTopicRequest;
 use App\Http\Resources\TopicResource;
 use App\Models\AcademicNode;
+use App\Models\Group;
 use App\Models\Topic;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
@@ -41,9 +42,12 @@ class TopicController extends Controller
 
         $groups = $this->taxonomyQuery($diploma)
             ->groups()
-            ->with(['children' => fn ($query) => $query
-                ->withCount($this->referenceCounts())
-                ->ordered()])
+            ->with([
+                'academicGroup',
+                'children' => fn ($query) => $query
+                    ->withCount($this->referenceCounts())
+                    ->ordered(),
+            ])
             ->get();
 
         return $this->success([
@@ -67,6 +71,9 @@ class TopicController extends Controller
         $topic = Topic::create([
             'diploma_node_id' => $diploma->id,
             'parent_topic_id' => $parent?->id,
+            'academic_group_id' => $validated['kind'] === Topic::KIND_GROUP
+                ? $this->validatedAcademicGroup($validated['academic_group_id'] ?? null, $diploma)?->id
+                : null,
             'name' => $validated['name'],
             'kind' => $validated['kind'],
             'status' => $validated['kind'] === Topic::KIND_GROUP ? Topic::STATUS_UPCOMING : Topic::STATUS_ACTIVE,
@@ -97,10 +104,21 @@ class TopicController extends Controller
                 ->max('display_order') + 1;
         }
 
-        $topic->update([
+        $payload = [
             ...$validated,
             'parent_topic_id' => $parent?->id,
-        ]);
+        ];
+
+        if ($topic->kind === Topic::KIND_GROUP && array_key_exists('academic_group_id', $validated)) {
+            $payload['academic_group_id'] = $this->validatedAcademicGroup(
+                $validated['academic_group_id'] ?? null,
+                $topic->diploma,
+            )?->id;
+        } else {
+            unset($payload['academic_group_id']);
+        }
+
+        $topic->update($payload);
 
         return $this->success(TopicResource::make($topic->fresh()), ucfirst($topic->kind).' updated successfully');
     }
@@ -360,6 +378,28 @@ class TopicController extends Controller
                 'diploma_node_id' => ['The selected academic node must be a diploma.'],
             ]);
         }
+    }
+
+    private function validatedAcademicGroup(?string $groupId, AcademicNode $diploma): ?Group
+    {
+        if (! $groupId) {
+            return null;
+        }
+
+        $group = Group::query()->find($groupId);
+        if (! $group || (string) $group->academic_node_id !== (string) $diploma->id) {
+            throw ValidationException::withMessages([
+                'academic_group_id' => ['The selected group does not belong to this diploma.'],
+            ]);
+        }
+
+        if ($group->isEnded()) {
+            throw ValidationException::withMessages([
+                'academic_group_id' => ['Ended academic groups cannot be linked to a topic group.'],
+            ]);
+        }
+
+        return $group;
     }
 
     private function validatedParent(?string $parentId, AcademicNode $diploma, string $kind, ?Topic $existing = null): ?Topic

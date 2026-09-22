@@ -85,7 +85,7 @@ export function EditAcademicNodeForm({
       setError(level === 'diploma'
         ? 'diploma already exists'
         : (typeof taken === 'string'
-          ? `A ${fieldLabel} named “${taken}” already exists.`
+          ? `A ${fieldLabel} named “${taken}” already exists${addingSessions && level === 'course' ? ' in this course' : addingCourses || level === 'course' ? ' in this diploma' : ''}.`
           : `A ${level} named “${value}” already exists.`))
       return
     }
@@ -165,7 +165,13 @@ export function EditAcademicNodeForm({
                 )}
               </div>
             ))}
-            <p className="text-[10px] font-medium text-slate-400">These names are saved only under {addingSessions ? 'sessions' : addingCourses ? 'courses' : 'groups'} for this diploma.</p>
+            <p className="text-[10px] font-medium text-slate-400">
+              {addingSessions && level === 'course'
+                ? 'Session names only need to be unique inside this course. Other courses can reuse the same session names.'
+                : addingCourses
+                  ? 'Course names must be unique in this diploma.'
+                  : `These names are saved only under ${addingSessions ? 'sessions' : addingCourses ? 'courses' : 'groups'} for this diploma.`}
+            </p>
           </div>
         ) : (
           <label className="block text-xs font-bold capitalize text-slate-700">

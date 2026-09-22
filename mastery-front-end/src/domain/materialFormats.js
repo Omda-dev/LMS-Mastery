@@ -75,3 +75,16 @@ export function describeFolderSelection(files) {
     summary: parts.join(' • '),
   }
 }
+
+/** Stable order so file 1 maps to session 1, file 2 to session 2, and so on. */
+export function sortFolderFilesForSessions(files) {
+  return [...(Array.isArray(files) ? files : [])].sort((left, right) => {
+    const a = String(left?.webkitRelativePath || left?.name || '')
+    const b = String(right?.webkitRelativePath || right?.name || '')
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+  })
+}
+
+export const folderSessionCountMismatchMessage = (fileCount, sessionCount) => (
+  `The number of files must equal the number of sessions in this course. This course has ${sessionCount} session${sessionCount === 1 ? '' : 's'}, but the folder has ${fileCount} supported file${fileCount === 1 ? '' : 's'}.`
+)

@@ -26,6 +26,7 @@ class Topic extends Model
         'crm_external_id',
         'parent_topic_id',
         'diploma_node_id',
+        'academic_group_id',
         'name',
         'code',
         'description',
@@ -86,6 +87,11 @@ class Topic extends Model
     public function diploma(): BelongsTo
     {
         return $this->belongsTo(AcademicNode::class, 'diploma_node_id');
+    }
+
+    public function academicGroup(): BelongsTo
+    {
+        return $this->belongsTo(Group::class, 'academic_group_id');
     }
 
     public function sessionTopics(): HasMany

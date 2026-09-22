@@ -41,6 +41,8 @@ class StoreLearningMaterialRequest extends FormRequest
             ],
             'relative_paths' => ['nullable', 'array'],
             'relative_paths.*' => ['nullable', 'string'],
+            'session_node_ids' => ['nullable', 'array'],
+            'session_node_ids.*' => ['nullable', 'uuid', 'exists:academic_nodes,id'],
             'diploma_node_id' => ['required', 'uuid', 'exists:academic_nodes,id'],
             'course_node_id' => ['nullable', 'uuid', 'exists:academic_nodes,id'],
             'session_node_id' => ['nullable', 'uuid', 'exists:academic_nodes,id'],

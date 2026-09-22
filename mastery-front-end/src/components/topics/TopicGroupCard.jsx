@@ -39,7 +39,7 @@ const TopicRow = ({ topic, canManage, onEdit, onDelete, onToggleStatus, onMove, 
   )
 }
 
-export function TopicGroupCard({ group, index, total, canManage, onAddTopic, onEdit, onDelete, onToggleStatus, onActivate, onMoveGroup, onMoveTopic }) {
+export function TopicGroupCard({ group, index, total, canManage, academicGroupName = '', onAddTopic, onEdit, onDelete, onToggleStatus, onActivate, onMoveGroup, onMoveTopic }) {
   const status = String(group.status || 'active').toLowerCase()
   const upcoming = status === 'upcoming'
   const retired = status === 'retired'
@@ -54,7 +54,11 @@ export function TopicGroupCard({ group, index, total, canManage, onAddTopic, onE
             <h3 className="font-bold text-ink-950">{group.name}</h3>
             <Pill tone={statusMeta.tone}>{statusMeta.label}</Pill>
           </div>
-          <p className="mt-1 text-xs text-slate-500">{topics.length} topics{!upcoming && !retired ? '' : upcoming ? ' · future curriculum' : ' · historical curriculum'}</p>
+          <p className="mt-1 text-xs text-slate-500">
+            {topics.length} topics
+            {academicGroupName ? ` · Group: ${academicGroupName}` : ''}
+            {!upcoming && !retired ? '' : upcoming ? ' · future curriculum' : ' · historical curriculum'}
+          </p>
         </div>
         {canManage && (
           <div className="flex flex-wrap gap-1.5">

@@ -110,6 +110,12 @@ class AcademicStructureController extends Controller
                         'status' => 'active',
                     ]);
 
+                    $this->assertUniqueTitlesInList(
+                        array_map(fn ($item) => trim((string) ($item['title'] ?? '')), $course['sessions'] ?? []),
+                        'session',
+                        'course',
+                    );
+
                     foreach ($course['sessions'] ?? [] as $session) {
                         $courseNode->children()->create([
                             'level' => 'session',
@@ -174,6 +180,11 @@ class AcademicStructureController extends Controller
                 if ($node->level === 'diploma' && $this->diplomaTitleTaken($title, $node->id)) {
                     abort(422, 'diploma already exists');
                 }
+                if (in_array($node->level, ['course', 'session'], true) && $this->siblingTitleTaken($node, $title)) {
+                    abort(422, $node->level === 'course'
+                        ? "A course named “{$title}” already exists for this diploma."
+                        : "A session named “{$title}” already exists in this course.");
+                }
                 $node->update(['title' => $title]);
             }
 
@@ -186,7 +197,9 @@ class AcademicStructureController extends Controller
             foreach ($validated['sessions'] ?? [] as $session) {
                 $sessionTitle = trim($session['title']);
                 if (in_array(mb_strtolower($sessionTitle), $existing, true)) {
-                    abort(422, "A session named “{$sessionTitle}” already exists for this diploma.");
+                    abort(422, $node->level === 'course'
+                        ? "A session named “{$sessionTitle}” already exists in this course."
+                        : "A session named “{$sessionTitle}” already exists for this diploma.");
                 }
 
                 $node->children()->create([
@@ -216,10 +229,17 @@ class AcademicStructureController extends Controller
                 ]);
                 $existingCourses[] = mb_strtolower($courseTitle);
 
+                $this->assertUniqueTitlesInList(
+                    array_map(fn ($item) => trim((string) ($item['title'] ?? '')), $course['sessions'] ?? []),
+                    'session',
+                    'course',
+                );
+
                 foreach ($course['sessions'] ?? [] as $session) {
+                    $sessionTitle = trim($session['title']);
                     $courseNode->children()->create([
                         'level' => 'session',
-                        'title' => trim($session['title']),
+                        'title' => $sessionTitle,
                         'status' => 'active',
                     ]);
                 }
@@ -352,6 +372,7 @@ class AcademicStructureController extends Controller
                         'title' => $session->title,
                         'name' => $session->title,
                         'status' => $session->status,
+                        'created_at' => $session->created_at?->toISOString(),
                         'deletion_status' => $session->deletion_requested_at ? 'requested' : 'none',
                         'permissions' => ['update' => $canManage, 'delete' => $canDelete || $canRequestDelete, 'review_deletion' => $canDelete],
                     ]),
@@ -383,6 +404,41 @@ class AcademicStructureController extends Controller
         $parent = $node->parent;
 
         return $parent->level === 'diploma' ? $parent : $parent->parent;
+    }
+
+    private function siblingTitleTaken(AcademicNode $node, string $title): bool
+    {
+        $normalized = mb_strtolower(trim($title));
+        if ($normalized === '' || ! $node->parent_id) {
+            return false;
+        }
+
+        return AcademicNode::query()
+            ->where('parent_id', $node->parent_id)
+            ->where('level', $node->level)
+            ->where('id', '!=', $node->id)
+            ->whereRaw('LOWER(TRIM(title)) = ?', [$normalized])
+            ->exists();
+    }
+
+    /**
+     * @param  list<string>  $titles
+     */
+    private function assertUniqueTitlesInList(array $titles, string $kind, string $scope): void
+    {
+        $seen = [];
+        foreach ($titles as $title) {
+            $normalized = mb_strtolower(trim($title));
+            if ($normalized === '') {
+                continue;
+            }
+            if (isset($seen[$normalized])) {
+                abort(422, $scope === 'course'
+                    ? "A {$kind} named “{$title}” already exists in this course."
+                    : "A {$kind} named “{$title}” already exists for this diploma.");
+            }
+            $seen[$normalized] = true;
+        }
     }
 
     private function diplomaTitleTaken(string $title, ?string $ignoreId = null): bool

@@ -8,8 +8,10 @@ import {
   SUPPORTED_MATERIAL_FORMATS,
   UNSUPPORTED_MATERIAL_FORMAT_MESSAGE,
   describeFolderSelection,
+  folderSessionCountMismatchMessage,
   extensionOf,
   isSupportedMaterialFile,
+  sortFolderFilesForSessions,
 } from '../../domain/materialFormats'
 import { Modal } from '../ui'
 
@@ -117,8 +119,9 @@ export const UploadMaterialForm = ({
   const isAcademic = activeRole === 'academic_administrator'
   const isInstructor = activeRole === 'instructor'
 
-  // Academic uploads a single file by drilling Diploma → Course → Session,
-  // unless this is a Topic Taxonomy upload (topic is the target instead).
+  // Academic single-file and folder uploads pick a course. Folder files then
+  // map one-to-one onto that course's sessions.
+  const needsCourse = !taxonomyMode && (isAcademic || mode === 'folder')
   const useCourseScope = isAcademic && mode === 'single' && !taxonomyMode
 
   // A scoped instructor's diploma is fixed to their assignment. Upload is
@@ -190,19 +193,23 @@ export const UploadMaterialForm = ({
   }, [open, taxonomyMode])
 
   const courseChoices = useMemo(() => {
-    if (!useCourseScope || !diploma) return []
+    if (!needsCourse || !diploma) return []
     const selected = diplomas.find((item) => String(item.id) === String(diploma))
     return selected?.course_nodes || []
-  }, [useCourseScope, diploma, diplomas])
+  }, [needsCourse, diploma, diplomas])
 
   const sessionChoices = useMemo(() => {
-    if (useCourseScope) {
+    if (needsCourse) {
       if (!course) return []
       const selected = courseChoices.find((item) => String(item.id) === String(course))
-      return selected?.session_nodes || []
+      return [...(selected?.session_nodes || [])].sort((left, right) => {
+        const created = String(left.created_at || '').localeCompare(String(right.created_at || ''))
+        if (created !== 0) return created
+        return String(left.title || left.name || '').localeCompare(String(right.title || right.name || ''), undefined, { numeric: true, sensitivity: 'base' })
+      })
     }
     return sessions.filter((item) => !diploma || String(item.diplomaId) === String(diploma))
-  }, [useCourseScope, course, courseChoices, diploma, sessions])
+  }, [needsCourse, course, courseChoices, diploma, sessions])
 
   const diplomaGroupOptions = useMemo(
     () => groupOptions(diplomas, remoteGroups).filter((item) => !diploma || String(item.diploma_node_id) === String(diploma)),
@@ -258,17 +265,18 @@ export const UploadMaterialForm = ({
     }
 
     const { supported, skipped } = describeFolderSelection(rawFiles)
+    const ordered = sortFolderFilesForSessions(supported)
 
-    if (!supported.length) {
+    if (!ordered.length) {
       setError('No supported learning-material files were found in this folder.')
       setFolderFiles([])
       setFolderSkipped(skipped)
       return
     }
 
-    setError('')
-    setFolderFiles(supported)
+    setFolderFiles(ordered)
     setFolderSkipped(skipped)
+    setError('')
   }
 
   // Validates the current selection and, if it's all valid, moves to the
@@ -284,7 +292,7 @@ export const UploadMaterialForm = ({
       setError('Choose the topic this material belongs to.')
       return
     }
-    if (useCourseScope && !selectedCourse?.id) {
+    if (needsCourse && !selectedCourse?.id) {
       setError('Choose a course.')
       return
     }
@@ -321,6 +329,12 @@ export const UploadMaterialForm = ({
     } else if (!folderFiles.length) {
       setError('No supported learning-material files were found in this folder.')
       return
+    } else if (!sessionChoices.length) {
+      setError('This course has no sessions. Add sessions in Academic Structure first.')
+      return
+    } else if (folderFiles.length !== sessionChoices.length) {
+      setError(folderSessionCountMismatchMessage(folderFiles.length, sessionChoices.length))
+      return
     } else {
       const duplicateInFolder = folderFiles.find((item, index) => folderFiles.some((other, otherIndex) => otherIndex !== index && materialFileKey(other.name) === materialFileKey(item.name)))
       const alreadyStored = folderFiles.find((item) => materialAlreadyStored(existingMaterials, item.name))
@@ -347,7 +361,7 @@ export const UploadMaterialForm = ({
       formData.append('course_node_id', String(selectedCourse.id))
     }
 
-    if (selectedSession?.id) {
+    if (mode !== 'folder' && selectedSession?.id) {
       formData.append('session', selectedSession.title || selectedSession.name || '')
       formData.append('session_node_id', String(selectedSession.id))
     }
@@ -360,10 +374,13 @@ export const UploadMaterialForm = ({
       formData.append('file', file)
       formData.append('relative_paths[]', file.name)
     } else {
-      folderFiles.forEach((f) => {
+      folderFiles.forEach((f, index) => {
         formData.append('files[]', f)
         const relPath = f.webkitRelativePath || f.name
         formData.append('relative_paths[]', relPath)
+        if (sessionChoices[index]?.id) {
+          formData.append('session_node_ids[]', String(sessionChoices[index].id))
+        }
       })
     }
 
@@ -413,8 +430,8 @@ export const UploadMaterialForm = ({
     diploma
     && groupSatisfied
     && (!taxonomyMode || topicId)
-    && (!useCourseScope || course)
-    && (mode === 'single' ? ((taxonomyMode || session) && file) : folderFiles.length > 0)
+    && (!needsCourse || course)
+    && (mode === 'single' ? ((taxonomyMode || session) && file) : (folderFiles.length > 0 && folderFiles.length === sessionChoices.length))
   )
 
   // An upload in flight must not be interrupted. The request is already on its
@@ -520,7 +537,7 @@ export const UploadMaterialForm = ({
             </div>
           )}
 
-          {useCourseScope && (
+          {needsCourse && (
             <label className="block text-xs font-bold text-slate-700">
               Course
               <select required disabled={!diploma} value={course} onChange={(event) => { setCourse(event.target.value); setSession('') }} className={fieldClass}>
@@ -540,12 +557,30 @@ export const UploadMaterialForm = ({
               </select>
             </label>
           ) : (
-            <label className="block text-xs font-bold text-slate-400">
-              Session <span className="font-normal text-slate-400">(Auto-detected from course subfolders)</span>
-              <select disabled value="" className={disabledFieldClass}>
-                <option value="">✨ Auto-detected from subfolders (e.g. Session 1, Session 2)</option>
-              </select>
-            </label>
+            <div>
+              <p className="text-xs font-bold text-slate-700">Sessions</p>
+              <p className="mt-1 text-[11px] font-medium text-slate-500">
+                {course
+                  ? `${sessionChoices.length} session${sessionChoices.length === 1 ? '' : 's'} in this course. Upload exactly that many supported files: file 1 → session 1, file 2 → session 2.`
+                  : 'Choose a course first. Files are mapped one-to-one with that course’s sessions.'}
+              </p>
+              {folderFiles.length > 0 && course && folderFiles.length !== sessionChoices.length && (
+                <p className="mt-1.5 text-[11px] font-semibold text-rose-600">
+                  {folderSessionCountMismatchMessage(folderFiles.length, sessionChoices.length)}
+                </p>
+              )}
+              {folderFiles.length > 0 && course && folderFiles.length === sessionChoices.length && (
+                <ul className="mt-1.5 max-h-40 space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2">
+                  {folderFiles.map((item, index) => (
+                    <li key={`${item.name}-${index}`} className="text-[11px] font-semibold text-slate-600">
+                      File {index + 1}: {item.name}
+                      <span className="font-medium text-slate-400"> → </span>
+                      {sessionChoices[index]?.title || sessionChoices[index]?.name || `Session ${index + 1}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           ))}
 
           {showSingleGroupSelect && (
@@ -599,8 +634,10 @@ export const UploadMaterialForm = ({
                 className="mt-1.5 w-full text-sm file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-3 file:py-2 file:text-xs file:font-bold file:text-slate-700"
               />
               {folderFiles.length > 0 && (
-                <p className="mt-1 text-[11px] font-bold text-emerald-700">
-                  ✅ {folderFiles.length} supported file{folderFiles.length === 1 ? '' : 's'} selected{folderSkipped.length > 0 ? ` • ${folderSkipped.length} unsupported file${folderSkipped.length === 1 ? '' : 's'} skipped` : ''}
+                <p className={`mt-1 text-[11px] font-bold ${course && folderFiles.length !== sessionChoices.length ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  {folderFiles.length} supported file{folderFiles.length === 1 ? '' : 's'} selected
+                  {course ? ` · ${sessionChoices.length} session${sessionChoices.length === 1 ? '' : 's'} in this course` : ''}
+                  {folderSkipped.length > 0 ? ` • ${folderSkipped.length} unsupported file${folderSkipped.length === 1 ? '' : 's'} skipped` : ''}
                 </p>
               )}
               {folderContextLabel && (
@@ -646,12 +683,19 @@ export const UploadMaterialForm = ({
             </div>
           ) : (
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3">
-              <p className="text-sm font-bold text-ink-950">{folderFiles.length} supported file{folderFiles.length === 1 ? '' : 's'}</p>
-              {folderSkipped.length > 0 && (
-                <p className="mt-1 text-xs leading-5 text-amber-700">{folderSkipped.length} unsupported file{folderSkipped.length === 1 ? '' : 's'} will be skipped.</p>
+              <p className="text-sm font-bold text-ink-950">{folderFiles.length} files for {sessionChoices.length} sessions</p>
+              {selectedDiploma && selectedCourse && (
+                <p className="mt-1 text-xs leading-5 text-slate-600">{selectedDiploma.name || selectedDiploma.title} › {selectedCourse.title || selectedCourse.name}</p>
               )}
-              {contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession) && (
-                <p className="mt-2 text-xs leading-5 text-slate-600">{contextBreadcrumb(selectedDiploma, selectedCourse, selectedSession)}</p>
+              <ul className="mt-2 space-y-1">
+                {folderFiles.map((item, index) => (
+                  <li key={`${item.name}-${index}`} className="text-[11px] font-semibold text-slate-600">
+                    {item.name} → {sessionChoices[index]?.title || sessionChoices[index]?.name || `Session ${index + 1}`}
+                  </li>
+                ))}
+              </ul>
+              {folderSkipped.length > 0 && (
+                <p className="mt-2 text-xs leading-5 text-amber-700">{folderSkipped.length} unsupported file{folderSkipped.length === 1 ? '' : 's'} will be skipped.</p>
               )}
             </div>
           )}
@@ -660,7 +704,7 @@ export const UploadMaterialForm = ({
             <p className="text-xs leading-5 text-slate-600">
               {mode === 'single'
                 ? 'You are about to upload this learning material and send it for AI processing. The file will be stored in the material library and submitted for AI ingestion.'
-                : 'Only supported files will be uploaded and processed. The rest of the folder is stored in the material library and submitted for AI ingestion.'}
+                : 'Each supported file is stored against one session in this course, in order, then submitted for AI ingestion.'}
             </p>
           )}
 
