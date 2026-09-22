@@ -34,6 +34,8 @@ class UpdateTopicRequest extends FormRequest
                 'uuid',
                 'exists:groups,id',
             ],
+            'course_node_id' => ['sometimes', 'nullable', 'uuid', 'exists:academic_nodes,id'],
+            'session_node_id' => ['sometimes', 'nullable', 'uuid', 'exists:academic_nodes,id'],
             'diploma_node_id' => ['prohibited'],
             'kind' => ['prohibited'],
             'status' => ['prohibited'],

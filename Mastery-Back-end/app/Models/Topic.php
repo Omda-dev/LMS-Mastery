@@ -27,6 +27,8 @@ class Topic extends Model
         'parent_topic_id',
         'diploma_node_id',
         'academic_group_id',
+        'course_node_id',
+        'session_node_id',
         'name',
         'code',
         'description',
@@ -92,6 +94,16 @@ class Topic extends Model
     public function academicGroup(): BelongsTo
     {
         return $this->belongsTo(Group::class, 'academic_group_id');
+    }
+
+    public function courseNode(): BelongsTo
+    {
+        return $this->belongsTo(AcademicNode::class, 'course_node_id');
+    }
+
+    public function sessionNode(): BelongsTo
+    {
+        return $this->belongsTo(AcademicNode::class, 'session_node_id');
     }
 
     public function sessionTopics(): HasMany

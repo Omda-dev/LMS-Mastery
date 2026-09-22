@@ -143,6 +143,11 @@ function SessionRow({ session, busy, expanded, onToggle, onRelease }) {
             <ChevronDown size={14} className={`shrink-0 text-slate-400 transition ${expanded ? 'rotate-180' : ''}`} />
             {sessionLabel(session)}
           </button>
+          {Array.isArray(session.topics) && session.topics.length > 0 && (
+            <p className="mt-1 pl-5 text-[11px] font-medium text-slate-500">
+              Topics: {session.topics.map((topic) => topic.name).join(', ')}
+            </p>
+          )}
           {materialCount > 0 && (
             <ul className="mt-1 space-y-0.5 pl-5">
               {session.materials.map((material) => (

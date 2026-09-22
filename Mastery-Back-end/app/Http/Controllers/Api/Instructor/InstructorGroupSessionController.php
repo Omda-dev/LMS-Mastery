@@ -12,6 +12,7 @@ use App\Models\CourseSession;
 use App\Models\Group;
 use App\Models\LearningMaterial;
 use App\Models\PlaylistItem;
+use App\Models\Topic;
 use App\Models\Student;
 use App\Policies\GroupSessionPolicy;
 use App\Services\LearningPathService;
@@ -136,7 +137,17 @@ class InstructorGroupSessionController extends Controller
                 ->get()
                 ->groupBy('session_node_id');
 
-        $data = $sessions->map(function (CourseSession $session) use ($groupSessions, $videos, $materials, $nodes) {
+        $topicsBySession = $nodeIds->isEmpty()
+            ? collect()
+            : Topic::query()
+                ->leafTopics()
+                ->active()
+                ->whereIn('session_node_id', $nodeIds)
+                ->ordered()
+                ->get()
+                ->groupBy('session_node_id');
+
+        $data = $sessions->map(function (CourseSession $session) use ($groupSessions, $videos, $materials, $nodes, $topicsBySession) {
             $gSession = $groupSessions->get($session->id);
             $video = $videos->get($session->id);
             $node = $session->academic_node_id ? $nodes->get($session->academic_node_id) : null;
@@ -168,6 +179,13 @@ class InstructorGroupSessionController extends Controller
                     'mime_type' => $material->mime_type,
                     'size_bytes' => $material->size_bytes,
                     'status' => $material->status,
+                ])->values(),
+                'topics' => ($session->academic_node_id
+                    ? ($topicsBySession->get($session->academic_node_id) ?? collect())
+                    : collect()
+                )->map(fn ($topic) => [
+                    'id' => $topic->id,
+                    'name' => $topic->name,
                 ])->values(),
             ];
         })

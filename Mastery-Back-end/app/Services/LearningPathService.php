@@ -17,6 +17,7 @@ use App\Models\PlaylistItem;
 use App\Models\Student;
 use App\Models\StudentProgress;
 use App\Models\StudentSessionProgress;
+use App\Models\Topic;
 use Illuminate\Support\Collection;
 
 class LearningPathService
@@ -212,6 +213,20 @@ class LearningPathService
             ->get()
             ->keyBy('course_session_id');
 
+        $academicNodeIds = $sessions->pluck('academic_node_id')->filter()->unique();
+        $academicNodes = $academicNodeIds->isEmpty()
+            ? collect()
+            : AcademicNode::query()->whereIn('id', $academicNodeIds)->with('parent')->get()->keyBy('id');
+        $topicsBySession = $academicNodeIds->isEmpty()
+            ? collect()
+            : Topic::query()
+                ->leafTopics()
+                ->active()
+                ->whereIn('session_node_id', $academicNodeIds)
+                ->ordered()
+                ->get()
+                ->groupBy('session_node_id');
+
         $checkpointsMap = LearningCheckpoint::query()
             ->whereIn('trigger_session_id', $sessionIds)
             ->get()
@@ -295,15 +310,27 @@ class LearningPathService
                 ];
             }
 
+            $node = $session->academic_node_id ? $academicNodes->get($session->academic_node_id) : null;
+            $courseNode = $node?->parent?->level === 'course' ? $node->parent : null;
+            $sessionTopics = $session->academic_node_id
+                ? ($topicsBySession->get($session->academic_node_id) ?? collect())
+                : collect();
+
             $items[] = [
                 'id' => $session->id,
                 'sequence' => $session->sequence,
+                'title' => $node?->title,
+                'course_title' => $courseNode?->title,
                 'availability' => $accessible ? 'available' : 'locked',
                 'instructor_status' => $gSession ? $gSession->instructor_status->value : 'not_started',
                 'progress_status' => $progressStatus,
                 'last_watched_position' => $sProgress?->last_watched_position ?? 0,
                 'video' => $videoData,
                 'checkpoint' => $checkpointData,
+                'topics' => $sessionTopics->map(fn (Topic $topic) => [
+                    'id' => $topic->id,
+                    'name' => $topic->name,
+                ])->values(),
             ];
         }
 

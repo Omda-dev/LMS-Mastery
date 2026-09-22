@@ -16,6 +16,16 @@ class TopicResource extends JsonResource
                 'academicGroup',
                 fn () => $this->academicGroup?->name,
             ),
+            'course_node_id' => $this->course_node_id,
+            'course_name' => $this->whenLoaded(
+                'courseNode',
+                fn () => $this->courseNode?->title,
+            ),
+            'session_node_id' => $this->session_node_id,
+            'session_name' => $this->whenLoaded(
+                'sessionNode',
+                fn () => $this->sessionNode?->title,
+            ),
             'parent_topic_id' => $this->parent_topic_id,
             'name' => $this->name,
             'kind' => $this->kind,

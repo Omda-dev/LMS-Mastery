@@ -31,6 +31,8 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
   const [groupTopicName, setGroupTopicName] = useState('')
   const [formDiplomaId, setFormDiplomaId] = useState('')
   const [academicGroupId, setAcademicGroupId] = useState('')
+  const [courseId, setCourseId] = useState('')
+  const [sessionId, setSessionId] = useState('')
   const [addingGroup, setAddingGroup] = useState(false)
   const [newGroupName, setNewGroupName] = useState('')
   const [creatingGroup, setCreatingGroup] = useState(false)
@@ -55,6 +57,8 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
     setGroupTopicName(editor?.item?.kind === 'group' ? (editor?.item?.name || '') : (editor?.groupTopicName || currentTaxonomyGroup?.name || ''))
     setFormDiplomaId(String(editor?.item?.diploma_node_id || editor?.diplomaId || diplomaId || ''))
     setAcademicGroupId(String(editor?.academicGroupId || editor?.item?.academic_group_id || ''))
+    setCourseId(String(editor?.courseNodeId || editor?.item?.course_node_id || ''))
+    setSessionId(String(editor?.sessionNodeId || editor?.item?.session_node_id || ''))
     setAddingGroup(false)
     setNewGroupName('')
     setError('')
@@ -67,6 +71,13 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
   )
   const linkedAcademicGroup = selectableGroups.find((group) => String(group.id) === String(academicGroupId))
     || academicGroupsForDiploma(diplomas, formDiplomaId).find((group) => String(group.id) === String(academicGroupId))
+  const selectedDiploma = useMemo(
+    () => (diplomas || []).find((item) => String(item.id) === String(formDiplomaId)),
+    [diplomas, formDiplomaId],
+  )
+  const courseChoices = selectedDiploma?.course_nodes || []
+  const selectedCourse = courseChoices.find((item) => String(item.id) === String(courseId))
+  const sessionChoices = selectedCourse?.session_nodes || []
 
   useEffect(() => {
     if (isEditingTopic || !academicGroupId) return
@@ -115,6 +126,8 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
     const cleanGroupTopic = groupTopicName.trim()
     const duplicate = names.find((item, index) => names.some((other, otherIndex) => otherIndex !== index && other.toLowerCase() === item.toLowerCase()))
     if (!isEditing && !formDiplomaId) return setError('Select a diploma.')
+    if (!isEditing && !courseId) return setError('Choose a course.')
+    if (!isEditing && !sessionId) return setError('Choose a session.')
     if (showComposer && !cleanGroupTopic) return setError('Enter a group topic name.')
     if (isTopic && !namedRows.length) return setError('Enter at least one topic name.')
     if (isEditingGroup && rows.some((row) => row.id && !row.name)) return setError('Existing topics cannot be blank. Remove is only for new rows.')
@@ -131,6 +144,8 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
         group_topic_name: showComposer ? cleanGroupTopic : undefined,
         diploma_node_id: formDiplomaId,
         academic_group_id: showComposer ? (academicGroupId || null) : undefined,
+        course_node_id: courseId || null,
+        session_node_id: sessionId || null,
       })
       onClose()
     } catch (requestError) {
@@ -151,12 +166,40 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
           <select
             value={formDiplomaId}
             disabled={isEditing || submitting}
-            onChange={(event) => { setFormDiplomaId(event.target.value); setAcademicGroupId(''); setError('') }}
+            onChange={(event) => { setFormDiplomaId(event.target.value); setAcademicGroupId(''); setCourseId(''); setSessionId(''); setError('') }}
             className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
           >
             <option value="">{diplomas.length ? 'Select diploma' : 'No diplomas'}</option>
             {diplomas.map((diploma) => <option key={diploma.id} value={diploma.id}>{diplomaLabel(diploma)}</option>)}
           </select>
+        </label>
+
+        <label className="block text-xs font-bold text-slate-700">
+          Course
+          <select
+            value={courseId}
+            disabled={submitting || !formDiplomaId}
+            onChange={(event) => { setCourseId(event.target.value); setSessionId(''); setError('') }}
+            className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
+          >
+            <option value="">{formDiplomaId ? 'Select course' : 'Choose a diploma first'}</option>
+            {courseChoices.map((course) => <option key={course.id} value={course.id}>{course.title || course.name}</option>)}
+          </select>
+          {formDiplomaId && !courseChoices.length && <span className="mt-1 block text-[11px] font-semibold text-amber-700">This diploma has no courses yet. Add them in Academic Structure.</span>}
+        </label>
+
+        <label className="block text-xs font-bold text-slate-700">
+          Session
+          <select
+            value={sessionId}
+            disabled={submitting || !courseId}
+            onChange={(event) => { setSessionId(event.target.value); setError('') }}
+            className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-500"
+          >
+            <option value="">{courseId ? 'Select session' : 'Choose a course first'}</option>
+            {sessionChoices.map((session) => <option key={session.id} value={session.id}>{session.title || session.name}</option>)}
+          </select>
+          <span className="mt-1 block text-[10px] font-medium text-slate-400">Instructor and student see this topic in the same diploma and session they are assigned to.</span>
         </label>
 
         {showComposer && (
