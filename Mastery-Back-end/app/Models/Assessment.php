@@ -194,13 +194,30 @@ class Assessment extends Model
     public function scopeVisibleToStudent(Builder $query, Student $student): Builder
     {
         return $query->where(function (Builder $scope) use ($student) {
-            $scope->doesntHave('groups')
-                ->orWhereHas('groups', function (Builder $groupQuery) use ($student) {
-                    $groupQuery->whereHas('students', function (Builder $studentQuery) use ($student) {
-                        $studentQuery->where('students.id', $student->id)
-                            ->where('enrollments.status', 'active');
+            // An assessment that names an audience is readable only by that
+            // audience. Group assignment alone could not express this: a
+            // practice paper built for one student's daily plan belongs to no
+            // group, and "no group" means "everyone" in the branch below, so
+            // without this every student would be handed every other student's
+            // remediation. Audiences are checked first and are exclusive — an
+            // assessment that names one is never widened by the group rules.
+            $scope->whereHas('audiences', function (Builder $audience) use ($student) {
+                $audience->where('student_id', $student->id)
+                    ->orWhereHas('masteryGroup.smartGroupMemberships', function (Builder $membership) use ($student) {
+                        $membership->where('student_id', $student->id);
                     });
-                });
+            })->orWhere(function (Builder $unscoped) use ($student) {
+                $unscoped->doesntHave('audiences')
+                    ->where(function (Builder $byGroup) use ($student) {
+                        $byGroup->doesntHave('groups')
+                            ->orWhereHas('groups', function (Builder $groupQuery) use ($student) {
+                                $groupQuery->whereHas('students', function (Builder $studentQuery) use ($student) {
+                                    $studentQuery->where('students.id', $student->id)
+                                        ->where('enrollments.status', 'active');
+                                });
+                            });
+                    });
+            });
         });
     }
 
