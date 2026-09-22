@@ -90,6 +90,12 @@ class EmbeddingService:
             print(f"[Embedding Engine] Model weights loaded successfully in {load_duration:.2f}s.")
         except Exception as e:
             print(f"[Embedding Engine] Notice: Local SentenceTransformer load skipped ({e}). Using fast vector fallback.")
+            logger.warning(
+                "Embedding model unavailable (%s) — falling back to deterministic pseudo-vectors. "
+                "Vector dedup/similarity are NOT semantic in this mode; do not trust similarity scores "
+                "until real model weights are present (model_source=%s).",
+                str(e)[:160], settings.HUGGINGFACE_EMBEDDING_MODEL
+            )
             self._model = "fallback"
             self._is_loaded = True
 

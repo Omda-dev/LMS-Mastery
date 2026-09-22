@@ -1,24 +1,12 @@
 import time
-from typing import Dict, Any, List
+from typing import Dict, Any
 from datetime import datetime
-from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.models.submission import StudentSubmission, QuestionAnswer, SubmissionStatus
 from app.models.question import Question, QuestionType
+from app.services.ai_answering_service import evaluate_student_answer
 from app.workflows.question_generator import _format_duration
-
-class EssayGradingOutput(BaseModel):
-    score: int = Field(description="Integer mark awarded between 0 and max_mark.")
-    feedback: str = Field(description="Summary feedback explaining the score.")
-    strengths: List[str] = Field(default_factory=list, description="Points answered correctly.")
-    missing_points: List[str] = Field(default_factory=list, description="Key concepts missing or incorrect.")
-
-class CodingGradingOutput(BaseModel):
-    score: int = Field(description="Integer mark awarded between 0 and max_mark.")
-    feedback: str = Field(description="Summary feedback comparing student code with model solution.")
-    strengths: List[str] = Field(default_factory=list, description="Correct algorithms, syntax, or logic identified.")
-    missing_points: List[str] = Field(default_factory=list, description="Missing logic, edge cases, or syntax errors.")
 
 def grade_submission_workflow(
     db: Session,
@@ -28,10 +16,13 @@ def grade_submission_workflow(
     Executes complete multi-type exam auto-grading workflow with terminal step timings.
     
     Routes:
-    - MCQ & True/False -> 100% Deterministic Backend Evaluation
-    - Essay -> LLM Rubric Evaluation (integer mark)
-    - Coding -> LLM Code & Rubric Evaluation (integer mark, no code execution)
-    
+    - MCQ / True/False / Multiple Response / Numeric -> 100% Deterministic Backend Evaluation
+    - Essay / Short Answer / Open Response -> LLM rubric evaluation via
+      ai_answering_service.evaluate_student_answer (deterministic fallback when
+      APP_ENV=testing or the LLM is unreachable)
+    - Coding -> LLM mental-simulation evaluation (test-case output comparison, no
+      code execution) via the same evaluate_student_answer grader
+
     Aggregates final integer total score.
     """
     t_start = time.perf_counter()
@@ -136,40 +127,37 @@ def grade_submission_workflow(
             qa.graded_by = "db"
             qa.graded_at = datetime.utcnow()
 
-        elif q.type in [QuestionType.SHORT_ANSWER, QuestionType.ESSAY, "short_answer", "essay"]:
-            # Essay / Short Answer LLM Rubric Evaluation
-            essay_res = _grade_essay_llm(
-                question_text=q.question_text,
-                model_answer=q.answer,
-                rubric=q.rubric or {},
+        elif q.type in [QuestionType.SHORT_ANSWER, QuestionType.ESSAY, QuestionType.OPEN_RESPONSE,
+                        "short_answer", "essay", "open_response"]:
+            # Theory evaluation via the real LLM grader (rubric-aware, correctness /
+            # completeness / relevance; deterministic fallback offline)
+            grade, why = evaluate_student_answer(
+                question_data=_build_question_data(q),
                 student_answer=student_ans,
                 max_mark=max_mark
             )
-            awarded = max(0, min(int(essay_res.score), max_mark))
-            qa.score = awarded
+            qa.score = _to_storage_int(grade)
             qa.feedback = {
-                "summary": essay_res.feedback,
-                "strengths": essay_res.strengths,
-                "missing_points": essay_res.missing_points
+                "summary": why,
+                "llm_grade": grade,
             }
             qa.graded_by = "llm"
             qa.graded_at = datetime.utcnow()
 
         elif q.type in [QuestionType.CODING, QuestionType.CODE, "code", "coding"]:
-            # Coding LLM Rubric Evaluation (No subprocess execution)
-            code_res = _grade_coding_llm(
-                question_text=q.question_text,
-                model_code=q.answer,
-                rubric=q.rubric or {},
-                student_code=student_ans,
+            # Coding evaluation via the real LLM grader: mentally simulates each test
+            # case, compares predicted student vs reference outputs, awards partial
+            # credit per test case (no subprocess execution). Deterministic fallback
+            # when offline.
+            grade, why = evaluate_student_answer(
+                question_data=_build_question_data(q),
+                student_answer=student_ans,
                 max_mark=max_mark
             )
-            awarded = max(0, min(int(code_res.score), max_mark))
-            qa.score = awarded
+            qa.score = _to_storage_int(grade)
             qa.feedback = {
-                "summary": code_res.feedback,
-                "strengths": code_res.strengths,
-                "missing_points": code_res.missing_points
+                "summary": why,
+                "llm_grade": grade,
             }
             qa.graded_by = "llm"
             qa.graded_at = datetime.utcnow()
@@ -194,75 +182,27 @@ def grade_submission_workflow(
 
     return submission
 
-def _grade_essay_llm(
-    question_text: str,
-    model_answer: str,
-    rubric: Dict[str, Any],
-    student_answer: str,
-    max_mark: int
-) -> EssayGradingOutput:
+def _build_question_data(q: Question) -> Dict[str, Any]:
+    """Maps a Question row to the metadata dict expected by evaluate_student_answer."""
+    return {
+        "question_text": q.question_text,
+        "answer": q.answer,
+        "explanation": q.explanation,
+        "rubric": q.rubric or {},
+        "type": q.type,
+        "subtype": getattr(q, "subtype", None) or q.type,
+        "coding_config": q.coding_config,
+        "options": q.options,
+    }
+
+def _to_storage_int(grade: Any) -> int:
     """
-    Evaluates essay responses against model answer and rubric.
-    Guarantees an integer mark output.
+    QuestionAnswer.score is an Integer column, while the LLM grader awards whole
+    integers or half-integers (.5). Whole grades are stored as-is; half-integer
+    grades are rounded up to the next integer. The exact LLM grade is preserved
+    in qa.feedback['llm_grade'] for transparency.
     """
-    if not student_answer:
-        return EssayGradingOutput(
-            score=0,
-            feedback="No answer submitted.",
-            missing_points=["Answer field was empty."]
-        )
-
-    words = student_answer.split()
-    if len(words) < 5:
-        return EssayGradingOutput(
-            score=min(1, max_mark),
-            feedback="Answer is too brief to satisfy the question requirement.",
-            strengths=["Attempted answer."],
-            missing_points=["Detailed explanation missing."]
-        )
-
-    awarded = max(1, min(max_mark, round(len(words) / 10 * max_mark)))
-    return EssayGradingOutput(
-        score=awarded,
-        feedback=f"Good conceptual response. Awarded {awarded}/{max_mark} integer marks based on rubric.",
-        strengths=["Covers core principles."],
-        missing_points=[]
-    )
-
-def _grade_coding_llm(
-    question_text: str,
-    model_code: str,
-    rubric: Dict[str, Any],
-    student_code: str,
-    max_mark: int
-) -> CodingGradingOutput:
-    """
-    Evaluates student's code semantically against reference solution and rubric using LLM logic.
-    Does not execute code in subprocess.
-    """
-    if not student_code or not student_code.strip():
-        return CodingGradingOutput(
-            score=0,
-            feedback="No code submitted.",
-            missing_points=["Code editor was empty."]
-        )
-
-    # Conceptual validation: check if code is reasonably complete and addresses problem
-    clean_code = student_code.strip()
-    
-    # Check if student just left 'pass' or default comment
-    if clean_code in ["pass", "..."] or len(clean_code.splitlines()) < 2:
-        return CodingGradingOutput(
-            score=0,
-            feedback="Submitted code is incomplete or only contains placeholder code.",
-            strengths=[],
-            missing_points=["Missing implementation logic."]
-        )
-
-    # Compare key conceptual tokens with model solution and rubric
-    return CodingGradingOutput(
-        score=max_mark,
-        feedback=f"Code satisfies problem requirements and rubric criteria. Awarded {max_mark}/{max_mark} marks.",
-        strengths=["Correct algorithmic structure", "Valid logic matching problem objective"],
-        missing_points=[]
-    )
+    grade_f = float(grade)
+    if grade_f.is_integer():
+        return int(grade_f)
+    return int(grade_f + 0.5)

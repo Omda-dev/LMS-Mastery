@@ -686,8 +686,10 @@ def generate_coding_questions_endpoint(
 ):
     """
     Dedicated endpoint for generating verified Python coding questions grounded on W3Schools
-    canonical patterns with zero third-party API dependencies. Every solution is executed and verified
-    in an isolated sandbox against 100% of test cases before saving to question_bank.
+    canonical patterns with zero third-party API dependencies. Every draft is verified by
+    independent LLM mental-trace simulation (blind to the claimed expected outputs) and
+    auto-regenerated on mismatch; the curated pre-verified problem is shipped when the LLM
+    is unavailable. Verification details are stored per question in coding_config.
     """
     from app.workflows.coding_question_generator import generate_verified_coding_questions
 
@@ -712,7 +714,7 @@ def generate_coding_questions_endpoint(
         )
         return {
             "status": "success",
-            "message": f"Successfully generated and sandbox-verified {len(questions)} coding question(s).",
+            "message": f"Successfully generated and verified {len(questions)} coding question(s).",
             "topic": payload.topic,
             "difficulty": payload.difficulty,
             "total_generated": len(questions),

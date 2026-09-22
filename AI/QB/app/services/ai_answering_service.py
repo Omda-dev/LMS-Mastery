@@ -16,7 +16,8 @@ FORBIDDEN_PHRASES = [
     r"\bgrading\s+criteria\b",
     r"\bcriteria\b",
     r"\binternal\s+grading\b",
-    r"\bmemory\b",
+    # NOTE: \bmemory\b was removed deliberately — it is a legitimate technical
+    # topic (e.g. "uses O(n) memory") and is not grading meta-language.
     r"\baccording\s+to\s+the\s+rubric\b",
     r"\baccording\s+to\s+the\s+reference\b",
     r"\bcompared\s+to\b",
@@ -141,13 +142,10 @@ def _evaluate_with_groq_llm(
     to predict both the reference output and student output across test cases, compares them,
     and determines the grade and 'why' explanation based directly on that output comparison.
     """
-    import httpx
-    from groq import Groq
-
-    try:
-        client = Groq(api_key=settings.GROQ_API_KEY, http_client=httpx.Client(verify=False, timeout=30.0))
-    except Exception:
-        client = Groq(api_key=settings.GROQ_API_KEY)
+    # Resilient key/model pool (TLS verification stays ON by default; the old
+    # verify=False workaround is available via GROQ_INSECURE_TLS=1 if ever needed).
+    from app.services.llm_pool import get_resilient_llm
+    client = get_resilient_llm()
 
     if is_coding:
         system_prompt = (
@@ -167,7 +165,7 @@ def _evaluate_with_groq_llm(
             "CRITICAL RULES FOR THE 'why' EXPLANATION:\n"
             "- Focus directly on whether the student's code produces the expected outputs and satisfies the logic requirements.\n"
             "- If outputs diverge or errors occur, specify what the student's code produces or fails to handle.\n"
-            "- ABSOLUTELY FORBIDDEN: NEVER mention or refer to 'model answer', 'reference answer', 'rubric', 'grading criteria', 'criteria', 'internal grading process', 'memory', or 'guidelines'.\n"
+            "- ABSOLUTELY FORBIDDEN: NEVER mention or refer to 'model answer', 'reference answer', 'rubric', 'grading criteria', 'criteria', or 'internal grading process'.\n"
             "- NEVER say 'Compared to the reference...' or 'The rubric states...'.\n"
             "- Keep the explanation concise (1-3 sentences).\n\n"
             "CRITICAL SCORING RULES:\n"
@@ -230,7 +228,7 @@ def _evaluate_with_groq_llm(
             "CRITICAL INSTRUCTIONS FOR THE 'why' EXPLANATION:\n"
             "- Focus ONLY on what the student did or did not include in their answer.\n"
             "- ABSOLUTELY FORBIDDEN: NEVER mention or refer to 'model answer', 'reference answer', 'rubric', "
-            "'grading criteria', 'internal grading process', 'memory', or 'guidelines'.\n"
+            "'grading criteria', or 'internal grading process'.\n"
             "- NEVER say 'Compared to the reference...' or 'The rubric states...'.\n"
             "- Speak directly about the student's submission.\n"
             "- Example acceptable phrasing:\n"
@@ -269,38 +267,29 @@ def _evaluate_with_groq_llm(
             f"Evaluate the student's answer and return the JSON score and 'why' explanation."
         )
 
-    candidate_models = [settings.GROQ_MODEL, "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b"]
-    candidate_models = list(dict.fromkeys([m for m in candidate_models if m]))
+    try:
+        response = client.chat_completion(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            temperature=0.1,
+            max_tokens=2048,
+            response_format={"type": "json_object"}
+        )
+        raw_content = response.choices[0].message.content or "{}"
+        parsed = json.loads(raw_content)
 
-    last_error = None
-    for model_name in candidate_models:
-        try:
-            response = client.chat.completions.create(
-                model=model_name,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                temperature=0.1,
-                max_tokens=1024,
-                response_format={"type": "json_object"}
-            )
-            raw_content = response.choices[0].message.content or "{}"
-            parsed = json.loads(raw_content)
+        raw_grade = float(parsed.get("grade", 0.0))
+        raw_why = str(parsed.get("why") or "Evaluated based on submitted content.")
 
-            raw_grade = float(parsed.get("grade", 0.0))
-            raw_why = str(parsed.get("why") or "Evaluated based on submitted content.")
+        # Strict quantization to integer or .5, clamped between 0 and max_mark
+        clamped_grade = quantize_grade(raw_grade, max_mark)
+        clean_why = sanitize_why_explanation(raw_why)
+        return clamped_grade, clean_why
 
-            # Strict quantization to integer or .5, clamped between 0 and max_mark
-            clamped_grade = quantize_grade(raw_grade, max_mark)
-            clean_why = sanitize_why_explanation(raw_why)
-            return clamped_grade, clean_why
-
-        except Exception as e:
-            last_error = e
-            logger.warning(f"Groq evaluation attempt with model {model_name} failed: {e}")
-
-    logger.error(f"All Groq evaluation models failed ({last_error}). Falling back to deterministic evaluation.")
+    except Exception as e:
+        logger.error(f"Groq evaluation failed after full pool failover ({e}). Falling back to deterministic evaluation.")
     return _deterministic_evaluation_fallback(
         q_text=q_text,
         ref_answer=ref_answer,

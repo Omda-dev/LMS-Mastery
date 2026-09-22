@@ -15,6 +15,15 @@ logger = logging.getLogger(__name__)
 
 # ============================================================================
 # 1. LOCAL POSTGRESQL CLIENT ADAPTER (100% .env-DRIVEN)
+# ----------------------------------------------------------------------------
+# DATA-OWNERSHIP CONTRACT (single shared 'mastery' database, three services):
+#   - ChatBot owns: documents, modules, sessions_chatbot (ingestion catalog)
+#   - QB owns:      exams, question_bank, exam_questions,
+#                   question_bank_embeddings, question_audits, coding_topic_cache
+#   - Laravel owns: users, sessions (HTTP sessions), and all other LMS tables
+# QB reads foreign tables ONLY through raw-psycopg queries in this module
+# (PostgresTableQuery / fetch_* helpers) — NEVER through SQLAlchemy ORM models,
+# whose Column definitions must not be assumed to match foreign schemas.
 # ============================================================================
 
 class PostgresResult:
@@ -240,6 +249,7 @@ def ensure_postgres_tables_exist(conn_str: str):
                     updated_at TIMESTAMPTZ DEFAULT NOW()
                 );
                 ALTER TABLE public.question_bank ADD COLUMN IF NOT EXISTS subtype TEXT;
+                ALTER TABLE public.question_bank ADD COLUMN IF NOT EXISTS meta_info JSONB; -- generator provenance tags (static_fallback, grounding_gap)
                 """)
 
                 cur.execute("""

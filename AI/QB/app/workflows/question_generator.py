@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.services.distribution_planner import build_distribution_plan, ModuleDistributionPlan, QuestionTask
 from app.services.rag_retrieval import retrieve_course_content_scoped, retrieve_question_bank_scoped
+from app.services.postgres_service import get_postgres_client
 from app.services.capacity_checker import evaluate_grounded_capacity
 from app.services.similarity import is_question_duplicate, calculate_text_similarity, find_vector_duplicate, calculate_cosine_similarity
 from app.services.embedding_service import embedding_service
@@ -33,6 +34,7 @@ class GeneratedQuestionOutput(BaseModel):
     rubric: Optional[Dict[str, Any]] = Field(None, description="Grading rubric for essay or coding questions.")
     coding_config: Optional[Dict[str, Any]] = Field(None, description="Coding details: language, starter_code, test_cases, requirements.")
     source_chunk_ids: Optional[List[str]] = Field(default_factory=list, description="IDs of source document chunks used.")
+    meta_info: Optional[Dict[str, Any]] = Field(None, description="Provenance tags: generator=static_fallback, fallback_reason, grounding_gap, scope_rejected, scope_similarity.")
 
 def _clean_option_text(opt: str) -> str:
     """Strips leading A), B), 1., etc. from option strings."""
@@ -411,6 +413,9 @@ def validate_and_normalize_question_output(
                 out.answer = fb["answer"]
                 out.rubric = fb["rubric"]
                 out.coding_config = copy.deepcopy(fb["coding_config"])
+                if out.meta_info is None:
+                    out.meta_info = {}
+                out.meta_info["generator"] = "static_fallback"
             else:
                 out.coding_config = {
                     "language": target_lang,
@@ -443,13 +448,17 @@ def _chunk_doc_priority(chunk: Dict[str, Any]) -> int:
     # Priority 1: Practical & code files (any practical file: .py, .ipynb, .sql, .js, .sh, etc.)
     return 1
 
-def format_balanced_context(chunks: List[Dict[str, Any]], module_id: Optional[str] = None, max_chars: int = 6500) -> str:
+def format_balanced_context(chunks: List[Dict[str, Any]], module_id: Optional[str] = None, max_chars: int = 6500, session_labels: Optional[Dict[str, str]] = None) -> str:
     """
     Groups chunks by session and allocates character budget evenly across sessions
     so all selected sessions are equally represented in the LLM prompt.
     Prioritizes lecture documents (PDF, PPTX, Word, Docs, MD) first, followed by
     varied practical files (.py, .ipynb, .sql, .ts, etc.), interleaving distinct source files
     so no single document dominates the prompt.
+
+    Every chunk header carries its real Module and Session identity
+    (e.g. '[Deck.pdf | Module 2, Session 2]: ...') so the LLM can cite them truthfully
+    and per-task session grounding is verifiable in the prompt itself.
     """
     if not chunks:
         return ""
@@ -491,12 +500,16 @@ def format_balanced_context(chunks: List[Dict[str, Any]], module_id: Optional[st
 
         sess_text = ""
         for c in ordered_chunks:
-            chunk_str = f"[{c.get('source_file', 'doc')}]: {c.get('content', '')}\n\n"
+            c_mod = str(c.get("module_id") or module_id or "unknown")
+            c_sess = str(c.get("session_id") or s)
+            c_label = (session_labels or {}).get(c_sess, f"Session {c_sess}")
+            chunk_str = f"[{c.get('source_file', 'doc')} | Module {c_mod}, {c_label}]: {c.get('content', '')}\n\n"
             if len(sess_text) + len(chunk_str) <= chars_per_sess:
                 sess_text += chunk_str
         if sess_text:
+            s_label = (session_labels or {}).get(s, f"Session {s}")
             mod_prefix = f"Module {module_id}, " if module_id else ""
-            parts.append(f"=== Course Material ({mod_prefix}Session {s}) ===\n{sess_text.strip()}")
+            parts.append(f"=== Course Material ({mod_prefix}{s_label}) ===\n{sess_text.strip()}")
 
     return "\n\n".join(parts)
 
@@ -505,16 +518,21 @@ def _generate_batch_questions_llm(
     tasks: List[QuestionTask],
     module_id: str,
     scoped_doc_ids: Optional[List[str]] = None,
-    coding_language: Optional[str] = None
+    coding_language: Optional[str] = None,
+    session_labels: Optional[Dict[str, str]] = None
 ) -> List[GeneratedQuestionOutput]:
     """
     High-Efficiency Pedagogical Batch Generator:
     Processes tasks in concurrent parallel micro-batches (max 4 per prompt) using ThreadPoolExecutor
     to achieve sub-second generation with zero token truncations.
+
+    session_labels maps raw session IDs to human-readable labels (e.g. '2_2' -> 'Session 2.2')
+    so the prompt can ground each task in its exact session material.
     """
     import concurrent.futures
 
     doc_ids = scoped_doc_ids or []
+    labels = session_labels or {}
     results: List[GeneratedQuestionOutput] = []
 
     if not tasks:
@@ -528,10 +546,23 @@ def _generate_batch_questions_llm(
             f"- Focus: Rigorous academic and practical engineering questions reflecting graduate-level technical concepts."
         )
 
-    if settings.GROQ_API_KEY and os.getenv("APP_ENV") != "testing":
+    # Session-indexed material so multi-session batches can each ground their task
+    # in the right session's content (the global truncation below can otherwise cut
+    # a later task's session material entirely).
+    sess_pattern = re.compile(r"===\s*Course Material\s*\((?:Module ([^,]+),\s*)?(.+?)\)\s*===\n([\s\S]*?)(?=(?:\n===\s*Course Material)|$)")
+    session_material_sections: List[str] = []
+    for m_label, s_label, body in sess_pattern.findall(context):
+        session_material_sections.append(f"--- Material for {s_label.strip()} ---\n{body.strip()}")
+    material_index = (
+        ("SESSION-INDEXED MATERIAL (use the section matching each task's Target Session):\n"
+         + "\n\n".join(session_material_sections) + "\n")
+        if session_material_sections else ""
+    )
+
+    if os.getenv("APP_ENV") != "testing":
         try:
-            from groq import Groq
-            client = Groq(api_key=settings.GROQ_API_KEY)
+            from app.services.llm_pool import get_resilient_llm
+            client = get_resilient_llm()
 
             # Process tasks in micro-batches; isolate coding tasks from theory tasks
             theory_tasks = [t for t in tasks if t.type not in [QuestionType.CODING, QuestionType.CODE] and str(t.type).lower() not in ["coding", "code"]]
@@ -578,7 +609,7 @@ def _generate_batch_questions_llm(
                 "   - 'hard' questions: Test applied scenarios, production parameter selections, and architectural trade-offs (e.g., choosing optimal temperature and top-p for code vs creative tasks, explaining tokenization artifacts like arithmetic and letter counting).\n"
                 "3. MANDATORY TOPIC DIVERSITY & NO REDUNDANCY: Every question in the batch MUST test a DISTINCT concept across the provided sessions. NEVER generate multiple questions on the same narrow concept (e.g., at most ONE question on the sqrt(d) scaling factor across the entire set). Distribute questions across all topics present in the context.\n"
                 "4. STANDALONE ACADEMIC EXAM PHRASING (ZERO META-REFERENCES): Every question must be phrased directly as a standalone academic exam question written by a professor. ABSOLUTELY FORBIDDEN: NEVER start or include phrases referencing the source material, session, lecture, or slides. NEVER start a question with 'According to the session...', 'According to the material...', 'According to the lecture / slides / text...', 'Based on the session / material...', 'In this session / lecture / course...', 'From the provided content...', or 'The material states that...'. A question must NEVER say 'according to' anything. Directly ask about the concept, algorithm, formula, or mechanism itself (e.g. write 'What is the core mechanism...' instead of 'According to the session, what is the core mechanism...').\n"
-                "5. EXPLANATION CITATION FORMAT: The 'explanation' field is ONLY for objective questions ('single_choice', 'mcq', 'multiple_response', 'true_false', 'numeric'). It must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module, Session, and Slide number (e.g., '(Reference: Module 2, Session 2, Slide 16 - Top-k & Top-p Sampling)'). For 'short_answer', 'open_response', 'essay', 'code', and 'coding' questions, 'explanation' MUST be strictly null.\n"
+                "5. EXPLANATION CITATION FORMAT: The 'explanation' field is ONLY for objective questions ('single_choice', 'mcq', 'multiple_response', 'true_false', 'numeric'). It must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module and Session of the material chunk the question was derived from (e.g., '(Reference: Module 2, Session 2.2 - Top-k & Top-p Sampling)'). Each material chunk in the context is prefixed with its true source file and Module/Session — copy them EXACTLY from that header into the citation. NEVER invent a slide number or any source detail that is not present in those headers. For 'short_answer', 'open_response', 'essay', 'code', and 'coding' questions, 'explanation' MUST be strictly null.\n"
                 "6. QUESTION TYPE SPECIFIC FORMATTING:\n"
                 "   - FOR 'single_choice' or 'mcq': Exactly 4 concise options (6-15 words each, balanced symmetry). Exactly ONE option is factually true. In 'options', provide 4 clean strings without 'A)', 'B)'. In 'answer', provide the exact matching text of the correct option. 'rubric': null, 'coding_config': null.\n"
                 "   - FOR 'multiple_response': Exactly 4 concise options. TWO OR MORE options are correct. In 'options', provide 4 clean strings. In 'answer', provide a JSON array of the 2+ exact correct option strings: [\"Option text 1\", \"Option text 3\"]. 'rubric': null, 'coding_config': null.\n"
@@ -591,15 +622,12 @@ def _generate_batch_questions_llm(
                 "8. Return ONLY a valid JSON object matching the schema with a 'questions' list."
             )
 
-            # Active, verified models on this Groq account prioritized by quality and clean JSON formatting
-            candidate_models = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "qwen/qwen3.6-27b"]
-            # Deduplicate while preserving order
-            candidate_models = list(dict.fromkeys([m for m in candidate_models if m]))
+            # Model failover is handled inside the resilient pool (key x model).
 
             def _process_single_chunk(b_tasks: List[QuestionTask]) -> List[GeneratedQuestionOutput]:
                 chunk_results = []
                 task_specs = "\n".join([
-                    f"- Task #{t.task_index}: Type='{t.subtype or t.type}' (DB Type='{t.type}'), Difficulty='{t.difficulty}', Target Session='{t.session_id}' (Extract a distinct, unique mechanism, formula, or coding pattern specifically from Session {t.session_id} in the provided material. Ensure NO duplicate concepts. Ask directly in English without 'Session' or 'According to' in the question text.)"
+                    f"- Task #{t.task_index}: Type='{t.subtype or t.type}' (DB Type='{t.type}'), Difficulty='{t.difficulty}', Target Session='{labels.get(str(t.session_id), str(t.session_id))}' (Extract a distinct, unique mechanism, formula, or coding pattern specifically from the material labeled '{labels.get(str(t.session_id), str(t.session_id))}' below. Ensure NO duplicate concepts. Ask directly in English without 'Session' or 'According to' in the question text.)"
                     for t in b_tasks
                 ])
 
@@ -609,6 +637,7 @@ def _generate_batch_questions_llm(
 {context[:ctx_limit]}
 ---
 
+{material_index}
 Required Questions to Generate:
 {task_specs}
 
@@ -633,25 +662,18 @@ IMPORTANT: All question texts, instructions, and rubrics must be in English. For
                 has_code_or_essay = any(str(t.type).lower() in ["coding", "code", "essay", "short_answer", "open_response"] for t in b_tasks)
                 batch_max_tokens = min(4096, max(2500, len(b_tasks) * 1400)) if has_code_or_essay else min(4096, max(2500, len(b_tasks) * 600))
 
-                for m_cand in candidate_models:
-                    try:
-                        completion = client.chat.completions.create(
-                            messages=[
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": user_prompt}
-                            ],
-                            model=m_cand,
-                            temperature=settings.GROQ_TEMPERATURE or 0.1,
-                            max_tokens=batch_max_tokens
-                        )
-                        if completion and completion.choices:
-                            break
-                    except Exception as e_m:
-                        err_str = str(e_m)
-                        logger.warning(f"Groq API call with {m_cand} notice ({err_str}). Trying alternate model...")
-                        if "429" in err_str or "rate limit" in err_str.lower():
-                            time.sleep(1.2)
-                        continue
+                try:
+                    completion = client.chat_completion(
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt}
+                        ],
+                        temperature=settings.GROQ_TEMPERATURE or 0.1,
+                        max_tokens=batch_max_tokens
+                    )
+                except Exception as e_m:
+                    logger.warning(f"Groq batch generation failed after full pool failover: {e_m}")
+                    completion = None
 
                 if not completion or not completion.choices:
                     # Fallback to single question LLM generation rather than static templates
@@ -1315,6 +1337,12 @@ def _generate_single_fallback_question(
 
     eff_type = str(task.subtype or task.type).lower()
 
+    # Scope rule: fallback content is ONLY ever taken from this module's own
+    # bank entries (plus the language-specific JS/PHP coding ones). The old
+    # cross-module getters ('1', '2' from ANY module) were out-of-scope by
+    # construction — a Module 1 exam could silently ship RAG/LoRA questions
+    # written for Module 3. No own-module match -> generic tagged placeholder.
+    matched = None
     if eff_type in ["coding", "code"]:
         c_lang = coding_language or getattr(task, "coding_language", None)
         if not c_lang:
@@ -1322,15 +1350,13 @@ def _generate_single_fallback_question(
         c_lang = c_lang.strip().lower()
         alt_key = "_alt" if attempt > 1 else ""
         if c_lang in ["javascript", "js", "node"]:
-            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((f"js{alt_key}", "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("js", "coding"))
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((f"js{alt_key}", "coding"))
         elif c_lang in ["php"]:
-            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((f"php{alt_key}", "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("php", "coding"))
-        elif c_lang in ["python", "py"]:
-            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("1", "coding"))
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((f"php{alt_key}", "coding"))
         else:
-            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, "coding")) or CURRICULUM_TECHNICAL_FALLBACKS.get(("1", "coding"))
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, "coding"))
     else:
-        matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, eff_type)) or CURRICULUM_TECHNICAL_FALLBACKS.get(("2", eff_type))
+        matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, eff_type))
         if not matched:
             core_type = str(task.type).lower()
             if core_type in ["single_choice", "multiple_response"]:
@@ -1339,9 +1365,24 @@ def _generate_single_fallback_question(
                 core_type = "essay"
             elif core_type in ["code"]:
                 core_type = "coding"
-            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, core_type)) or CURRICULUM_TECHNICAL_FALLBACKS.get(("2", core_type))
-        if not matched:
-            matched = CURRICULUM_TECHNICAL_FALLBACKS[("2", "mcq")]
+            matched = CURRICULUM_TECHNICAL_FALLBACKS.get((clean_mod, core_type))
+
+    if matched is None:
+        return GeneratedQuestionOutput(
+            task_index=task.task_index,
+            question_text=f"[PLACEHOLDER — no grounded content available for Module {clean_mod}] Write a {eff_type} question from this module's own course material.",
+            answer="[PLACEHOLDER — fill in from module material before approval.]",
+            options=None,
+            explanation=None,
+            rubric=None,
+            coding_config=None,
+            source_chunk_ids=doc_ids[:3],
+            meta_info={
+                "generator": "static_fallback",
+                "fallback_reason": "no_own_module_entry",
+                "requested_module": str(module_id)
+            }
+        )
 
     return GeneratedQuestionOutput(
         task_index=task.task_index,
@@ -1351,7 +1392,13 @@ def _generate_single_fallback_question(
         explanation=None if eff_type in ["essay", "open_response", "short_answer", "coding", "code"] else matched.get("explanation"),
         rubric=matched.get("rubric"),
         coding_config=copy.deepcopy(matched.get("coding_config")) if matched.get("coding_config") else None,
-        source_chunk_ids=doc_ids[:3]
+        source_chunk_ids=doc_ids[:3],
+        meta_info={
+            "generator": "static_fallback",
+            "fallback_reason": "llm_or_retrieval_unavailable",
+            "requested_module": str(module_id),
+            "source_module_entry": str(clean_mod)
+        }
     )
 
 def _generate_single_question_llm(
@@ -1390,10 +1437,10 @@ def _generate_single_question_llm(
             f"- Technical Focus: Core mathematical foundations, algorithmic structures, deep neural models, and clean implementations."
         )
 
-    if settings.GROQ_API_KEY and os.getenv("APP_ENV") != "testing":
+    if os.getenv("APP_ENV") != "testing":
         try:
-            from groq import Groq
-            client = Groq(api_key=settings.GROQ_API_KEY)
+            from app.services.llm_pool import get_resilient_llm
+            client = get_resilient_llm()
 
             c_lang = coding_language.lower().strip() if coding_language else None
             if c_lang:
@@ -1428,7 +1475,7 @@ def _generate_single_question_llm(
                 "   - 'normal' questions: Test conceptual comprehension, mechanism comparisons, and cause-and-effect (e.g., Top-p adaptivity vs Top-k rigidity, Greedy repetition loops vs Beam Search compute, why Positional Encoding is required, Frequency vs Presence penalties).\n"
                 "   - 'hard' questions: Test applied scenarios, production parameter selections, and architectural trade-offs (e.g., choosing optimal temperature and top-p for code vs creative tasks, explaining tokenization artifacts like arithmetic and letter counting).\n"
                 "3. STANDALONE ACADEMIC EXAM PHRASING (ZERO META-REFERENCES): The question must be phrased directly as a standalone academic exam question written by a professor. ABSOLUTELY FORBIDDEN: NEVER start or include phrases referencing the source material, session, lecture, or slides. NEVER start a question with 'According to the session...', 'According to the material...', 'According to the lecture / slides / text...', 'Based on the session / material...', 'In this session / lecture / course...', 'From the provided content...', or 'The material states that...'. A question must NEVER say 'according to' anything. Directly ask about the concept, algorithm, formula, or mechanism itself (e.g. write 'What is the core mechanism...' instead of 'According to the session, what is the core mechanism...').\n"
-                "5. EXPLANATION CITATION FORMAT: The 'explanation' field is ONLY for objective questions ('single_choice', 'mcq', 'multiple_response', 'true_false', 'numeric'). It must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module, Session, and Slide number (e.g., '(Reference: Module 2, Session 2, Slide 16 - Top-k & Top-p Sampling)'). For 'short_answer', 'open_response', 'essay', 'code', and 'coding' questions, 'explanation' MUST be strictly null.\n"
+                "5. EXPLANATION CITATION FORMAT: The 'explanation' field is ONLY for objective questions ('single_choice', 'mcq', 'multiple_response', 'true_false', 'numeric'). It must provide the technical reasoning AND conclude with a clear source citation referencing the exact Module and Session of the material chunk the question was derived from (e.g., '(Reference: Module 2, Session 2.2 - Top-k & Top-p Sampling)'). Each material chunk in the context is prefixed with its true source file and Module/Session — copy them EXACTLY from that header into the citation. NEVER invent a slide number or any source detail that is not present in those headers. For 'short_answer', 'open_response', 'essay', 'code', and 'coding' questions, 'explanation' MUST be strictly null.\n"
                 "6. QUESTION TYPE SPECIFIC FORMATTING:\n"
                 "   - FOR 'single_choice' or 'mcq': Exactly 4 concise options (6-15 words each, balanced symmetry). Exactly ONE option is factually true. In 'options', provide 4 clean strings without 'A)', 'B)'. In 'answer', provide the exact matching text of the correct option. 'rubric': null, 'coding_config': null.\n"
                 "   - FOR 'multiple_response': Exactly 4 concise options. TWO OR MORE options are correct. In 'options', provide 4 clean strings. In 'answer', provide a JSON array of the 2+ exact correct option strings: [\"Option text 1\", \"Option text 3\"]. 'rubric': null, 'coding_config': null.\n"
@@ -1470,37 +1517,28 @@ Generate a valid JSON object:
 IMPORTANT: All question texts, instructions, and rubrics must be in English. For short_answer, open_response, essay, code, and coding questions, "explanation" MUST be null. For single_choice, multiple_response, true_false, and numeric questions, "rubric" MUST be null. "rubric" is ONLY for short_answer, open_response, essay, and code. For non-coding questions, "coding_config" MUST be null.
 """
 
-            # Active, verified models on this Groq account prioritized by quality and clean JSON formatting
-            candidate_models = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "qwen/qwen3.6-27b"]
-            candidate_models = list(dict.fromkeys([m for m in candidate_models if m]))
+            # Model failover is handled inside the resilient pool (key x model).
             completion = None
             # Dynamic temperature: Use 0.7 for deduplication regenerations to guarantee concept divergence
             gen_temp = 0.7 if (attempt > 1 or negative_constraints) else (settings.GROQ_TEMPERATURE or 0.1)
 
             max_tokens_val = 2500
 
-            for m_cand in candidate_models:
-                try:
-                    completion = client.chat.completions.create(
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt}
-                        ],
-                        model=m_cand,
-                        temperature=gen_temp,
-                        max_tokens=max_tokens_val
-                    )
-                    if completion and completion.choices:
-                        break
-                except Exception as e_m:
-                    err_str = str(e_m)
-                    logger.warning(f"Single Groq call with {m_cand} notice ({err_str}). Trying alternate model...")
-                    if "429" in err_str or "rate limit" in err_str.lower():
-                        time.sleep(1.2)
-                    continue
+            try:
+                completion = client.chat_completion(
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt}
+                    ],
+                    temperature=gen_temp,
+                    max_tokens=max_tokens_val
+                )
+            except Exception as e_m:
+                logger.warning(f"Single Groq call failed after full pool failover: {e_m}")
+                completion = None
 
             if not completion or not completion.choices:
-                raise RuntimeError("All candidate Groq models were unavailable or rate-limited.")
+                raise RuntimeError("All Groq key x model candidates were unavailable or rate-limited.")
             data = _safe_parse_json(completion.choices[0].message.content)
             q_text = data.get("question_text") or data.get("question") or data.get("prompt")
             ans_text = data.get("answer") or data.get("correct_answer") or data.get("solution")
@@ -1705,7 +1743,53 @@ def run_question_generation_workflow(
 
         rag_duration = time.perf_counter() - t_rag
         scoped_doc_ids = [c["doc_id"] for c in scoped_chunks]
-        context_str = format_balanced_context(scoped_chunks, module_id=mod_id, max_chars=5500) if scoped_chunks else f"Core module {mod_id} context."
+
+        # Human-readable session labels (e.g. '2_2' -> 'Session 2.2'). Session
+        # identity lives in the documents/catalog written by the ChatBot ingester
+        # (session_id = '<module>_<n>' texts), NOT in any QB-owned table — the
+        # old db.get(Session, ...) lookup hit Laravel's HTTP `sessions` table and
+        # crashed with UndefinedColumn on every run. Labels are derived from the
+        # scoped chunks themselves (authoritative for this module), with an
+        # optional display-name upgrade from the ChatBot catalog. Purely cosmetic:
+        # any catalog issue here just keeps the derived labels.
+        session_labels: Dict[str, str] = {}
+        for c_lbl in scoped_chunks:
+            s_lbl = str(c_lbl.get("session_id") or "")
+            if s_lbl and s_lbl not in session_labels:
+                session_labels[s_lbl] = f"Session {s_lbl.replace('_', '.')}" if "_" in s_lbl else f"Session {s_lbl}"
+        for s_id in sess_ids:
+            if s_id and str(s_id) not in session_labels:
+                session_labels[str(s_id)] = f"Session {str(s_id).replace('_', '.')}" if "_" in str(s_id) else f"Session {s_id}"
+        try:
+            if os.getenv("APP_ENV") != "testing":
+                conn_lbl = get_postgres_client()
+                if conn_lbl is not None:
+                    cat = conn_lbl.table("sessions_chatbot").select("session_id,session_name").eq("diploma_id", str(exam.diploma_id))
+                    for row in (cat.execute().data or []):
+                        s_key = str(row.get("session_id") or "")
+                        s_name = str(row.get("session_name") or "").strip()
+                        if s_key and s_name:
+                            session_labels[s_key] = s_name
+        except Exception as e_lbl:
+            logger.warning("Session display-name upgrade skipped (%s); using derived labels.", e_lbl)
+
+        # Grounded-capacity check (evaluate_grounded_capacity was imported but
+        # never wired): thin grounding is exactly when silent static fallbacks
+        # used to take over, so surface the gap instead of hiding it.
+        capacity = evaluate_grounded_capacity(str(mod_id), scoped_chunks, len(plan.tasks))
+        if not capacity.is_sufficient:
+            logger.warning("Grounding gap in Module %s: %s", mod_id, capacity.message)
+        if progress_callback:
+            progress_callback({
+                "status": "grounding_capacity",
+                "progress": 20 + int(20 * ((m_idx + 0.45) / total_modules)),
+                "message": f"Module {mod_id} grounding: {capacity.message}",
+                "module_id": str(mod_id),
+                "is_sufficient": capacity.is_sufficient,
+                "grounding_gap": capacity.gap
+            })
+
+        context_str = format_balanced_context(scoped_chunks, module_id=mod_id, max_chars=5500, session_labels=session_labels) if scoped_chunks else f"Core module {mod_id} context."
 
         if has_coding:
             try:
@@ -1763,10 +1847,23 @@ def run_question_generation_workflow(
             tasks=plan.tasks,
             module_id=mod_id,
             scoped_doc_ids=scoped_doc_ids,
-            coding_language=target_coding_lang
+            coding_language=target_coding_lang,
+            session_labels=session_labels
         )
         batch_llm_duration = time.perf_counter() - t_batch_llm
         print(f"      |-- Batch LLM Generated {len(raw_candidates)} questions in ONE call ({_format_duration(batch_llm_duration)})")
+
+        # Scope-gate vocabulary: content words only, so shared stop words
+        # ("what", "the", "is") cannot fake grounding overlap. The context is
+        # tokenized once per module, not once per task.
+        scope_stopwords = {
+            "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her",
+            "was", "one", "our", "out", "has", "have", "been", "this", "that", "with", "from",
+            "they", "will", "would", "there", "their", "what", "about", "which", "when", "make",
+            "like", "time", "just", "know", "take", "into", "your", "than", "then", "them",
+            "these", "some", "very", "does", "done", "each", "how", "its", "use", "used", "using"
+        }
+        ctx_terms = {t for t in re.findall(r'\w+', context_str.lower()) if t not in scope_stopwords and len(t) > 2} if scoped_chunks else set()
 
         for idx, task in enumerate(plan.tasks):
             raw_c = raw_candidates[idx] if idx < len(raw_candidates) else _generate_single_fallback_question(task, mod_id, scoped_doc_ids, coding_language=target_coding_lang)
@@ -1779,6 +1876,53 @@ def run_question_generation_workflow(
                 module_id=mod_id,
                 coding_language=target_coding_lang
             )
+
+            # Post-generation scope gate: an LLM question that shares almost no
+            # content vocabulary with its own grounding context is out-of-scope
+            # (the prompt constraint alone does not guarantee compliance).
+            # One explicit retry, then a tagged fallback — never a silent
+            # out-of-scope ship.
+            if scoped_chunks and validated.question_text:
+                q_terms = {t for t in re.findall(r'\w+', validated.question_text.lower()) if t not in scope_stopwords and len(t) > 2}
+                if q_terms:
+                    overlap = len(q_terms & ctx_terms) / max(1, len(q_terms))
+                    if overlap < 0.12 and os.getenv("APP_ENV") != "testing":
+                        retry_c = None
+                        try:
+                            retry_c = _generate_single_question_llm(
+                                context=context_str + "\n\nREMINDER: Base the question STRICTLY on concepts present in the provided course context.",
+                                q_type=task.type,
+                                difficulty=task.difficulty,
+                                idx=task.task_index,
+                                module_id=str(mod_id),
+                                session_id=str(task.session_id),
+                                scoped_doc_ids=scoped_doc_ids,
+                                subtype=task.subtype,
+                                coding_language=target_coding_lang
+                            )
+                        except Exception:
+                            retry_c = None
+                        if retry_c is not None:
+                            retried = validate_and_normalize_question_output(
+                                retry_c,
+                                q_type=task.type,
+                                difficulty=task.difficulty,
+                                scoped_doc_ids=scoped_doc_ids,
+                                subtype=task.subtype,
+                                module_id=mod_id,
+                                coding_language=target_coding_lang
+                            )
+                            rq_terms = {t for t in re.findall(r'\w+', retried.question_text.lower()) if t not in scope_stopwords and len(t) > 2}
+                            retried_overlap = len(rq_terms & ctx_terms) / max(1, len(rq_terms)) if rq_terms else 0.0
+                            if retried_overlap >= 0.12:
+                                validated = retried
+                                overlap = retried_overlap
+                    if validated.meta_info is None:
+                        validated.meta_info = {}
+                    validated.meta_info["scope_similarity"] = round(overlap, 3)
+                    if overlap < 0.12:
+                        validated.meta_info["scope_rejected"] = True
+
             all_tasks_and_candidates.append((task, validated, context_str, scoped_doc_ids))
             print(f"      |-- Q{task.task_index} [{task.difficulty.upper()} {task.type.upper()}] Mark={task.mark} prepared.")
             if progress_callback:
@@ -1807,7 +1951,10 @@ def run_question_generation_workflow(
     print(f"[Step 4/5] Batch Vector Embeddings Generated for {len(all_texts)} questions in ONE pass ({_format_duration(emb_batch_duration)})")
 
     # 4b. Vector Similarity Deduplication Loop (Max 2 retries per duplicate question)
-    from app.services.postgres_service import get_postgres_client, save_postgres_generated_questions, save_postgres_question_embeddings, fetch_postgres_question_embeddings
+    # NOTE: get_postgres_client comes from the module-level import — a
+    # function-local import of it here would shadow the name for the WHOLE
+    # function (UnboundLocalError in the session-label upgrade above).
+    from app.services.postgres_service import save_postgres_generated_questions, save_postgres_question_embeddings, fetch_postgres_question_embeddings
     pg_client = get_postgres_client()
 
     # Collect existing bank vectors for duplicate prevention
@@ -2014,6 +2161,7 @@ def run_question_generation_workflow(
             rubric=rubric_meta,
             coding_config=coding_meta,
             source_references=validated.source_chunk_ids or scoped_doc_ids,
+            meta_info=validated.meta_info,
             created_by=instructor.id
         )
         question_obj.embedding = emb_vector
@@ -2070,6 +2218,7 @@ def run_question_generation_workflow(
                 "rubric": rubric_meta,
                 "coding_config": coding_meta,
                 "source_references": validated.source_chunk_ids or scoped_doc_ids,
+                "meta_info": validated.meta_info,
                 "created_by": instructor.id
             })
             if emb_vector:
