@@ -107,7 +107,7 @@ class InstructorGroupSessionController extends Controller
             }
         }
 
-        $sessions = $this->learningPathService->getCourseSessions($group);
+        $sessions = $this->learningPathService->getCourseSessions($group)->load('topics:id,name');
         $groupSessions = $group->groupSessions->keyBy('course_session_id');
 
         // Everything a session carries, fetched in three queries rather than
@@ -180,6 +180,8 @@ class InstructorGroupSessionController extends Controller
                     'size_bytes' => $material->size_bytes,
                     'status' => $material->status,
                 ])->values(),
+                // Taxonomy topics filed on this academic session, plus any
+                // course_sessions pivot rows. Mastery and planning key off topic.
                 'topics' => ($session->academic_node_id
                     ? ($topicsBySession->get($session->academic_node_id) ?? collect())
                     : collect()

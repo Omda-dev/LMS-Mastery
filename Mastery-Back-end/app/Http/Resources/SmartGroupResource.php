@@ -21,6 +21,7 @@ class SmartGroupResource extends JsonResource
             'purpose' => $this->purpose,
             'status' => $this->status?->value ?? $this->status,
             'source' => $this->source ?? 'instructor',
+            'target_session_ids' => $this->target_session_ids ?? [],
             'focus_topic' => $this->whenLoaded('focusTopic', fn () => $this->focusTopic ? ['id' => $this->focusTopic->id, 'name' => $this->focusTopic->name] : null),
             'created_by' => $this->whenLoaded('creator', fn () => $this->creator ? ['id' => $this->creator->id, 'name' => $this->creator->name, 'email' => $this->creator->email] : null),
             'review' => [

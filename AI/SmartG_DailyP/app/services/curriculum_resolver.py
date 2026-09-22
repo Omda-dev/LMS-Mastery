@@ -169,6 +169,11 @@ class CurriculumResolver:
     def get_module(module_id: str) -> Optional[Dict[str, Any]]:
         """
         Fetch a single module by ID or name from `modules` table (or fallback to `courses`).
+
+        Every id below is passed as a string. The columns are compared as
+        ::text, so an int parameter makes Postgres look for a `text = smallint`
+        operator that does not exist, and the lookup raises instead of simply
+        finding nothing.
         """
         clean_id = _clean_mod_id(module_id)
         try:
@@ -186,7 +191,7 @@ class CurriculumResolver:
                    OR m.module_id::text = %s
                    OR m.module_name ILIKE %s
                 LIMIT 1;
-            """, (module_id, clean_id, f"%{module_id}%"))
+            """, (str(module_id), str(clean_id), f"%{module_id}%"))
             if m_rows:
                 r = m_rows[0]
                 return {
@@ -213,7 +218,7 @@ class CurriculumResolver:
                 JOIN diplomas d ON d.id = c.diploma_id
                 WHERE c.id::text = %s OR c.crm_external_id = %s OR c.name ILIKE %s
                 LIMIT 1;
-            """, (module_id, module_id, f"%{module_id}%"))
+            """, (str(module_id), str(module_id), f"%{module_id}%"))
             if c_rows:
                 r = c_rows[0]
                 return {
@@ -320,7 +325,7 @@ class CurriculumResolver:
                 WHERE s.module_id::text = %s
                    OR s.module_id::text = %s
                 ORDER BY s.session_id ASC;
-            """, (module_id, clean_id))
+            """, (str(module_id), str(clean_id)))
             if s_rows:
                 return [
                     {
@@ -356,7 +361,7 @@ class CurriculumResolver:
                 WHERE cs.is_active = true
                   AND (c.id::text = %s OR c.crm_external_id = %s)
                 ORDER BY cs.sequence ASC;
-            """, (module_id, module_id))
+            """, (str(module_id), str(module_id)))
             return [
                 {
                     **r,
@@ -456,7 +461,7 @@ class CurriculumResolver:
                 WHERE s.session_id = %s
                   AND (s.module_id::text = %s OR s.module_id::text = %s)
                 LIMIT 1;
-            """, (session_id, module_id, clean_id))
+            """, (str(session_id), str(module_id), str(clean_id)))
             if rows:
                 return True
 
@@ -468,7 +473,7 @@ class CurriculumResolver:
                 WHERE (cs.id::text = %s OR cs.crm_external_id = %s)
                   AND (c.id::text = %s OR c.crm_external_id = %s)
                 LIMIT 1;
-            """, (session_id, session_id, module_id, module_id))
+            """, (str(session_id), str(session_id), str(module_id), str(module_id)))
             return bool(c_rows)
         except Exception as e:
             logger.error("[CurriculumResolver] validate_session_belongs_to_module: %s", e)

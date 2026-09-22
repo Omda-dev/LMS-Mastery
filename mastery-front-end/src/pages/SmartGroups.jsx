@@ -1,10 +1,11 @@
 import { CheckCircle2, ChevronDown, Layers3, Pencil, RefreshCw, Search, Sparkles, Trash2, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { listTopics } from '../api/assessmentCore'
+import { listTopics, listTopicSessions } from '../api/assessmentCore'
 import {
   createSmartGroup,
   deleteSmartGroup,
   evaluateSmartGroup,
+  generateSmartGroupPracticeExam,
   getGroupStudents,
   getInstructorGroups,
   getSmartGroup,
@@ -83,6 +84,11 @@ const evaluationTone = (status) => {
 
 const PAGE_SIZE = 15
 
+// The API clamps per_page to 100 (SmartGroupController::index). Asking for more
+// returns the same 100, so growing past it would leave a button that looks
+// enabled and does nothing. The list stops there and says so instead.
+const MAX_PAGE_SIZE = 100
+
 export function SmartGroups() {
   // The endpoint paginates. Rather than tracking pages and stitching them
   // together, "load more" asks for a longer first page: one request, one cache
@@ -112,6 +118,10 @@ export function SmartGroups() {
   const [previewSignature, setPreviewSignature] = useState('')
 
   const [confirmEvaluate, setConfirmEvaluate] = useState(null)
+  // How many questions the last generation assigned, per group. The call is the
+  // only place that number is reported, and a paper of zero is the symptom an
+  // instructor needs to see rather than a silent success.
+  const [practiceResult, setPracticeResult] = useState({})
   const [expandedId, setExpandedId] = useState('')
   const [history, setHistory] = useState({})
   const [searchQuery, setSearchQuery] = useState('')
@@ -148,6 +158,32 @@ export function SmartGroups() {
 
     listTopics().then((data) => setTopics(Array.isArray(data) ? data : [])).catch(() => {})
   }, [])
+
+  const [topicSessions, setTopicSessions] = useState([])
+  const [selectedSessionIds, setSelectedSessionIds] = useState([])
+
+  const availableToAppend = useMemo(
+    () => topicSessions.filter((s) => !selectedSessionIds.includes(s.id)),
+    [topicSessions, selectedSessionIds],
+  )
+
+  useEffect(() => {
+    if (form.topic_id) {
+      listTopicSessions(form.topic_id)
+        .then((data) => {
+          const list = Array.isArray(data) ? data : []
+          setTopicSessions(list)
+          setSelectedSessionIds([])
+        })
+        .catch(() => {
+          setTopicSessions([])
+          setSelectedSessionIds([])
+        })
+    } else {
+      setTopicSessions([])
+      setSelectedSessionIds([])
+    }
+  }, [form.topic_id])
 
   const handleGroupChange = async (groupId) => {
     setSelectedGroupId(groupId)
@@ -216,6 +252,8 @@ export function SmartGroups() {
     setPreviewSignature('')
     setSelectedGroupId('')
     setStudents(allStudents)
+    setSelectedSessionIds([])
+    setTopicSessions([])
   }
 
   const runPreview = async () => {
@@ -255,6 +293,7 @@ export function SmartGroups() {
       // topic_id is optional on the automatic path: the server copies it into any
       // condition that left one out, but a rule can also carry its own per topic.
       if (form.topic_id) body.topic_id = form.topic_id
+      if (selectedSessionIds.length) body.session_ids = selectedSessionIds
       if (automatic) Object.assign(body, rulePayload)
       else body.students = picked.map((p) => p.id)
 
@@ -364,6 +403,19 @@ export function SmartGroups() {
     }
   }
 
+  const runGeneratePractice = async (group) => {
+    setBusy(group.id)
+    setError('')
+    try {
+      const result = await generateSmartGroupPracticeExam(group.id)
+      setPracticeResult((current) => ({ ...current, [group.id]: Number(result?.imported_count ?? 0) }))
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   const pendingCount = items.filter((group) => group.status === 'pending_approval').length
   const automaticCount = items.filter((group) => (group.rules || []).length > 0).length
 
@@ -371,7 +423,8 @@ export function SmartGroups() {
   // that have been loaded, so while more remain they are described as such
   // rather than presented as totals they are not.
   const total = meta?.total ?? items.length
-  const hasMore = items.length < total
+  const atServerLimit = items.length >= MAX_PAGE_SIZE
+  const hasMore = items.length < total && !atServerLimit
   const loadedHint = hasMore ? `In the ${items.length} loaded` : null
   // meta describes the page that actually arrived, so while it reports a page
   // smaller than the one just asked for, the larger fetch is still in flight.
@@ -428,6 +481,82 @@ export function SmartGroups() {
                 {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name || topic.title || topic.id}</option>)}
               </select>
             </label>
+
+            {!!topicSessions.length && (
+              <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-teal-950">
+                    Assigned Remediation Sessions
+                    {selectedSessionIds.length > 0 && ` (${selectedSessionIds.length})`}
+                  </span>
+                  {selectedSessionIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSessionIds([])}
+                      className="text-[11px] font-bold text-slate-500 hover:text-rose-600 hover:underline"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const id = e.target.value
+                      if (id && !selectedSessionIds.includes(id)) {
+                        setSelectedSessionIds((prev) => [...prev, id])
+                      }
+                    }}
+                    className={inputClass}
+                    disabled={creating || availableToAppend.length === 0}
+                  >
+                    <option value="">
+                      {availableToAppend.length > 0
+                        ? '+ Select a session to append…'
+                        : 'All sessions in this module have been added'}
+                    </option>
+                    {availableToAppend.map((session) => (
+                      <option key={session.id} value={session.id}>
+                        {session.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedSessionIds.length > 0 ? (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {selectedSessionIds.map((id) => {
+                      const session = topicSessions.find((s) => s.id === id)
+                      return (
+                        <span
+                          key={id}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-semibold text-teal-950 shadow-sm"
+                        >
+                          <span>{session?.name || id}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedSessionIds((prev) => prev.filter((sid) => sid !== id))
+                            }
+                            className="grid h-4 w-4 place-items-center rounded-full text-slate-400 hover:bg-rose-100 hover:text-rose-700 transition"
+                            title="Remove session"
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    No remediation sessions appended yet. Select a session above to append it.
+                  </p>
+                )}
+              </div>
+            )}
+
             <label className="block text-xs font-bold text-slate-700">Support plan / reason<textarea rows={2} value={form.purpose} onChange={(event) => setForm((current) => ({ ...current, purpose: event.target.value }))} className={inputClass} /></label>
 
             {automatic ? (
@@ -548,6 +677,10 @@ export function SmartGroups() {
                 const sentence = activeRule ? describeRule(activeRule.rule_definition, topicName) : ''
                 const editable = group.status === 'pending_approval'
                 const canEvaluate = Boolean(activeRule) && group.status === 'active'
+                // The server builds the paper from the focus topic's sessions,
+                // so a group without one has nothing to generate against.
+                const canGeneratePractice = group.status === 'active' && Boolean(group.focus_topic?.id)
+                const practiceCount = practiceResult[group.id]
                 const runs = history[group.id]
                 return (
                   <div key={group.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -599,12 +732,23 @@ export function SmartGroups() {
                       {canEvaluate && (
                         <button disabled={busy === group.id} onClick={() => setConfirmEvaluate(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 px-3 py-2 text-[11px] font-bold text-violet-700 transition hover:bg-violet-50 disabled:opacity-50"><RefreshCw size={13} />{busy === group.id ? 'Re-evaluating…' : 'Re-evaluate'}</button>
                       )}
+                      {canGeneratePractice && (
+                        <button disabled={busy === group.id} onClick={() => runGeneratePractice(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-mint-300 px-3 py-2 text-[11px] font-bold text-mint-700 transition hover:bg-mint-50 disabled:opacity-50"><Sparkles size={13} />{busy === group.id ? 'Generating…' : 'Generate practice exam'}</button>
+                      )}
                       {activeRule && (
                         <button onClick={() => toggleHistory(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 transition hover:border-slate-300">
                           <ChevronDown size={13} className={`transition ${expandedId === group.id ? 'rotate-180' : ''}`} />Run history
                         </button>
                       )}
                     </div>
+
+                    {practiceCount !== undefined && (
+                      <p className={`mt-2 text-[11px] font-semibold ${practiceCount > 0 ? 'text-mint-700' : 'text-amber-700'}`}>
+                        {practiceCount > 0
+                          ? `${practiceCount} practice question(s) assigned to this group.`
+                          : 'The AI returned no questions. Check that the focus topic is linked to a session.'}
+                      </p>
+                    )}
 
                     {!editable && (
                       <p className="mt-2 text-[11px] font-semibold text-slate-400">
@@ -644,13 +788,25 @@ export function SmartGroups() {
                   <button
                     type="button"
                     disabled={loadingMore}
-                    onClick={() => setLimit((current) => current + PAGE_SIZE)}
+                    onClick={() => setLimit((current) => Math.min(current + PAGE_SIZE, MAX_PAGE_SIZE))}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-[11px] font-bold text-slate-700 transition hover:border-mint-400 hover:text-mint-700 disabled:opacity-50"
                   >
-                    {loadingMore ? 'Loading…' : `Load ${Math.min(PAGE_SIZE, total - items.length)} more`}
+                    {loadingMore
+                      ? 'Loading…'
+                      : `Load ${Math.min(PAGE_SIZE, MAX_PAGE_SIZE - items.length, total - items.length)} more`}
                   </button>
                   <p className="mt-1.5 text-[10px] text-slate-400">Showing {items.length} of {total}</p>
                 </div>
+              )}
+
+              {/* The server will not return more than MAX_PAGE_SIZE in one page,
+                  so rather than a button that quietly stops working, the list
+                  says where it stopped and points at the search above it. */}
+              {atServerLimit && items.length < total && (
+                <p className="pt-1 text-center text-[11px] leading-5 text-slate-500">
+                  Showing the first <span className="font-bold text-ink-950">{items.length}</span> of {total} groups.
+                  Use the search or status filter above to find a specific one.
+                </p>
               )}
             </div>
           )}

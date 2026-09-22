@@ -82,6 +82,14 @@ class Settings:
     QB_SERVICE_URL: str = os.getenv("QB_SERVICE_URL", "http://127.0.0.1:8002/api")
     USE_QB_EXAM_GENERATOR: bool = os.getenv("USE_QB_EXAM_GENERATOR", "true").lower() in ("true", "1", "yes")
 
+    # QB guards /question-bank/generate with get_current_instructor, which reads
+    # an X-User-Id header. Calling without one left QB to fall back to whichever
+    # user it found first; when that was a student it answered 403 and every
+    # generation silently dropped to Groq instead of the reviewed bank. This
+    # names the identity the call is made under, so the request is authorised
+    # deliberately rather than by whatever happens to be first in the table.
+    QB_SERVICE_USER_ID: str = os.getenv("QB_SERVICE_USER_ID", "instructor-1")
+
     def get_conn_str(self) -> str:
         """Returns standard libpq-compatible connection string driven from .env."""
         raw_url = self.DATABASE_URL

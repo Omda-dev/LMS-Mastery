@@ -117,6 +117,11 @@ export default function Dashboard({ onNavigate }) {
   const [deleteItem, setDeleteItem] = useState(null)
   const [deleteError, setDeleteError] = useState(null)
   const [deleting, setDeleting] = useState(false)
+  const [regenerateOpen, setRegenerateOpen] = useState(false)
+
+  // A plan for a day that has not arrived is there to be read, not worked on.
+  // Date keys are YYYY-MM-DD, so comparing them as strings orders them correctly.
+  const isFutureDate = selectedDate > todayKey
 
   // Fetch plan for selected date
   const loadPlan = useCallback(async (date) => {
@@ -154,6 +159,10 @@ export default function Dashboard({ onNavigate }) {
   }, [])
 
   // Force regenerate plan
+  // Regenerating replaces the whole plan for the date, so the work already
+  // recorded on it — items marked done, skipped with a reason, shifted here
+  // from another day — goes with it. One misplaced click was enough to lose
+  // all of it, hence the confirmation.
   const handleRegenerate = async () => {
     setRegenerating(true)
     setError(null)
@@ -161,10 +170,12 @@ export default function Dashboard({ onNavigate }) {
     try {
       const data = await generateDailyPlan(selectedDate)
       setPlan(data)
+      setRegenerateOpen(false)
       setActionMessage('Plan regenerated successfully for ' + formatHumanDate(selectedDate))
       setTimeout(() => setActionMessage(null), 4000)
     } catch (err) {
       setError(err?.message || 'Failed to regenerate study plan.')
+      setRegenerateOpen(false)
     } finally {
       setRegenerating(false)
     }
@@ -335,8 +346,26 @@ export default function Dashboard({ onNavigate }) {
   // Launch item activity
   const openItemActivity = (item) => {
     if (item.activity_type === ACTIVITY_TYPE.PRACTICE) {
+      // A day's practice is published as one assessment per priority tier, so
+      // a plan carrying several of them opens each on its own paper holding
+      // only its own questions — and each lands in Assessments and Results
+      // afterwards. Tiers planned before this, or ones the AI returned empty,
+      // have no paper and still open the topic-filtered player below.
+      if (item.practice_assessment_id) {
+        onNavigate('assessments', { assessment_id: item.practice_assessment_id })
+        return
+      }
+
+      // Only a real topic id, and only as a filter. The old chain fell back to
+      // the module id and then to the plan item's own id — neither is a topic,
+      // and the practice endpoint now filters strictly, so either would have
+      // opened an empty player. Without a topic, practice opens unfiltered.
+      // The plan travels with the topic: it is what lets the backend include
+      // the practice set the AI generated for this day, which is held as
+      // drafts and is otherwise unreachable.
       onNavigate('practice', {
-        topic_id: item.session?.topic_id || item.module_id || item.id,
+        ...(item.topic_id ? { topic_id: item.topic_id } : {}),
+        ...(item.plan_id ? { plan_id: item.plan_id } : {}),
       })
       return
     }
@@ -441,7 +470,7 @@ export default function Dashboard({ onNavigate }) {
 
           <button
             type="button"
-            onClick={handleRegenerate}
+            onClick={() => setRegenerateOpen(true)}
             disabled={regenerating || loading}
             className="flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-black disabled:opacity-50"
           >
@@ -458,6 +487,16 @@ export default function Dashboard({ onNavigate }) {
           <button onClick={() => setActionMessage(null)} className="text-emerald-600 hover:text-emerald-900">
             <X size={16} />
           </button>
+        </div>
+      )}
+
+      {isFutureDate && (
+        <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3">
+          <Lock size={15} className="mt-0.5 shrink-0 text-blue-600" />
+          <p className="text-xs leading-5 text-blue-900">
+            <span className="font-bold">This day has not arrived yet.</span> You can see what is
+            planned for {formatHumanDate(selectedDate)}, but it unlocks on the day itself.
+          </p>
         </div>
       )}
 
@@ -577,6 +616,35 @@ export default function Dashboard({ onNavigate }) {
         </div>
       )}
 
+      {/* Why the day looks like this. Only present when a planner produced the
+          plan — the deterministic engine explains itself through the priority
+          badges instead, and an invented sentence would be worse than none. */}
+      {plan?.ai_rationale && (
+        <div className="mb-5 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4">
+          <p className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
+            <Sparkles size={14} className="text-indigo-600" />
+            Why today looks like this
+          </p>
+          <p className="mt-1.5 text-xs leading-5 text-indigo-900/90">{plan.ai_rationale}</p>
+
+          {plan.priority_budgets && Object.keys(plan.priority_budgets).length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {Object.entries(plan.priority_budgets).map(([name, budget]) => (
+                <div key={name} className="rounded-xl border border-indigo-100 bg-white px-3 py-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    {name}
+                    {budget?.percentage_label ? ` · ${budget.percentage_label}` : ''}
+                  </p>
+                  <p className="text-xs font-bold text-indigo-700">
+                    {budget?.time_label || `${budget?.allocated_minutes ?? 0} mins`}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Plan Items Panel */}
       <Panel>
         <SectionHeader
@@ -620,6 +688,20 @@ export default function Dashboard({ onNavigate }) {
               const isShifted = item.status === ITEM_STATUS.SHIFTED
               const isPending = item.status === ITEM_STATUS.PENDING
 
+              // An item that was moved to another day, or refused, is no longer
+              // today's work — opening it would be acting on something the
+              // student already settled. A completed one stays open so it can be
+              // reviewed. On a future date nothing is actionable yet.
+              const isSettledElsewhere = isShifted || isSkipped
+              const launchLocked = isFutureDate || isSettledElsewhere
+              const launchReason = isFutureDate
+                ? `Available on ${formatHumanDate(selectedDate)}`
+                : isShifted
+                  ? 'Moved to another day'
+                  : isSkipped
+                    ? 'You skipped this item'
+                    : ''
+
               const sessionTitle =
                 item.session?.title ||
                 item.session_title ||
@@ -638,7 +720,7 @@ export default function Dashboard({ onNavigate }) {
                   <button
                     type="button"
                     onClick={() => handleMarkDone(item)}
-                    disabled={isCompleted || isSkipped || isShifted}
+                    disabled={isFutureDate || isCompleted || isSkipped || isShifted}
                     className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl transition ${
                       isCompleted
                         ? 'bg-emerald-100 text-emerald-700'
@@ -711,6 +793,15 @@ export default function Dashboard({ onNavigate }) {
                         </>
                       )}
                     </div>
+
+                    {/* Why this item is on the plan. The planner writes one per
+                        item; the deterministic engine does not, so the line is
+                        simply absent rather than filled with a guess. */}
+                    {(item.description || item.notes) && (
+                      <p className="mt-1.5 text-[11px] leading-5 text-slate-500">
+                        {item.description || item.notes}
+                      </p>
+                    )}
                   </div>
 
                   {/* Actions Column */}
@@ -719,10 +810,14 @@ export default function Dashboard({ onNavigate }) {
                     <button
                       type="button"
                       onClick={() => openItemActivity(item)}
-                      className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition hover:border-teal-500 hover:text-teal-800"
+                      disabled={launchLocked}
+                      title={launchReason || undefined}
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition hover:border-teal-500 hover:text-teal-800 disabled:cursor-not-allowed disabled:border-slate-100 disabled:bg-slate-50 disabled:text-slate-400 disabled:hover:border-slate-100 disabled:hover:text-slate-400"
                     >
                       {item.activity_type === ACTIVITY_TYPE.PRACTICE ? 'Practice' : 'Open'}
-                      {item.activity_type === ACTIVITY_TYPE.PRACTICE ? (
+                      {launchLocked ? (
+                        <Lock size={13} />
+                      ) : item.activity_type === ACTIVITY_TYPE.PRACTICE ? (
                         <Play size={13} />
                       ) : (
                         <ArrowRight size={13} />
@@ -742,7 +837,7 @@ export default function Dashboard({ onNavigate }) {
                     ) : (
                       <button
                         type="button"
-                        disabled={!isPending}
+                        disabled={!isPending || isFutureDate}
                         onClick={() => openSkipModal(item)}
                         className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:border-rose-300 hover:text-rose-700 disabled:opacity-40"
                       >
@@ -753,7 +848,7 @@ export default function Dashboard({ onNavigate }) {
                     {/* Shift Button */}
                     <button
                       type="button"
-                      disabled={!isPending}
+                      disabled={!isPending || isFutureDate}
                       onClick={() => openShiftModal(item)}
                       className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:border-blue-300 hover:text-blue-700 disabled:opacity-40"
                     >
@@ -761,7 +856,7 @@ export default function Dashboard({ onNavigate }) {
                     </button>
 
                     {/* Remove Button — absent on pinned items, which the API refuses */}
-                    {!item.is_pinned && (
+                    {!item.is_pinned && !isFutureDate && (
                       <button
                         type="button"
                         title="Remove from plan"
@@ -1043,6 +1138,68 @@ export default function Dashboard({ onNavigate }) {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {regenerateOpen && (
+        <Modal title="Rebuild This Plan?" onClose={() => setRegenerateOpen(false)}>
+          <div className="flex flex-col gap-4">
+            <p className="text-xs leading-5 text-slate-600">
+              This rebuilds <span className="font-bold text-ink-950">{formatHumanDate(selectedDate)}</span> from
+              your current sessions, upcoming exams and weak topics.
+            </p>
+
+            {(() => {
+              // Measured against the endpoint rather than assumed: a rebuild
+              // leaves completed items completed, keeps a skip and its reason,
+              // and keeps pinned items. Only pending work is recalculated. The
+              // count is named so the reassurance is about this plan, not a
+              // general promise.
+              const items = plan?.items || []
+              const settled = items.filter((it) => (
+                it.status === ITEM_STATUS.COMPLETED || it.status === ITEM_STATUS.SKIPPED || it.is_pinned
+              )).length
+
+              if (!settled) {
+                return (
+                  <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">
+                    Nothing on this plan has been marked yet, so there is nothing to keep or lose.
+                  </p>
+                )
+              }
+
+              return (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5">
+                  <p className="text-xs font-bold text-emerald-900">
+                    Your progress is kept.
+                  </p>
+                  <p className="mt-1 text-[11px] leading-5 text-emerald-800">
+                    {settled} item{settled === 1 ? '' : 's'} you have already completed, skipped, or that
+                    your instructor pinned {settled === 1 ? 'stays' : 'stay'} exactly as {settled === 1 ? 'it is' : 'they are'}.
+                    Only the work still pending is recalculated.
+                  </p>
+                </div>
+              )
+            })()}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRegenerateOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={regenerating}
+                onClick={handleRegenerate}
+                className="rounded-xl bg-ink-900 px-5 py-2 text-xs font-bold text-white transition hover:bg-black disabled:opacity-50"
+              >
+                {regenerating ? 'Rebuilding…' : 'Rebuild Plan'}
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
 

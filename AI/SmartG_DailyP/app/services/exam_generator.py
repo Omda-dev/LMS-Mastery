@@ -121,19 +121,19 @@ def _build_question_prompts(ctx: ExamGenerationContext) -> tuple:
         "For coding questions, the tested programming concepts, language syntax, and methods must be grounded strictly in the provided content, "
         "while problem scenarios, function names, and unit test assertions are synthesized to test those exact concepts. "
         "Explore distinct conceptual angles, practical application scenarios, and varying difficulty nuances strictly matching the blueprint breakdown. "
+        "CRITICAL REQUIREMENT: Never formulate questions about administrative metadata, platform configuration, session run IDs, sequence numbers, group aims, or assessment types. All questions must exclusively evaluate the technical/academic concepts taught in the course. "
         "You must return ONLY a JSON object with a 'questions' array. Do not output markdown codeblocks outside JSON."
     )
 
     user_prompt = f"""## Educational Source Content (Strict Grounding)
-Course/Module: {scope_desc}{aim_clause}{rag_block}
-Session Run ID: {uuid.uuid4().hex[:8]}
+Course/Module: {scope_desc}{rag_block}
 
 ## Blueprint Requirements
-Generate exactly {ctx.total_questions} unique, creative questions strictly grounded in the content above with this breakdown:
+Generate exactly {ctx.total_questions} unique, creative questions strictly grounded in the technical educational content above with this breakdown:
 - MCQ questions: {ctx.mcq_count}
 - Coding questions: {ctx.coding_count}
 {diff_block}
-Ensure every question is directly verifiable against the provided educational content above. Do not rely on external facts.
+Ensure every question tests the student's mastery of the academic curriculum concepts above. Do not ask about session IDs, run IDs, assessment types, or metadata.
 
 ## Output Format
 Return strictly a JSON object:
@@ -208,7 +208,11 @@ class ExamGenerator:
             post_data = json.dumps(payload).encode("utf-8")
             request = urllib.request.Request(
                 url, data=post_data,
-                headers={"Content-Type": "application/json", "User-Agent": "MasteryLMS/ExamGenerator"},
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "MasteryLMS/ExamGenerator",
+                    "X-User-Id": getattr(settings, "QB_SERVICE_USER_ID", "instructor-1"),
+                },
                 method="POST"
             )
             with urllib.request.urlopen(request, timeout=2.5) as resp:
@@ -242,13 +246,25 @@ class ExamGenerator:
             result = GroqClient.generate_json(system_prompt, user_prompt, temperature=0.7)
             if isinstance(result, dict):
                 qs = result.get("questions") or result.get("items") or []
-                if qs:
-                    logger.info("[ExamGenerator] Groq returned %d questions", len(qs))
-                    return qs
-            elif isinstance(result, list) and result:
-                logger.info("[ExamGenerator] Groq returned %d questions (list)", len(result))
-                return result
-            logger.warning("[ExamGenerator] Groq returned unexpected format: %s", type(result))
+            elif isinstance(result, list):
+                qs = result
+            else:
+                qs = []
+
+            # Filter out any hallucinated administrative / metadata questions
+            banned_phrases = [
+                "assessment type", "session run id", "source assessment id",
+                "group aim", "learning session", "sequence #", "which session has sequence",
+                "which session id corresponds", "performance on exam"
+            ]
+            valid_qs = [
+                q for q in qs 
+                if not any(bp in (q.get("question_text") or q.get("content") or "").lower() for bp in banned_phrases)
+            ]
+            if valid_qs:
+                logger.info("[ExamGenerator] Groq returned %d valid curriculum questions (filtered from %d)", len(valid_qs), len(qs))
+                return valid_qs
+            logger.warning("[ExamGenerator] Groq returned unexpected or invalid questions: %s", type(result))
             return None
         except Exception as e:
             logger.warning("[ExamGenerator] Groq failed (%s); using DB fallback.", e)

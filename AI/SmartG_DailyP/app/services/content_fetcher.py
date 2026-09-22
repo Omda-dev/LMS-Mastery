@@ -372,13 +372,22 @@ class ContentFetcher:
         if not all_docs and module_ids:
             int_ids = []
             for mid in module_ids:
+                s = str(mid).strip()
                 try:
-                    int_ids.append(int(str(mid).strip()))
+                    int_ids.append(int(s))
                 except ValueError:
                     import re
-                    digits = re.findall(r'\d+', str(mid))
-                    if digits:
-                        int_ids.append(int(digits[0]))
+                    # If it's a UUID, look up the course name to extract numeric module number
+                    if len(s) == 36 and s.count("-") == 4:
+                        course = CurriculumResolver.get_course(s)
+                        if course and course.get("name"):
+                            digits = re.findall(r'\d+', course["name"])
+                            if digits:
+                                int_ids.append(int(digits[0]))
+                    else:
+                        digits = re.findall(r'\d+', s)
+                        if digits:
+                            int_ids.append(int(digits[0]))
             if int_ids:
                 try:
                     rows = execute_query("""

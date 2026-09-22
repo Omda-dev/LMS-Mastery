@@ -6,6 +6,7 @@ use App\Actions\Groups\CreateSmartGroup;
 use App\Actions\Groups\EvaluateSmartGroup;
 use App\Actions\Groups\MutateSmartGroupMembers;
 use App\Actions\Groups\PreviewSmartGroup;
+use App\Actions\Practice\PublishPracticeAssessment;
 use App\Enums\GroupStatus;
 use App\Enums\GroupType;
 use App\Http\Controllers\Controller;
@@ -27,6 +28,8 @@ use App\Enums\QuestionSource;
 use App\Enums\QuestionStatus;
 use App\Enums\QuestionType;
 use App\Enums\RoleEnum;
+use App\Exceptions\QuestionBankTargetException;
+use App\Services\AI\QuestionBankTargetResolver;
 use App\Services\AI\SmartGroupAiClient;
 use App\Services\Notifications\InAppNotificationService;
 use App\Services\SmartGroupRuleEvaluator;
@@ -111,6 +114,7 @@ class SmartGroupController extends Controller
                         'source' => 'instructor',
                         'created_by' => $request->user()->id,
                         'focus_topic_id' => $request->validated('topic_id'),
+                        'target_session_ids' => $request->validated('session_ids'),
                     ],
                     $ruleDefinition,
                 );
@@ -216,6 +220,9 @@ class SmartGroupController extends Controller
         }
         if ($request->has('topic_id')) {
             $group->focus_topic_id = $request->validated('topic_id');
+        }
+        if ($request->has('session_ids')) {
+            $group->target_session_ids = $request->validated('session_ids');
         }
 
         $group->save();
@@ -339,11 +346,17 @@ class SmartGroupController extends Controller
             ?? $request->validated('purpose')
             ?? "Targeted remediation on {$topic->name}";
 
+        try {
+            $target = $this->aiCurriculumTarget($topic);
+        } catch (QuestionBankTargetException $exception) {
+            return $this->error($this->unmappedTopicMessage($topic, $exception), 422);
+        }
+
         $aiPayload = [
             'assessment_type' => $request->validated('assessment_type') ?? 'Exam',
             'exam_id' => $request->validated('exam_id'),
-            'module_ids' => $moduleId ? [$moduleId] : [],
-            'session_ids' => $sessionIds,
+            'module_ids' => $moduleId ? [(string) $moduleId] : $target['module_ids'],
+            'session_ids' => $target['session_ids'],
             'group_aim' => $groupAim,
         ];
 
@@ -473,13 +486,22 @@ class SmartGroupController extends Controller
 
         $topic = $group->focusTopic;
         $topicId = $topic?->id;
-        $sessionIds = $topic ? $topic->sessionTopics()->pluck('course_session_id')->filter()->map(fn ($id) => (string) $id)->all() : [];
+
+        if (! $topic) {
+            return $this->error('This group has no focus topic, so there is nothing to build a practice exam from.', 422);
+        }
+
+        try {
+            $target = $this->aiCurriculumTarget($topic);
+        } catch (QuestionBankTargetException $exception) {
+            return $this->error($this->unmappedTopicMessage($topic, $exception), 422);
+        }
 
         $aiPayload = [
             'assessment_type' => $request->input('assessment_type', 'Exam'),
             'exam_id' => $request->input('exam_id'),
-            'module_ids' => [],
-            'session_ids' => $sessionIds,
+            'module_ids' => $target['module_ids'],
+            'session_ids' => $target['session_ids'],
             'group_aim' => $group->purpose ?? 'Remediation practice exam',
             'group_id' => (string) $group->id,
         ];
@@ -489,10 +511,28 @@ class SmartGroupController extends Controller
             return $this->error('The AI service is temporarily unavailable.', 502);
         }
 
-        $questions = $aiResponse['questions'] ?? [];
+        $rawQuestions = $aiResponse['questions'] ?? [];
+        $bannedKeywords = [
+            'assessment type', 'session run id', 'group aim', 'sequence #',
+            'learning session', 'which session has sequence', 'which session id corresponds',
+            'performance on exam',
+        ];
+
+        $questions = array_filter($rawQuestions, function ($q) use ($bannedKeywords) {
+            $text = strtolower($q['question_text'] ?? $q['content'] ?? '');
+            foreach ($bannedKeywords as $keyword) {
+                if (str_contains($text, $keyword)) {
+                    return false;
+                }
+            }
+            return true;
+        });
+
         $importedQuestions = [];
 
-        DB::transaction(function () use ($request, $group, $topicId, $aiResponse, $questions, &$importedQuestions) {
+        $assessmentId = null;
+
+        DB::transaction(function () use ($request, $group, $topic, $topicId, $aiResponse, $questions, &$importedQuestions, &$assessmentId) {
             foreach ($questions as $q) {
                 $rawType = strtolower((string) ($q['question_type'] ?? $q['type'] ?? 'single_choice'));
                 $type = match ($rawType) {
@@ -543,7 +583,7 @@ class SmartGroupController extends Controller
             }
 
             $practiceExamId = $aiResponse['practice_exam_id'] ?? (string) Str::uuid();
-            SmartGroupPracticeExam::updateOrCreate(
+            $exam = SmartGroupPracticeExam::updateOrCreate(
                 [
                     'group_id' => $group->id,
                     'practice_exam_id' => (string) $practiceExamId,
@@ -553,12 +593,90 @@ class SmartGroupController extends Controller
                     'status' => 'assigned',
                 ]
             );
+
+            // Attach the paper. The student's view reads its questions through
+            // this pivot, so an exam row on its own is handed to the group with
+            // nothing in it. Re-generating replaces the paper rather than
+            // appending to it, matching AiPracticeExamController.
+            $exam->questions()->sync(
+                collect($importedQuestions)
+                    ->values()
+                    ->mapWithKeys(fn (array $question, int $index) => [
+                        $question['id'] => ['position' => $index],
+                    ])
+                    ->all()
+            );
+
+            // The paper the group actually sits. Named for what it remediates,
+            // so a student looking at their assessments can tell which group
+            // and topic it came from.
+            $practiceAssessment = app(PublishPracticeAssessment::class)->handle(
+                title: "Smart Group — {$topic->name}",
+                questions: Question::query()->whereIn('id', array_column($importedQuestions, 'id'))->get(),
+                group: $group,
+                createdBy: $request->user()->id,
+            );
+
+            $exam->forceFill(['assessment_id' => $practiceAssessment?->id])->save();
+            $assessmentId = $practiceAssessment?->id;
         });
 
         return $this->success([
             'group_id' => $group->id,
+            'assessment_id' => $assessmentId ?? null,
             'imported_count' => count($importedQuestions),
             'questions' => $importedQuestions,
         ], 'Practice exam generated and assigned to Smart Group', 201);
+    }
+
+    /**
+     * The ids the AI service stores its curriculum under, for a Laravel topic.
+     *
+     * The service reads `modules`, `sessions_chatbot` and `documents`, which the
+     * ChatBot writes during ingestion under its own keys — module 1, session
+     * "1_1". Sending it our uuids matched nothing, so it retrieved no material
+     * and wrote questions about the only text it had left: the request itself
+     * ("What is the assessment type for the group's learning session?").
+     *
+     * QuestionBankTargetResolver already performs this translation for Question
+     * Bank generation and refuses to guess, so a topic it cannot place raises
+     * rather than silently producing a paper about nothing.
+     *
+     * Session ids are left to the module: an instructor's chosen sessions are
+     * our uuids, and narrowing the module's sessions to them would need a
+     * per-session mapping that does not exist yet.
+     *
+     * @return array{module_ids: list<string>, session_ids: list<string>}
+     *
+     * @throws QuestionBankTargetException
+     */
+    private function aiCurriculumTarget(Topic $topic): array
+    {
+        $target = app(QuestionBankTargetResolver::class)->forTopic($topic);
+
+        // An empty list means "the whole module" to the resolver, but to the
+        // service it means "no sessions": its material lookup returns nothing
+        // for an empty array and only its document lookup falls back to the
+        // module. Naming the module's sessions keeps both halves of retrieval.
+        $sessionIds = $target->sessionIds !== []
+            ? $target->sessionIds
+            : DB::table('sessions_chatbot')
+                ->where('module_id', (int) $target->moduleId)
+                ->orderBy('session_id')
+                ->pluck('session_id')
+                ->map(fn ($id) => (string) $id)
+                ->all();
+
+        return [
+            'module_ids' => [$target->moduleId],
+            'session_ids' => $sessionIds,
+        ];
+    }
+
+    private function unmappedTopicMessage(Topic $topic, QuestionBankTargetException $exception): string
+    {
+        return "\"{$topic->name}\" has no indexed AI material to build questions from"
+            .' — upload and index the material for it first.'
+            ." ({$exception->getMessage()})";
     }
 }
