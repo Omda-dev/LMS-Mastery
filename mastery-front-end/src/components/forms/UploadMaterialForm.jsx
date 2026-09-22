@@ -134,13 +134,15 @@ export const UploadMaterialForm = ({
   const diplomaLocked = Boolean(lockedDiplomaId)
   const taxonomyTopics = useMemo(
     () => topicGroups.flatMap((group) => (
-      (group.children || [])
-        .filter((topic) => String(topic.status || 'active').toLowerCase() !== 'retired')
-        .map((topic) => ({
-          id: String(topic.id),
-          name: topic.name,
-          groupName: group.name,
-        }))
+      String(group.status || '').toLowerCase() === 'retired'
+        ? []
+        : (group.children || [])
+          .filter((topic) => String(topic.status || 'active').toLowerCase() !== 'retired')
+          .map((topic) => ({
+            id: String(topic.id),
+            name: topic.name,
+            groupName: group.name,
+          }))
     )),
     [topicGroups],
   )
@@ -150,7 +152,7 @@ export const UploadMaterialForm = ({
   )
 
   // An instructor targets one or more groups when uploading a single file.
-  const instructorMultiGroup = isInstructor && mode === 'single'
+  const instructorMultiGroup = isInstructor && mode === 'single' && !taxonomyMode
   const myScopeGroups = useMemo(() => {
     if (!isInstructor || !diploma) return []
     const scopes = Array.isArray(user?.academic_scopes) ? user.academic_scopes : []
@@ -179,13 +181,13 @@ export const UploadMaterialForm = ({
   }, [open, isInstructor, diplomas.length, scopeDiplomaIds.length, onClose])
 
   useEffect(() => {
-    if (!open) return undefined
+    if (!open || taxonomyMode) return undefined
     let cancelled = false
     listAcademicGroups()
       .then((items) => { if (!cancelled) setRemoteGroups(Array.isArray(items) ? items : []) })
       .catch(() => { if (!cancelled) setRemoteGroups([]) })
     return () => { cancelled = true }
-  }, [open])
+  }, [open, taxonomyMode])
 
   const courseChoices = useMemo(() => {
     if (!useCourseScope || !diploma) return []
@@ -211,7 +213,7 @@ export const UploadMaterialForm = ({
     : []
   const instructorAutoGroup = instructorMultiGroup && instructorGroupOptions.length === 1 ? instructorGroupOptions[0] : null
   const showInstructorGroups = instructorMultiGroup && instructorGroupOptions.length > 1
-  const showSingleGroupSelect = !isAcademic && !instructorMultiGroup
+  const showSingleGroupSelect = !taxonomyMode && !isAcademic && !instructorMultiGroup
 
   const selectedGroupIds = isAcademic
     ? []
@@ -337,7 +339,9 @@ export const UploadMaterialForm = ({
     formData.append('diploma', selectedDiploma.name || selectedDiploma.title || '')
     formData.append('diploma_node_id', String(selectedDiploma.id))
 
-    selectedGroupIds.forEach((id) => formData.append('group_ids[]', String(id)))
+    if (!taxonomyMode) {
+      selectedGroupIds.forEach((id) => formData.append('group_ids[]', String(id)))
+    }
 
     if (selectedCourse?.id) {
       formData.append('course_node_id', String(selectedCourse.id))
@@ -438,12 +442,12 @@ export const UploadMaterialForm = ({
     : ''
 
   return (
-    <Modal title={step === 'confirm' ? (mode === 'single' ? 'Confirm material upload' : 'Confirm folder upload') : 'Upload Learning Material'} onClose={handleModalClose}>
+    <Modal title={step === 'confirm' ? (mode === 'single' ? 'Confirm material upload' : 'Confirm folder upload') : (taxonomyMode ? 'Upload topic material' : 'Upload Learning Material')} onClose={handleModalClose}>
       {step === 'form' ? (
         <form onSubmit={proceedToConfirm} className="space-y-4 bg-white">
           <p className="text-[11px] leading-4 text-slate-500">
             {taxonomyMode
-              ? 'Upload a file onto one of this diploma’s topics. The file is stored in the material library and indexed for AI.'
+              ? 'Choose an existing topic in this diploma, then upload a file onto it. This does not use the Learning materials session upload.'
               : 'Upload course content to store it in the material library and process it for AI-powered search and retrieval.'}
           </p>
           <fieldset disabled={submitting} className="contents">
@@ -493,7 +497,7 @@ export const UploadMaterialForm = ({
             <div className="block text-xs font-bold text-slate-700">
               Topic
               <div className="mt-1.5 max-h-56 space-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3">
-                {topicGroups.filter((group) => String(group.status || 'active').toLowerCase() !== 'retired').map((group) => {
+                {topicGroups.filter((group) => String(group.status || '').toLowerCase() !== 'retired').map((group) => {
                   const leafTopics = (group.children || []).filter((topic) => String(topic.status || 'active').toLowerCase() !== 'retired')
                   if (!leafTopics.length) return null
                   return (
@@ -511,7 +515,7 @@ export const UploadMaterialForm = ({
                   )
                 })}
               </div>
-              {!taxonomyTopics.length && <p className="mt-1.5 text-[11px] font-semibold text-amber-700">Add an active topic in this diploma before uploading material.</p>}
+              {!taxonomyTopics.length && <p className="mt-1.5 text-[11px] font-semibold text-amber-700">Add a topic in this diploma before uploading material.</p>}
               {selectedTopic && <p className="mt-1.5 text-[11px] font-semibold text-slate-500">This file will be tagged to <span className="text-ink-950">{selectedTopic.groupName} · {selectedTopic.name}</span>.</p>}
             </div>
           )}
@@ -570,7 +574,7 @@ export const UploadMaterialForm = ({
           {showSingleGroupSelect && diploma && !diplomaGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">This diploma has no groups yet. Create a group first, then upload.</p>}
           {instructorMultiGroup && instructorAutoGroup && <p className="text-[11px] font-semibold text-slate-500">Uploading to your group: <span className="text-ink-950">{instructorAutoGroup.name}</span></p>}
           {instructorMultiGroup && diploma && !instructorGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">No groups available on this diploma — the material will be uploaded without a group.</p>}
-          {isAcademic && diploma && <p className="text-[11px] font-semibold text-slate-500">This material will be available to every group in the diploma.</p>}
+          {!taxonomyMode && isAcademic && diploma && <p className="text-[11px] font-semibold text-slate-500">This material will be available to every group in the diploma.</p>}
 
           {mode === 'single' ? (
             <label className="block text-xs font-bold text-slate-700">

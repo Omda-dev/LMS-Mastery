@@ -7,10 +7,11 @@ const sortedIds = (values) => [...new Set(values.map(String))].sort()
 const groupLifecycle = (group) => {
   const status = String(group?.status || '').toLowerCase()
   if (status === 'end' || status === 'completed' || status === 'cancelled') return 'end'
+  if (status === 'upcoming' || status === 'start' || status === 'planned') return 'upcoming'
   return 'active'
 }
-const isGroupAssignable = (group) => groupLifecycle(group) === 'active'
-const ASSIGNABLE_GROUP_MESSAGE = 'Only active groups can be assigned.'
+const isGroupAssignable = (group) => groupLifecycle(group) !== 'end'
+const ASSIGNABLE_GROUP_MESSAGE = 'Only upcoming or active groups can be assigned.'
 
 export function mergeAcademicScope(user, saved, submitted, options = {}) {
   const fromApi = saved && typeof saved === 'object' && !Array.isArray(saved) && (saved.id || saved.email || saved.academic_scope) ? saved : {}
@@ -30,7 +31,7 @@ const ScopeSelect = ({ value, onChange, disabled, placeholder, emptyLabel, optio
   <label className={`relative ${width} shrink-0`}>
     <select value={value} disabled={disabled} aria-label={placeholder} onChange={onChange} className="h-9 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 pr-8 text-[12px] font-semibold text-ink-950 outline-none transition hover:border-slate-300 focus:border-mint-400 focus:bg-white focus:ring-4 focus:ring-teal-500/5 disabled:bg-slate-50 disabled:text-slate-400">
       <option value="">{options.length ? placeholder : emptyLabel}</option>
-      {options.map((item) => <option key={item.id} value={String(item.id)}>{item.name || item.title}</option>)}
+      {options.map((item) => <option key={item.id} value={String(item.id)}>{item.name || item.title}{String(item.status || '').toLowerCase() === 'upcoming' ? ' (Upcoming)' : ''}</option>)}
     </select>
     <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
   </label>

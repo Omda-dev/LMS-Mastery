@@ -25,8 +25,20 @@ class Settings(BaseSettings):
         return f"postgresql://{self.DB_USER}:{self.DB_PASSWORD}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
 
     # LLM Settings (Groq)
+    # Failover key pool: GROQ_API_KEY is tried first, then GROQ_API_KEY_1..N
+    # (keys from DIFFERENT Groq accounts give independent rate-limit budgets).
+    # GROQ_FALLBACK_MODELS: comma-separated models tried per key after GROQ_MODEL.
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
     GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    GROQ_FALLBACK_MODELS: str = os.getenv("GROQ_FALLBACK_MODELS", "")
+    GROQ_KEY_COOLDOWN_SECONDS: int = int(os.getenv("GROQ_KEY_COOLDOWN_SECONDS", "60"))
+
+    # Gemini failover layer (optional): all Groq key x model candidates are
+    # tried first, then Gemini. GEMINI_MODEL / GEMINI_FALLBACK_MODELS are
+    # comma-separated; when both are empty, available models are discovered
+    # from the Gemini API at pool startup.
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "")
+    GEMINI_FALLBACK_MODELS: str = os.getenv("GEMINI_FALLBACK_MODELS", "")
     GROQ_TEMPERATURE: float = float(os.getenv("GROQ_TEMPERATURE", "0.1"))
     GROQ_MAX_TOKENS: int = int(os.getenv("GROQ_MAX_TOKENS", "4096"))
     

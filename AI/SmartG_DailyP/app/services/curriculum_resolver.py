@@ -15,7 +15,8 @@ from app.database.connection import execute_query
 from app.database.queries import (
     SQL_GET_ASSESSMENT_BLUEPRINT,
     SQL_GET_ASSESSMENT_BLUEPRINT_ROWS,
-    SQL_GET_ASSESSMENT_BLUEPRINT_TYPE_COUNTS
+    SQL_GET_ASSESSMENT_BLUEPRINT_TYPE_COUNTS,
+    SQL_GET_MASTERY_GROUP
 )
 
 logger = logging.getLogger(__name__)
@@ -735,6 +736,17 @@ class CurriculumResolver:
         except Exception as e:
             logger.error("[CurriculumResolver] get_all_assessment_blueprints: %s", e)
             return []
+
+    # ── Mastery Groups ────────────────────────────────────────────────────────
+
+    @staticmethod
+    def get_mastery_group(group_id: str) -> Optional[Dict[str, Any]]:
+        try:
+            rows = execute_query(SQL_GET_MASTERY_GROUP, (str(group_id),))
+            return rows[0] if rows else None
+        except Exception as e:
+            logger.error("[CurriculumResolver] get_mastery_group: %s", e)
+            return None
 
     # ── Full Catalog ──────────────────────────────────────────────────────────
 

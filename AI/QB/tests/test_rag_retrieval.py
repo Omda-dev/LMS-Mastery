@@ -7,6 +7,7 @@ from app.services.rag_retrieval import (
 )
 from app.models.document import Document
 from app.models.question import Question, QuestionStatus
+import random
 
 def test_rag_context_retrieval(db_session, seed_data):
     # Test valid retrieval
@@ -100,3 +101,48 @@ def test_mmr_diversity_rerank():
     ids = [c["doc_id"] for c in reranked]
     assert "1" in ids
     assert "3" in ids
+
+
+# --- Scope-provenance & retrieval-randomization tests (appended) ---
+
+def test_mmr_seeded_rng_is_deterministic():
+    """Same seed -> same selection; unseeded rng or None also works."""
+    chunks = [
+        {"doc_id": f"d{i}", "session_id": "1_1", "source_file": f"deck{i}.pdf", "file_type": "pdf",
+         "content": f"Neural network training topic {i} with gradient descent and backpropagation details {i}"} for i in range(8)
+    ] + [
+        {"doc_id": f"c{i}", "session_id": "1_2", "source_file": f"lab{i}.ipynb", "file_type": "ipynb",
+         "content": f"Practical notebook exercise {i}: implement gradient descent loops"} for i in range(8)
+    ]
+    a = mmr_diversity_rerank(chunks, query="gradient descent", top_n=5, rng=random.Random(0))
+    b = mmr_diversity_rerank(chunks, query="gradient descent", top_n=5, rng=random.Random(0))
+    assert [c["doc_id"] for c in a] == [c["doc_id"] for c in b]
+
+def test_mmr_rng_seed_varies_selection():
+    """Different seeds may pick different seeds-of-selection (order exists, choice differs)."""
+    chunks = [
+        {"doc_id": f"d{i}", "session_id": "1_1", "source_file": f"deck{i}.pdf", "file_type": "pdf",
+         "content": f"Neural network training topic {i} with gradient descent and backpropagation details {i}"} for i in range(8)
+    ] + [
+        {"doc_id": f"c{i}", "session_id": "1_2", "source_file": f"lab{i}.ipynb", "file_type": "ipynb",
+         "content": f"Practical notebook exercise {i}: implement gradient descent loops"} for i in range(8)
+    ]
+    picks = set()
+    for s in range(6):
+        res = mmr_diversity_rerank(chunks, query="gradient descent", top_n=5, rng=random.Random(s))
+        picks.add(tuple(c["doc_id"] for c in res))
+    # Selection space is seeded -> multiple distinct orders across seeds
+    assert len(picks) > 1
+
+def test_mmr_no_rng_still_deterministic_legacy():
+    """rng=None keeps the legacy deterministic first-pick behavior."""
+    chunks = [
+        {"doc_id": f"d{i}", "session_id": "1_1", "source_file": f"deck{i}.pdf", "file_type": "pdf",
+         "content": f"Neural network training topic {i} with gradient descent and backpropagation details {i}"} for i in range(8)
+    ] + [
+        {"doc_id": f"c{i}", "session_id": "1_2", "source_file": f"lab{i}.ipynb", "file_type": "ipynb",
+         "content": f"Practical notebook exercise {i}: implement gradient descent loops"} for i in range(8)
+    ]
+    a = mmr_diversity_rerank(chunks, query="gradient descent", top_n=5)
+    b = mmr_diversity_rerank(chunks, query="gradient descent", top_n=5)
+    assert [c["doc_id"] for c in a] == [c["doc_id"] for c in b]

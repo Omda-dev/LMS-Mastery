@@ -3,7 +3,7 @@ import re
 import json
 import uuid
 import time
-import logging
+import logging  # noqa: F401  (kept for parity with sibling workflow modules)
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -11,9 +11,17 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.services.w3schools_scraper import get_or_scrape_coding_reference
 from app.services.embedding_service import embedding_service
+from app.services.mental_trace_verifier import (
+    verify_reference_solution,
+    build_correction_feedback,
+)
 from app.models.question import Question, QuestionStatus, QuestionAudit, QuestionEmbedding
 
 logger = logging.getLogger(__name__)
+
+# Self-heal budget: how many LLM regeneration attempts after the first draft
+# fails mental-trace verification.
+MAX_GENERATION_ATTEMPTS = 2
 
 class CodingProblemDraft(BaseModel):
     title: str = Field(..., description="Short descriptive title of the coding problem.")
@@ -26,16 +34,67 @@ class CodingProblemDraft(BaseModel):
     requirements: Optional[List[str]] = Field(default_factory=list, description="Technical and structural constraints.")
     rubric: Optional[Dict[str, Any]] = Field(None, description="Grading criteria for the coding task.")
 
-def _clean_json_str(text: str) -> str:
-    """Robustly cleans markdown code fences from JSON output."""
+def _clean_json_str(text: str) -> dict:
+    """
+    Robustly parses JSON responses from LLMs, aligned with the MCQ path's
+    _safe_parse_json: strips reasoning/thinking tokens (reasoning models burn
+    output tokens before the JSON), removes markdown fences, repairs unescaped
+    backslashes, normalizes Unicode spaces, and extracts the outermost JSON
+    object if wrapped in prose. Returns {} when nothing parseable remains.
+    """
+    if not text:
+        return {}
     c = text.strip()
+
+    # 1. Strip reasoning / thinking tokens from reasoning models (e.g. Qwen, DeepSeek)
+    c = re.sub(r'<think>.*?</think>', '', c, flags=re.DOTALL).strip()
+    if "<think>" in c:
+        # If closing tag was truncated by token limit, strip from <think> to end
+        c = re.sub(r'<think>.*$', '', c, flags=re.DOTALL).strip()
+
+    # 2. Strip markdown code fences
     if c.startswith("```json"):
         c = c[7:]
     elif c.startswith("```"):
         c = c[3:]
     if c.endswith("```"):
         c = c[:-3]
-    return c.strip()
+    c = c.strip()
+
+    # 3. Normalize Unicode spaces
+    c = c.replace("\u202f", " ").replace("\u00a0", " ")
+
+    # 4. Direct parse
+    try:
+        data = json.loads(c)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+
+    # 5. Repair unescaped backslashes (common in code strings inside JSON)
+    try:
+        repaired = re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', c)
+        data = json.loads(repaired)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+
+    # 6. Extract the outermost JSON object from surrounding prose
+    try:
+        start = c.find("{")
+        end = c.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            sub = c[start:end + 1]
+            sub_repaired = re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', sub)
+            data = json.loads(sub_repaired)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+
+    return {}
 
 def _get_deterministic_coding_fallback(topic: str, difficulty: str = "normal") -> CodingProblemDraft:
     """
@@ -161,14 +220,16 @@ def _prompt_llm_for_coding_problem(
     feedback_correction: Optional[str] = None
 ) -> Optional[CodingProblemDraft]:
     """
-    Calls the LLM (Groq API) to generate or self-heal a test-driven coding problem.
+    Calls the LLM (Groq API via the resilient key/model pool) to generate or
+    self-heal a test-driven coding problem. Failover across API keys and
+    models is handled transparently by the pool.
     """
-    if not settings.GROQ_API_KEY or os.getenv("APP_ENV") == "testing":
+    if os.getenv("APP_ENV") == "testing":
         return None
 
     try:
-        from groq import Groq
-        client = Groq(api_key=settings.GROQ_API_KEY)
+        from app.services.llm_pool import get_resilient_llm
+        llm = get_resilient_llm()
 
         w3_snippets = ""
         for idx, ex in enumerate(w3_reference.get("examples", [])[:3]):
@@ -178,7 +239,7 @@ def _prompt_llm_for_coding_problem(
             "You are a Principal Software Engineer and Technical Assessment Specialist.\n"
             "Your task is to design an industry-grade, test-driven Python coding problem based on programming patterns from W3Schools.\n\n"
             "MANDATORY ARCHITECTURAL RULES:\n"
-            "1. PURE FUNCTION CALL ARCHITECTURE: The solution MUST be a pure Python function. ABSOLUTELY NEVER use input() or print(). The solution will be evaluated in a sandbox by directly calling `function_name(*args)`.\n"
+            "1. PURE FUNCTION CALL ARCHITECTURE: The solution MUST be a pure Python function. ABSOLUTELY NEVER use input() or print(). The solution will be evaluated by directly calling `function_name(*args)`.\n"
             "2. CLEAN STARTER CODE: Provide clean starter code containing the exact function signature with Python type annotations and a concise docstring.\n"
             "3. PRODUCTION-GRADE REFERENCE SOLUTION: Provide complete, tested, bug-free Python code matching the exact function signature.\n"
             "4. DIVERSE & VERIFIABLE TEST CASES: Provide 4 to 6 test cases in 'test_cases'. Every test case MUST be a JSON object with:\n"
@@ -214,32 +275,39 @@ def _prompt_llm_for_coding_problem(
             )
         user_content += f"\nReturn strictly valid JSON matching this schema:\n{schema_hint}"
 
-        models = [settings.GROQ_MODEL, "openai/gpt-oss-120b", "qwen/qwen3.6-27b", "openai/gpt-oss-20b"]
-        models = list(dict.fromkeys([m for m in models if m]))
-
-        for model in models:
-            try:
-                completion = client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_content}
-                    ],
-                    temperature=0.1,
-                    max_tokens=1500
-                )
-                if completion and completion.choices:
-                    raw_json = _clean_json_str(completion.choices[0].message.content)
-                    data = json.loads(raw_json)
-                    return CodingProblemDraft(**data)
-            except Exception as e_m:
-                logger.warning("Groq coding generation notice with model %s: %s", model, e_m)
-                continue
-
-        return None
+        try:
+            completion = llm.chat_completion(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content}
+                ],
+                temperature=0.1,
+                max_tokens=4000
+            )
+            data = _clean_json_str(completion.choices[0].message.content)
+            if not data:
+                raise ValueError("LLM response contained no parseable JSON object")
+            return CodingProblemDraft(**data)
+        except Exception as e_m:
+            logger.warning("Groq coding generation failed after full pool failover: %s", e_m)
+            return None
     except Exception as e:
         logger.error("Error in LLM coding generation: %s", e)
         return None
+
+def _verify_draft(
+    draft: CodingProblemDraft,
+) -> Dict[str, Any]:
+    """
+    Runs mental-trace verification over a generated draft: an independent LLM
+    traces the reference solution on each test input WITHOUT seeing the claimed
+    expected outputs, and the predictions are compared to those claims.
+    """
+    return verify_reference_solution(
+        reference_solution=draft.reference_solution,
+        function_name=draft.function_name,
+        test_cases=draft.test_cases,
+    )
 
 def generate_verified_coding_questions(
     topic: str,
@@ -256,9 +324,14 @@ def generate_verified_coding_questions(
     End-to-End Dedicated Coding Generator:
     1. Scrapes W3Schools canonical patterns (cached in DB for < 5ms subsequent lookups).
     2. Synthesizes coding problem, starter code, solution, and test cases with LLM.
-    3. Executes Closed-Loop Sandbox Verification to ensure 100% test case pass rate.
-    4. Auto-corrects via self-healing loop if any test case fails.
-    5. Saves to PostgreSQL `question_bank` with `type='coding'` and vector embeddings.
+    3. Runs mental-trace verification: an independent LLM traces the reference
+       solution on each test input (blind to the claimed expected outputs) and
+       the predictions are compared against the claimed values.
+    4. Auto-corrects via self-healing loop: failed drafts are regenerated with
+       the concrete mismatches as feedback (MAX_GENERATION_ATTEMPTS total tries).
+    5. Falls back to the curated, pre-verified deterministic problem if the LLM
+       is unavailable or all attempts fail verification (flagged as such).
+    6. Saves to PostgreSQL `question_bank` with `type='coding'` and vector embeddings.
     """
     logger.info("Starting verified coding question generation for topic='%s', difficulty='%s'", topic, difficulty)
 
@@ -270,21 +343,49 @@ def generate_verified_coding_questions(
 
     for i in range(count):
         draft: Optional[CodingProblemDraft] = None
-        verification_passed = False
-        verification_report = {}
+        verification_report: Dict[str, Any] = {}
 
-        # 2. Attempt LLM generation or deterministic fallback
-        draft = _prompt_llm_for_coding_problem(
-            topic=topic,
-            difficulty=difficulty,
-            w3_reference=w3_reference,
-            feedback_correction=None
-        )
+        # 2. Attempt LLM generation with self-heal loop, then curated fallback
+        llm_attempts: List[Dict[str, Any]] = []
+        for attempt in range(MAX_GENERATION_ATTEMPTS):
+            draft = _prompt_llm_for_coding_problem(
+                topic=topic,
+                difficulty=difficulty,
+                w3_reference=w3_reference,
+                feedback_correction=None if attempt == 0 else build_correction_feedback(verification_report)
+            )
 
-        if not draft:
+            if not draft:
+                # LLM unavailable / unparseable — no point retrying the same path.
+                break
+
+            # 3. Mental-trace verification of the fresh draft
+            verification_report = _verify_draft(draft)
+            llm_attempts.append({
+                "attempt": attempt + 1,
+                "passed_tests": verification_report.get("passed_tests"),
+                "total_tests": verification_report.get("total_tests"),
+                "is_perfect": verification_report.get("is_perfect"),
+            })
+
+            if verification_report.get("is_perfect"):
+                break  # verified clean — accept this draft
+
+        fallback_used = False
+        if not draft or not verification_report.get("is_perfect"):
+            # LLM unreachable or verification never passed: ship the curated,
+            # pre-verified problem instead, and record that honestly.
             draft = _get_deterministic_coding_fallback(topic, difficulty)
+            fallback_used = True
+            verification_report = {
+                "is_perfect": True,
+                "passed_tests": len(draft.test_cases),
+                "total_tests": len(draft.test_cases),
+                "mode": "curated_fallback",
+                "failed_cases": [],
+            }
 
-        # 3. Prepare coding configuration object (pure AI assembly, zero code run)
+        # 4. Prepare coding configuration object
         coding_config = {
             "language": "python",
             "function_name": draft.function_name,
@@ -294,9 +395,13 @@ def generate_verified_coding_questions(
             "requirements": draft.requirements or [],
             "rubric": draft.rubric or {},
             "source_url": source_url,
-            "verified": True,
-            "passed_tests": len(draft.test_cases),
-            "total_tests": len(draft.test_cases)
+            "verified": bool(verification_report.get("is_perfect")),
+            "verification_mode": verification_report.get("mode"),
+            "passed_tests": verification_report.get("passed_tests", 0),
+            "total_tests": verification_report.get("total_tests", 0),
+            "mental_trace_verification": verification_report,
+            "generation_attempts": llm_attempts,
+            "fallback_used": fallback_used,
         }
 
         q_id = str(uuid.uuid4())
@@ -397,9 +502,11 @@ def generate_verified_coding_questions(
             "test_cases": draft.test_cases,
             "source_url": source_url,
             "sandbox_verification": {
-                "is_perfect": True,
-                "passed_tests": coding_config["passed_tests"],
-                "total_tests": coding_config["total_tests"]
+                "is_perfect": bool(verification_report.get("is_perfect")),
+                "passed_tests": verification_report.get("passed_tests", 0),
+                "total_tests": verification_report.get("total_tests", 0),
+                "mode": verification_report.get("mode"),
+                "fallback_used": fallback_used,
             }
         })
 

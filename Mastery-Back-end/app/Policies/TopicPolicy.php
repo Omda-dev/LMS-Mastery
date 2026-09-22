@@ -51,6 +51,11 @@ class TopicPolicy
         return $this->canManage($user);
     }
 
+    public function activate(User $user, Topic $topic): bool
+    {
+        return $this->canManage($user);
+    }
+
     public function reorder(User $user): bool
     {
         return $this->canManage($user);

@@ -1,10 +1,15 @@
 import os
 import re
+import random
 import logging
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import select, and_, cast, String
 
+# Scope contract: this module is QB's read-only lens on the ChatBot-owned
+# course-content tables (documents / modules / sessions_chatbot). It accesses
+# them exclusively through the raw-psycopg helpers in postgres_service —
+# never via ORM models (see the ownership contract in postgres_service.py).
 logger = logging.getLogger(__name__)
 
 from app.models.document import Document
@@ -56,23 +61,37 @@ def mmr_diversity_rerank(
     query: str,
     top_n: int = 25,
     lambda_param: float = 0.5,
-    is_coding: bool = False
+    is_coding: bool = False,
+    rng: Optional[random.Random] = None
 ) -> List[Dict[str, Any]]:
     """
     Applies Maximal Marginal Relevance (MMR) to select top_n diverse, non-redundant chunks.
     Prioritizes coding notebooks/files for coding questions, or lecture slide decks for theory questions.
+
+    Randomization: when `rng` is supplied (the workflow passes an unseeded
+    Random in development, Random(0) under APP_ENV=testing), the MMR seed pick
+    is drawn from the top-3 and exact-score ties are broken randomly — so
+    repeated generations draw different balanced contexts instead of the same
+    deterministic selection every run. With rng=None the behavior is fully
+    deterministic (legacy), which keeps direct test callers stable.
     """
     if len(chunks) <= top_n:
         if is_coding:
             return sorted(chunks, key=lambda c: (1 if _is_code_file(c) else 0), reverse=True)
         return sorted(chunks, key=lambda c: (1 if _is_slide_deck(c) else 0), reverse=True)
 
-    # 1. Compute query relevance score for all chunks with contextual boost
+    # 1. Compute query relevance score for all chunks with contextual boost.
+    # Term sets are tokenized ONCE per chunk and reused by the MMR loop
+    # (previously every candidate was re-tokenized against every selected
+    # chunk, O(n*k) redundant work).
+    SIMILARITY_WINDOW = 1200  # chars; 300 was small enough for near-duplicates to slip past
     q_terms = set(re.findall(r'\w+', query.lower()))
     scored_chunks = []
+    term_sets: List[set] = []
     for c in chunks:
-        text = c.get("content", "").lower()
-        c_terms = set(re.findall(r'\w+', text))
+        text = c.get("content", "")
+        c_terms = set(re.findall(r'\w+', text.lower()))
+        term_sets.append(c_terms)
         overlap = len(q_terms.intersection(c_terms))
         rel_score = overlap / (len(q_terms) + 1e-5) if q_terms else 1.0
         if is_coding and _is_code_file(c):
@@ -84,35 +103,41 @@ def mmr_diversity_rerank(
     # Sort candidates by relevance
     scored_chunks.sort(key=lambda x: x[1], reverse=True)
 
-    selected: List[Dict[str, Any]] = [scored_chunks[0][0]]
-    remaining = [x[0] for x in scored_chunks[1:]]
+    # Seed pick: random among the top few when rng is provided, else #1 (legacy)
+    seed_pool = min(3, len(scored_chunks))
+    seed_idx = rng.randrange(seed_pool) if (rng is not None and seed_pool > 1) else 0
+
+    selected: List[Dict[str, Any]] = [scored_chunks[seed_idx][0]]
+    selected_terms: List[set] = [term_sets[seed_idx]]
+    selected_prefixes: List[str] = [str(scored_chunks[seed_idx][0].get("content", ""))[:SIMILARITY_WINDOW]]
+    remaining = [
+        (scored_chunks[i][0], scored_chunks[i][1], term_sets[i], str(scored_chunks[i][0].get("content", ""))[:SIMILARITY_WINDOW])
+        for i in range(len(scored_chunks)) if i != seed_idx
+    ]
 
     while len(selected) < top_n and remaining:
         best_score = -float('inf')
-        best_candidate_idx = 0
+        best_indices: List[int] = [0]
 
-        for idx, cand in enumerate(remaining):
-            cand_text = cand.get("content", "")
-            cand_terms = set(re.findall(r'\w+', cand_text.lower()))
-            overlap = len(q_terms.intersection(cand_terms))
-            cand_rel = overlap / (len(q_terms) + 1e-5) if q_terms else 1.0
-            if is_coding and _is_code_file(cand):
-                cand_rel += 0.45
-            elif not is_coding and _is_slide_deck(cand):
-                cand_rel += 0.35
-
+        for idx, (cand, cand_rel, cand_terms, cand_prefix) in enumerate(remaining):
             max_sim = 0.0
-            for sel in selected:
-                sim = calculate_text_similarity(cand_text[:300], sel.get("content", "")[:300])
+            for sel_prefix in selected_prefixes:
+                sim = calculate_text_similarity(cand_prefix, sel_prefix)
                 if sim > max_sim:
                     max_sim = sim
 
             mmr_val = (lambda_param * cand_rel) - ((1.0 - lambda_param) * max_sim)
-            if mmr_val > best_score:
+            if mmr_val > best_score + 1e-9:
                 best_score = mmr_val
-                best_candidate_idx = idx
+                best_indices = [idx]
+            elif mmr_val >= best_score - 1e-9:
+                best_indices.append(idx)
 
-        selected.append(remaining.pop(best_candidate_idx))
+        pick_idx = rng.choice(best_indices) if (rng is not None and len(best_indices) > 1) else best_indices[0]
+        chosen = remaining.pop(pick_idx)
+        selected.append(chosen[0])
+        selected_terms.append(chosen[2])
+        selected_prefixes.append(chosen[3])
 
     return selected
 
@@ -123,13 +148,19 @@ def retrieve_course_content_scoped(
     session_ids: Optional[List[str]] = None,
     query: Optional[str] = None,
     top_k: int = 15,
-    is_coding: bool = False
+    is_coding: bool = False,
+    rng: Optional[random.Random] = None
 ) -> List[Dict[str, Any]]:
     """
     RAG content retrieval pipeline with strict scope filtering:
     1. Fetches from PostgreSQL documents table.
     2. Falls back to local database.
     3. Guarantees balanced representation across all selected sessions.
+
+    `rng` controls MMR randomization: None (default) keeps the fully
+    deterministic legacy selection; callers pass an unseeded random.Random in
+    development (varied context -> varied questions between runs) and a seeded
+    random.Random(0) under APP_ENV=testing for reproducible tests.
     """
     enriched_query = rewrite_search_query(query, module_name=f"Module {module_id}")
     candidates: List[Dict[str, Any]] = []
@@ -187,8 +218,11 @@ def retrieve_course_content_scoped(
             db.rollback()
             logger.info("Local database fallback notice in retrieve_course_content_scoped: %s", e)
 
-    # Apply MMR diversity selection
-    return mmr_diversity_rerank(candidates, query=enriched_query, top_n=top_k, is_coding=is_coding)
+    # Apply MMR diversity selection (randomized in non-testing environments —
+    # deterministic under APP_ENV=testing and for direct legacy callers)
+    if rng is None and os.getenv("APP_ENV") != "testing":
+        rng = random.Random()
+    return mmr_diversity_rerank(candidates, query=enriched_query, top_n=top_k, is_coding=is_coding, rng=rng)
 
 def retrieve_question_bank_scoped(
     db: Session,

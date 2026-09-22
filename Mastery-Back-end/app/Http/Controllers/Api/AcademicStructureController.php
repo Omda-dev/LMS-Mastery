@@ -333,6 +333,7 @@ class AcademicStructureController extends Controller
                 'status' => Group::normalizeLifecycleStatus($group->status),
                 'diploma_id' => $diploma->id,
                 'diploma_node_id' => $diploma->id,
+                'created_at' => $group->created_at?->toISOString(),
             ]);
         $courses = $diploma->children->where('level', 'course')
             ->sortBy('created_at')

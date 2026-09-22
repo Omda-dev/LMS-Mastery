@@ -6,6 +6,27 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "version": "1.0.0"
   },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "var now = new Date();",
+          "var tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);",
+          "var dateStr = tomorrow.toISOString().split('T')[0];",
+          "if (!pm.environment.get('ai_plan_date')) {",
+          "    pm.environment.set('ai_plan_date', dateStr);",
+          "}",
+          "if (!pm.environment.get('target_date')) {",
+          "    pm.environment.set('target_date', dateStr);",
+          "}",
+          "pm.environment.set('correlation_id', 'postman-' + now.getTime() + '-' + Math.random().toString(36).substring(2, 8));",
+          "pm.environment.set('ai_question_id', 'q_dyn_' + now.getTime());"
+        ]
+      }
+    }
+  ],
   "item": [
     {
       "name": "01 - Smart Groups - Setup / Authentication",
@@ -1842,10 +1863,10 @@
       ]
     },
     {
-      "name": "11 - Smart Groups & Daily Plan - AI Integration",
+      "name": "11 - Smart Groups & Daily Plan - Laravel-Mediated AI (Zero Machine Tokens)",
       "item": [
         {
-          "name": "11.1 - Propose AI Smart Group",
+          "name": "11.1 - Generate AI Smart Group (Instructor Sanctum Token)",
           "request": {
             "method": "POST",
             "header": [
@@ -1859,23 +1880,24 @@
               },
               {
                 "key": "Authorization",
-                "value": "Bearer {{ai_token}}"
+                "value": "Bearer {{instructor_token}}"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/ai/smart-groups",
+              "raw": "{{base_url}}/api/instructor/smart-groups/generate-ai",
               "host": [
                 "{{base_url}}"
               ],
               "path": [
                 "api",
-                "ai",
-                "smart-groups"
+                "instructor",
+                "smart-groups",
+                "generate-ai"
               ]
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"AI Postman Smart Group\",\n  \"purpose\": \"Targeted remediation for Postman verification\",\n  \"operator\": \"AND\",\n  \"conditions\": [\n    {\n      \"field\": \"attempt_count\",\n      \"operator\": \">=\",\n      \"value\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"name\": \"Postman AI Smart Group\",\n  \"topic_id\": \"{{topic_id}}\",\n  \"module_id\": \"{{module_id}}\",\n  \"session_id\": \"{{session_id}}\",\n  \"aim\": \"Targeted remediation for Postman verification\",\n  \"min_students\": 1,\n  \"max_students\": 10,\n  \"question_count\": 3\n}"
             }
           },
           "event": [
@@ -1884,12 +1906,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Status code is 201 or 409\", function () { pm.expect(pm.response.code).to.be.oneOf([201, 409]); });",
+                  "pm.test(\"Status code is 201\", function () { pm.response.to.have.status(201); });",
                   "var json = pm.response.json();",
-                  "if (json.data && json.data.id) {",
-                  "    pm.environment.set(\"ai_smart_group_id\", json.data.id);",
-                  "} else if (json.errors && json.errors.group_id) {",
-                  "    pm.environment.set(\"ai_smart_group_id\", json.errors.group_id);",
+                  "if (json.data && json.data.group && json.data.group.id) {",
+                  "    pm.environment.set(\"ai_smart_group_id\", json.data.group.id);",
                   "}"
                 ]
               }
@@ -1897,7 +1917,7 @@
           ]
         },
         {
-          "name": "11.2 - Submit AI Practice Exam Linked to Smart Group",
+          "name": "11.2 - Generate AI Practice Exam Linked to Smart Group (Instructor Sanctum Token)",
           "request": {
             "method": "POST",
             "header": [
@@ -1911,23 +1931,25 @@
               },
               {
                 "key": "Authorization",
-                "value": "Bearer {{ai_token}}"
+                "value": "Bearer {{instructor_token}}"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/ai/practice-exams",
+              "raw": "{{base_url}}/api/instructor/smart-groups/{{ai_smart_group_id}}/generate-practice-exam",
               "host": [
                 "{{base_url}}"
               ],
               "path": [
                 "api",
-                "ai",
-                "practice-exams"
+                "instructor",
+                "smart-groups",
+                "{{ai_smart_group_id}}",
+                "generate-practice-exam"
               ]
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"group_id\": \"{{ai_smart_group_id}}\",\n  \"practice_exam_id\": \"pe_postman_exam_001\",\n  \"group_aim\": \"Postman smart group practice\",\n  \"questions\": [\n    {\n      \"id\": \"pe_q_postman_01\",\n      \"question_text\": \"What is 2 + 2 in computer arithmetic?\",\n      \"type\": \"single_choice\",\n      \"difficulty\": \"easy\",\n      \"options\": [\n        \"3\",\n        \"4\",\n        \"5\"\n      ],\n      \"correct_answer\": \"4\"\n    }\n  ]\n}"
+              "raw": "{\n  \"topic_id\": \"{{topic_id}}\",\n  \"aim\": \"Postman smart group practice\",\n  \"question_count\": 3\n}"
             }
           },
           "event": [
@@ -1938,154 +1960,14 @@
                 "exec": [
                   "pm.test(\"Status code is 201\", function () { pm.response.to.have.status(201); });",
                   "var json = pm.response.json();",
-                  "pm.expect(json.data.imported_count).to.be.at.least(1);"
+                  "pm.expect(json.data.questions_count).to.be.at.least(1);"
                 ]
               }
             }
           ]
         },
         {
-          "name": "11.3 - Submit AI Daily Plan",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Accept",
-                "value": "application/json"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              },
-              {
-                "key": "Authorization",
-                "value": "Bearer {{ai_token}}"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/ai/daily-plans",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "ai",
-                "daily-plans"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"student_id\": \"{{student_id}}\",\n  \"plan_date\": \"{{ai_plan_date}}\",\n  \"capacity_minutes\": 120,\n  \"items\": [\n    {\n      \"title\": \"Study Session 1\",\n      \"activity_type\": \"study_session\",\n      \"estimated_minutes\": 60,\n      \"priority\": 1\n    }\n  ]\n}"
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 201\", function () { pm.response.to.have.status(201); });",
-                  "var json = pm.response.json();",
-                  "pm.expect(json.data.items_count).to.be.at.least(1);"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "11.4 - AI Negative: Missing student_id Rejection",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Accept",
-                "value": "application/json"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              },
-              {
-                "key": "Authorization",
-                "value": "Bearer {{ai_token}}"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/ai/daily-plans",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "ai",
-                "daily-plans"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"plan_date\": \"{{ai_plan_date}}\"\n}"
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 422 for missing student_id\", function () { pm.response.to.have.status(422); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "11.5 - AI Negative: Unresolvable Session Identifier Rejection",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Accept",
-                "value": "application/json"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              },
-              {
-                "key": "Authorization",
-                "value": "Bearer {{ai_token}}"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/ai/daily-plans",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "ai",
-                "daily-plans"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"student_id\": \"{{student_id}}\",\n  \"plan_date\": \"{{ai_plan_date}}\",\n  \"items\": [\n    {\n      \"session_id\": \"invalid_session_code_xyz\",\n      \"estimated_minutes\": 30\n    }\n  ]\n}"
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 422 for unresolvable session\", function () { pm.response.to.have.status(422); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "11.6 - AI Negative: Token Without Ability Rejection",
+          "name": "11.3 - Generate AI Daily Plan (Student Sanctum Token)",
           "request": {
             "method": "POST",
             "header": [
@@ -2103,19 +1985,20 @@
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/ai/daily-plans",
+              "raw": "{{base_url}}/api/student/daily-plan/generate",
               "host": [
                 "{{base_url}}"
               ],
               "path": [
                 "api",
-                "ai",
-                "daily-plans"
+                "student",
+                "daily-plan",
+                "generate"
               ]
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"student_id\": \"{{student_id}}\",\n  \"plan_date\": \"{{ai_plan_date}}\"\n}"
+              "raw": "{\n  \"plan_date\": \"{{ai_plan_date}}\",\n  \"force\": true\n}"
             }
           },
           "event": [
@@ -2124,14 +2007,57 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Status code is 403 for token without ability\", function () { pm.response.to.have.status(403); });"
+                  "pm.test(\"Status code is 200 or 201\", function () { pm.expect(pm.response.code).to.be.oneOf([200, 201]); });"
                 ]
               }
             }
           ]
         },
         {
-          "name": "11.7 - AI Negative: Unresolvable Topic ID Rejection",
+          "name": "11.4 - AI Negative: Guest Unauthenticated Rejection (401)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/instructor/smart-groups/generate-ai",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "instructor",
+                "smart-groups",
+                "generate-ai"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Guest Attempt\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 401 for unauthenticated request\", function () { pm.response.to.have.status(401); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "11.5 - AI Negative: Student Role Forbidden on Instructor AI Route (403)",
           "request": {
             "method": "POST",
             "header": [
@@ -2145,7 +2071,92 @@
               },
               {
                 "key": "Authorization",
-                "value": "Bearer {{ai_token}}"
+                "value": "Bearer {{student_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/instructor/smart-groups/generate-ai",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "instructor",
+                "smart-groups",
+                "generate-ai"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Student Attempt\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 403 for unauthorized role\", function () { pm.response.to.have.status(403); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "11.6 - AI Negative: Decommissioned Callback Route Rejection (404)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/ai/smart-groups",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "ai",
+                "smart-groups"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Decommissioned Route Test\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 404 for decommissioned callback route\", function () { pm.response.to.have.status(404); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "11.7 - AI Negative: Decommissioned Practice Exam Route Rejection (404)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
               }
             ],
             "url": {
@@ -2161,7 +2172,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"questions\": [\n    {\n      \"id\": \"q_neg_topic\",\n      \"question_text\": \"Invalid topic question\",\n      \"topic_id\": \"00000000-0000-0000-0000-000000000099\"\n    }\n  ]\n}"
+              "raw": "{\n  \"questions\": []\n}"
             }
           },
           "event": [
@@ -2170,7 +2181,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Status code is 422 for unresolvable topic\", function () { pm.response.to.have.status(422); });"
+                  "pm.test(\"Status code is 404 for decommissioned practice exams route\", function () { pm.response.to.have.status(404); });"
                 ]
               }
             }
