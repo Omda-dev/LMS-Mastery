@@ -106,10 +106,19 @@ class DailyPlanValidator
                 }
                 $seenSessions[$sessionKey] = true;
 
-                // AI cannot invent session IDs: must exist in eligible context
+                // AI cannot invent session IDs: must exist in eligible context.
+                //
+                // An invented id costs the item its session, not its life. The
+                // planner's prompt carries a worked JSON example whose session_id
+                // is the literal "1", and the model copies it whenever it is not
+                // firmly grounded, so whole plans were being thrown away over a
+                // field the item did not need: everything below already knows how
+                // to anchor an item by topic alone. Dropping only the reference
+                // keeps a plan the student can act on, and an item that names no
+                // usable topic either is still refused further down.
                 if (! isset($eligibleSessionIds[$sessionKey])) {
-                    $errors[] = "Session ID '{$sessionId}' is not eligible or accessible for student {$student->id}.";
-                    continue;
+                    $errors[] = "Session ID '{$sessionId}' at index {$idx} is not eligible for student {$student->id}; kept the item anchored to its topic instead.";
+                    $sessionId = null;
                 }
             }
 
