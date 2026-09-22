@@ -68,7 +68,7 @@ export const notifyAcademicStructureChanged = () => {
   window.dispatchEvent(new CustomEvent('mastery:academic-structure'))
 }
 
-export const MATERIAL_INDEX_TIMEOUT_MS = 300000
+export const MATERIAL_INDEX_TIMEOUT_MS = 600000
 
 export const uploadMaterial = (formData, options = {}) => apiUpload(portalPaths.materialsUpload, formData, { timeoutMs: MATERIAL_INDEX_TIMEOUT_MS, ...options })
 

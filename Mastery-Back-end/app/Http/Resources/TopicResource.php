@@ -11,6 +11,11 @@ class TopicResource extends JsonResource
         return [
             'id' => $this->id,
             'diploma_node_id' => $this->diploma_node_id,
+            'academic_group_id' => $this->academic_group_id,
+            'academic_group_name' => $this->whenLoaded(
+                'academicGroup',
+                fn () => $this->academicGroup?->name,
+            ),
             'parent_topic_id' => $this->parent_topic_id,
             'name' => $this->name,
             'kind' => $this->kind,

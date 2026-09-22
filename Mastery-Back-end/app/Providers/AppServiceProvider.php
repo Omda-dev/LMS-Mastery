@@ -6,7 +6,9 @@ use App\Contracts\AI\AiGradingClientInterface;
 use App\Contracts\Chatbot\ChatbotClientInterface;
 use App\Contracts\Chatbot\EmbeddingClientInterface;
 use App\Contracts\CodeExecution\CodeExecutionProviderInterface;
+use App\Models\AcademicNode;
 use App\Models\User;
+use App\Observers\AcademicNodeObserver;
 use App\Observers\UserObserver;
 use App\Services\AI\HttpAiGradingClient;
 use App\Services\AI\NullAiGradingClient;
@@ -74,6 +76,7 @@ class AppServiceProvider extends ServiceProvider
         });
 
         User::observe(UserObserver::class);
+        AcademicNode::observe(AcademicNodeObserver::class);
 
         // Code V2 audit finding: these three explicit registrations were
         // exact duplicates of Laravel's own automatic event discovery

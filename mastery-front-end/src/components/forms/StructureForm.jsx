@@ -21,7 +21,7 @@ const SESSIONS_PER_COURSE = 2
 const buildDefaultCourses = () => Array.from({ length: COURSE_COUNT }, (_, courseIndex) => ({
   title: `Course ${courseIndex + 1}`,
   sessions: Array.from({ length: SESSIONS_PER_COURSE }, (_, sessionIndex) => ({
-    title: `Session ${courseIndex * SESSIONS_PER_COURSE + sessionIndex + 1}`,
+    title: `Session ${sessionIndex + 1}`,
   })),
 }))
 
@@ -131,6 +131,25 @@ export const StructureForm = ({ open, onClose, onCreated, existingDiplomas = [] 
     }
     if (coursePayload.some((course) => !course.sessions.length)) {
       setError('Each course needs at least one session.')
+      return
+    }
+    const duplicateCourse = coursePayload.find((course, index) => (
+      coursePayload.some((other, otherIndex) => otherIndex !== index && other.title.toLowerCase() === course.title.toLowerCase())
+    ))
+    if (duplicateCourse) {
+      setError(`A course named “${duplicateCourse.title}” already exists. Course names must be unique in this diploma.`)
+      return
+    }
+    const duplicateSession = coursePayload
+      .map((course) => {
+        const repeated = course.sessions.find((session, index) => (
+          course.sessions.some((other, otherIndex) => otherIndex !== index && other.title.toLowerCase() === session.title.toLowerCase())
+        ))
+        return repeated ? { course: course.title, session: repeated.title } : null
+      })
+      .find(Boolean)
+    if (duplicateSession) {
+      setError(`A session named “${duplicateSession.session}” already exists in “${duplicateSession.course}”. Session names only need to be unique inside the same course.`)
       return
     }
 

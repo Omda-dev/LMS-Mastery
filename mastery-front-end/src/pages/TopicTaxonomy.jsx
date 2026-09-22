@@ -126,9 +126,25 @@ export default function TopicTaxonomy({ pageParams }) {
     return academicGroups.find((group) => String(group.id) === String(academicGroupId))
   }
 
+  const linkedAcademicGroupId = (taxonomyGroup, targetDiplomaId = diplomaId) => {
+    if (taxonomyGroup?.academic_group_id) return String(taxonomyGroup.academic_group_id)
+    const diploma = diplomas.find((item) => String(item.id) === String(targetDiplomaId || taxonomyGroup?.diploma_node_id))
+    const academicGroups = diploma?.groups || diploma?.group_list || []
+    const match = academicGroups.find((item) => String(item.name || item.title || '').trim().toLowerCase() === String(taxonomyGroup?.name || '').trim().toLowerCase())
+    return match?.id ? String(match.id) : ''
+  }
+
+  const academicGroupNameFor = (taxonomyGroup) => {
+    if (taxonomyGroup?.academic_group_name) return taxonomyGroup.academic_group_name
+    const diploma = diplomas.find((item) => String(item.id) === String(taxonomyGroup?.diploma_node_id || diplomaId))
+    const academicGroups = diploma?.groups || diploma?.group_list || []
+    const match = academicGroups.find((item) => String(item.id) === linkedAcademicGroupId(taxonomyGroup))
+    return match?.name || match?.title || ''
+  }
+
   const resolveTaxonomyParent = async (targetDiplomaId, academicGroupId, groupTopicName) => {
-    const academicGroup = academicGroupFor(targetDiplomaId, academicGroupId)
-    if (!academicGroup?.id) throw new Error('Select a valid Academic Structure group.')
+    const academicGroup = academicGroupId ? academicGroupFor(targetDiplomaId, academicGroupId) : null
+    if (academicGroupId && !academicGroup?.id) throw new Error('Select a valid Academic Structure group.')
     const folderName = String(groupTopicName || '').trim()
     if (!folderName) throw new Error('Enter a group topic name.')
 
@@ -140,6 +156,9 @@ export default function TopicTaxonomy({ pageParams }) {
       if (String(existing.status || '').toLowerCase() === 'retired') {
         throw new Error(`A retired topic group named “${existing.name}” already exists. Reactivate it or choose another group topic.`)
       }
+      if (academicGroup?.id && String(existing.academic_group_id || '') !== String(academicGroup.id)) {
+        return updateTaxonomyItem(existing.id, { academic_group_id: academicGroup.id })
+      }
       return existing
     }
 
@@ -148,11 +167,42 @@ export default function TopicTaxonomy({ pageParams }) {
       kind: 'group',
       name: folderName,
       display_order: targetGroups.length,
+      ...(academicGroup?.id ? { academic_group_id: academicGroup.id } : {}),
     })
   }
 
-  const saveEditor = async ({ name, diploma_node_id, academic_group_id, group_topic_name, topic_names }) => {
+  const saveEditor = async ({ name, diploma_node_id, academic_group_id, group_topic_name, topic_names, topic_rows }) => {
     const targetDiplomaId = diploma_node_id || diplomaId
+    if (editor.item?.kind === 'group') {
+      const rows = Array.isArray(topic_rows) ? topic_rows : []
+      await runAction(async () => {
+        await updateTaxonomyItem(editor.item.id, {
+          name: group_topic_name || name,
+          academic_group_id: academic_group_id || null,
+        })
+        const existingById = new Map((editor.item.children || []).map((topic) => [String(topic.id), topic]))
+        const startOrder = (editor.item.children || []).length
+        let added = 0
+        for (const row of rows) {
+          if (row.id) {
+            const previous = existingById.get(String(row.id))
+            if (previous && previous.name !== row.name) {
+              await updateTaxonomyItem(row.id, { name: row.name })
+            }
+            continue
+          }
+          await createTaxonomyItem({
+            diploma_node_id: targetDiplomaId,
+            kind: 'topic',
+            name: row.name,
+            parent_topic_id: editor.item.id,
+            display_order: startOrder + added,
+          })
+          added += 1
+        }
+      }, 'Group topic updated.')
+      return
+    }
     if (editor.item) {
       await runAction(
         () => updateTaxonomyItem(editor.item.id, { name }),
@@ -281,7 +331,7 @@ export default function TopicTaxonomy({ pageParams }) {
 
       {!structure.loading && !diplomas.length && <Panel><EmptyState icon={BookOpen} title="No diploma available" description="Create the academic diploma structure before defining its Topic Taxonomy." /></Panel>}
       {!!diplomaId && loading && <DetailSkeleton />}
-      {!!diplomaId && !loading && !groups.length && <Panel><EmptyState icon={BookOpen} title="No topic groups yet" description={canManage ? 'Add a topic and pick (or create) an Academic Structure group for this diploma.' : 'The Academic Administrator has not created this taxonomy yet.'} /></Panel>}
+      {!!diplomaId && !loading && !groups.length && <Panel><EmptyState icon={BookOpen} title="No topic groups yet" description={canManage ? 'Add a topic and enter a group topic name. Academic Structure group is optional.' : 'The Academic Administrator has not created this taxonomy yet.'} /></Panel>}
       {!!groups.length && <div className={`space-y-4 ${busy ? 'pointer-events-none opacity-70' : ''}`}>{groups.map((group, index) => (
         <TopicGroupCard
           key={group.id}
@@ -290,12 +340,21 @@ export default function TopicTaxonomy({ pageParams }) {
           total={groups.length}
           canManage={canManage}
           onAddTopic={() => {
-            const diploma = diplomas.find((item) => String(item.id) === String(diplomaId))
-            const academicGroups = diploma?.groups || diploma?.group_list || []
-            const match = academicGroups.find((item) => String(item.name || item.title || '').trim().toLowerCase() === String(group.name || '').trim().toLowerCase())
-            setEditor({ kind: 'topic', diplomaId, parentId: group.id, academicGroupId: match?.id, groupTopicName: group.name })
+            setEditor({
+              kind: 'topic',
+              diplomaId,
+              parentId: group.id,
+              academicGroupId: linkedAcademicGroupId(group),
+              groupTopicName: group.name,
+            })
           }}
-          onEdit={(item) => setEditor({ kind: item.kind, item, parentId: item.parent_topic_id })}
+          onEdit={(item) => setEditor({
+            kind: item.kind,
+            item,
+            parentId: item.parent_topic_id,
+            academicGroupId: item.kind === 'group' ? linkedAcademicGroupId(item) : linkedAcademicGroupId(group),
+          })}
+          academicGroupName={academicGroupNameFor(group)}
           onDelete={removeItem}
           onToggleStatus={toggleStatus}
           onActivate={() => activateGroup(group)}

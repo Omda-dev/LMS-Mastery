@@ -16,6 +16,13 @@ CHATBOT_PORT = 8001
 QB_PORT = 8002
 SMARTG_PORT = 8003
 
+CHILD_ENV = {
+    **os.environ,
+    "PYTHONUNBUFFERED": "1",
+    "PYTHONIOENCODING": "utf-8",
+    "PYTHONUTF8": "1"
+}
+
 def is_port_in_use(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         return s.connect_ex(('127.0.0.1', port)) == 0
@@ -24,21 +31,24 @@ def start_chatbot():
     print(f'-> Launching ChatBot Service on http://127.0.0.1:{CHATBOT_PORT} ...')
     return subprocess.Popen(
         [PYTHON_EXE, '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', str(CHATBOT_PORT), '--reload'],
-        cwd=str(CHATBOT_DIR)
+        cwd=str(CHATBOT_DIR),
+        env=CHILD_ENV
     )
 
 def start_qb():
     print(f'-> Launching Question Bank (QB) on http://127.0.0.1:{QB_PORT} ...')
     return subprocess.Popen(
         [PYTHON_EXE, '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', str(QB_PORT), '--reload'],
-        cwd=str(QB_DIR)
+        cwd=str(QB_DIR),
+        env=CHILD_ENV
     )
 
 def start_smartg_dailyp():
     print(f'-> Launching Smart Group & Daily Plan on http://127.0.0.1:{SMARTG_PORT} ...')
     return subprocess.Popen(
         [PYTHON_EXE, 'main.py'],
-        cwd=str(SMARTG_DIR)
+        cwd=str(SMARTG_DIR),
+        env=CHILD_ENV
     )
 
 def main():

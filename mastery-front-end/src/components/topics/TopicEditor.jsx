@@ -15,9 +15,19 @@ const academicGroupsForDiploma = (diplomas, diplomaId) => {
   const diploma = (diplomas || []).find((item) => String(item.id) === String(diplomaId))
   return diploma?.groups || diploma?.group_list || []
 }
+const emptyTopicRow = () => ({ id: '', name: '' })
+const topicRowsFrom = (editor) => {
+  const item = editor?.item
+  if (item?.kind === 'group') {
+    const children = item.children || []
+    return children.length ? children.map((topic) => ({ id: String(topic.id), name: topic.name || '' })) : [emptyTopicRow()]
+  }
+  if (item?.kind === 'topic') return [{ id: String(item.id || ''), name: item.name || '' }]
+  return [emptyTopicRow()]
+}
 
 export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplomaId = '', onClose, onSave, onAcademicGroupCreated }) {
-  const [topicNames, setTopicNames] = useState([''])
+  const [topicRows, setTopicRows] = useState([emptyTopicRow()])
   const [groupTopicName, setGroupTopicName] = useState('')
   const [formDiplomaId, setFormDiplomaId] = useState('')
   const [academicGroupId, setAcademicGroupId] = useState('')
@@ -29,6 +39,10 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
 
   const isTopic = editor?.kind === 'topic'
   const isEditing = Boolean(editor?.item)
+  const isEditingGroup = isEditing && editor?.item?.kind === 'group'
+  const isEditingTopic = isEditing && isTopic
+  const showComposer = (!isEditing && isTopic) || isEditingGroup
+  const retiredGroup = String(editor?.item?.status || '').toLowerCase() === 'retired'
 
   const currentTaxonomyGroup = useMemo(() => {
     const parentId = editor?.item?.parent_topic_id || editor?.parentId
@@ -37,10 +51,10 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
   }, [editor, taxonomyGroups])
 
   useEffect(() => {
-    setTopicNames(editor?.item?.kind === 'group' ? [''] : [editor?.item?.name || ''])
+    setTopicRows(topicRowsFrom(editor))
     setGroupTopicName(editor?.item?.kind === 'group' ? (editor?.item?.name || '') : (editor?.groupTopicName || currentTaxonomyGroup?.name || ''))
     setFormDiplomaId(String(editor?.item?.diploma_node_id || editor?.diplomaId || diplomaId || ''))
-    setAcademicGroupId(String(editor?.academicGroupId || ''))
+    setAcademicGroupId(String(editor?.academicGroupId || editor?.item?.academic_group_id || ''))
     setAddingGroup(false)
     setNewGroupName('')
     setError('')
@@ -51,12 +65,15 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
     () => academicGroupsForDiploma(diplomas, formDiplomaId).filter((group) => !groupEnded(group)),
     [diplomas, formDiplomaId],
   )
+  const linkedAcademicGroup = selectableGroups.find((group) => String(group.id) === String(academicGroupId))
+    || academicGroupsForDiploma(diplomas, formDiplomaId).find((group) => String(group.id) === String(academicGroupId))
 
   useEffect(() => {
-    if (!isTopic || isEditing || !academicGroupId) return
+    if (isEditingTopic || !academicGroupId) return
     if (selectableGroups.some((group) => String(group.id) === String(academicGroupId))) return
+    if (linkedAcademicGroup) return
     setAcademicGroupId('')
-  }, [academicGroupId, isEditing, isTopic, selectableGroups])
+  }, [academicGroupId, isEditingTopic, linkedAcademicGroup, selectableGroups])
 
   if (!editor) return null
 
@@ -92,14 +109,15 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
 
   const submit = async (event) => {
     event.preventDefault()
-    const names = topicNames.map((item) => item.trim()).filter(Boolean)
+    const rows = topicRows.map((row) => ({ id: row.id, name: String(row.name || '').trim() }))
+    const namedRows = rows.filter((row) => row.name)
+    const names = namedRows.map((row) => row.name)
     const cleanGroupTopic = groupTopicName.trim()
     const duplicate = names.find((item, index) => names.some((other, otherIndex) => otherIndex !== index && other.toLowerCase() === item.toLowerCase()))
     if (!isEditing && !formDiplomaId) return setError('Select a diploma.')
-    if (isTopic && !isEditing && !academicGroupId) return setError('Select a group.')
-    if (isTopic && !isEditing && !cleanGroupTopic) return setError('Enter a group topic name.')
-    if (!isTopic && !cleanGroupTopic) return setError('Enter a group topic name.')
-    if (isTopic && !names.length) return setError('Enter at least one topic name.')
+    if (showComposer && !cleanGroupTopic) return setError('Enter a group topic name.')
+    if (isTopic && !namedRows.length) return setError('Enter at least one topic name.')
+    if (isEditingGroup && rows.some((row) => row.id && !row.name)) return setError('Existing topics cannot be blank. Remove is only for new rows.')
     if (duplicate) return setError(`“${duplicate}” is listed more than once.`)
     if (names.some((item) => item.length > 120) || cleanGroupTopic.length > 120) return setError('The name cannot exceed 120 characters.')
 
@@ -108,10 +126,11 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
     try {
       await onSave({
         name: isTopic ? names[0] : cleanGroupTopic,
-        topic_names: isTopic && !isEditing ? names : undefined,
-        group_topic_name: isTopic && !isEditing ? cleanGroupTopic : undefined,
+        topic_names: !isEditing && isTopic ? names : undefined,
+        topic_rows: isEditingGroup ? namedRows : undefined,
+        group_topic_name: showComposer ? cleanGroupTopic : undefined,
         diploma_node_id: formDiplomaId,
-        academic_group_id: isTopic && !isEditing ? academicGroupId : undefined,
+        academic_group_id: showComposer ? (academicGroupId || null) : undefined,
       })
       onClose()
     } catch (requestError) {
@@ -121,7 +140,7 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
   }
 
   const title = isEditing
-    ? `Edit ${isTopic ? 'topic' : 'topic group'}`
+    ? `Edit ${isTopic ? 'topic' : 'group topic'}`
     : 'Add topic'
 
   return (
@@ -140,14 +159,14 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
           </select>
         </label>
 
-        {isTopic && !isEditing && (
+        {showComposer && (
           <>
             <div>
               <div className="mb-1.5 flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-slate-700">Group</p>
+                <p className="text-xs font-bold text-slate-700">Group <span className="font-medium text-slate-400">(optional)</span></p>
                 <button
                   type="button"
-                  disabled={!formDiplomaId || submitting || creatingGroup}
+                  disabled={!formDiplomaId || submitting || creatingGroup || retiredGroup}
                   onClick={() => { setAddingGroup((open) => !open); setError('') }}
                   className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 disabled:opacity-50"
                 >
@@ -156,14 +175,21 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
               </div>
               <select
                 value={academicGroupId}
-                disabled={submitting || !formDiplomaId}
+                disabled={submitting || !formDiplomaId || retiredGroup}
                 onChange={(event) => setAcademicGroupId(event.target.value)}
                 className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 disabled:bg-slate-50"
               >
-                <option value="">{selectableGroups.length ? 'Select group' : 'No groups for this diploma'}</option>
+                <option value="">{selectableGroups.length ? 'Select group (optional)' : 'No groups for this diploma'}</option>
+                {linkedAcademicGroup && !selectableGroups.some((group) => String(group.id) === String(linkedAcademicGroup.id)) && (
+                  <option value={linkedAcademicGroup.id}>{groupName(linkedAcademicGroup)}</option>
+                )}
                 {selectableGroups.map((group) => <option key={group.id} value={group.id}>{groupName(group)}</option>)}
               </select>
-              <p className="mt-1 text-[10px] font-medium text-slate-400">Choose any existing Academic Structure group for this diploma.</p>
+              <p className="mt-1 text-[10px] font-medium text-slate-400">
+                {linkedAcademicGroup
+                  ? `Linked academic group: ${groupName(linkedAcademicGroup)}.`
+                  : 'Optional. Pick an Academic Structure group for this diploma, or leave empty.'}
+              </p>
               {addingGroup && (
                 <div className="mt-2 flex gap-2">
                   <input
@@ -195,23 +221,28 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
               <div className="mt-3">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <p className="text-xs font-bold text-slate-700">Topics</p>
-                  <button type="button" onClick={() => setTopicNames((current) => [...current, ''])} className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700">
+                  <button
+                    type="button"
+                    disabled={retiredGroup}
+                    onClick={() => setTopicRows((current) => [...current, emptyTopicRow()])}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 disabled:opacity-50"
+                  >
                     Add topic <Plus size={13} />
                   </button>
                 </div>
                 <div className="space-y-2">
-                  {topicNames.map((topicName, index) => (
-                    <div key={index} className="flex gap-2">
+                  {topicRows.map((row, index) => (
+                    <div key={row.id || `new-${index}`} className="flex gap-2">
                       <input
-                        autoFocus={index === 0}
+                        autoFocus={index === 0 && !isEditing}
                         maxLength={120}
-                        value={topicName}
-                        onChange={(event) => setTopicNames((current) => current.map((item, itemIndex) => itemIndex === index ? event.target.value : item))}
+                        value={row.name}
+                        onChange={(event) => setTopicRows((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item))}
                         placeholder={`Topic ${String(index + 1).padStart(2, '0')} name`}
                         className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-slate-400"
                       />
-                      {topicNames.length > 1 && (
-                        <button type="button" onClick={() => setTopicNames((current) => current.filter((_, itemIndex) => itemIndex !== index))} className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-slate-200 text-rose-600">
+                      {!row.id && topicRows.length > 1 && (
+                        <button type="button" onClick={() => setTopicRows((current) => current.filter((_, itemIndex) => itemIndex !== index))} className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-slate-200 text-rose-600">
                           <Trash2 size={14} />
                         </button>
                       )}
@@ -223,25 +254,24 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
           </>
         )}
 
-        {isEditing && isTopic && (
-          <label className="block text-xs font-bold text-slate-700">
-            Group topic
-            <input disabled value={currentTaxonomyGroup?.name || 'Current group topic'} className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500" />
-          </label>
-        )}
-
-        {(isEditing || !isTopic) && (
-          <label className="block text-xs font-bold text-slate-700">
-            {isTopic ? 'Topics' : 'Group topic'}
-            <input
-              autoFocus
-              maxLength={120}
-              value={isTopic ? (topicNames[0] || '') : groupTopicName}
-              onChange={(event) => (isTopic ? setTopicNames([event.target.value]) : setGroupTopicName(event.target.value))}
-              className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-slate-400"
-            />
-            <span className="mt-1 block text-[10px] font-medium text-slate-400">{(isTopic ? (topicNames[0] || '') : groupTopicName).length}/120 characters</span>
-          </label>
+        {isEditingTopic && (
+          <>
+            <label className="block text-xs font-bold text-slate-700">
+              Group topic
+              <input disabled value={currentTaxonomyGroup?.name || 'Current group topic'} className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500" />
+            </label>
+            <label className="block text-xs font-bold text-slate-700">
+              Topics
+              <input
+                autoFocus
+                maxLength={120}
+                value={topicRows[0]?.name || ''}
+                onChange={(event) => setTopicRows([{ ...topicRows[0], name: event.target.value }])}
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-slate-400"
+              />
+              <span className="mt-1 block text-[10px] font-medium text-slate-400">{(topicRows[0]?.name || '').length}/120 characters</span>
+            </label>
+          </>
         )}
 
         {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
