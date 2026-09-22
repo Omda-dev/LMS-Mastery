@@ -137,7 +137,21 @@ class DailyPlanGenerationService
                 $practiceSets = is_array($sets) ? $sets : [];
 
                 $validation = $this->validator->validate($aiPayload, $student, $date, $context);
-                if ($validation['valid'] && ! empty($validation['items'])) {
+
+                // The validator already dropped whatever it refused, so what is
+                // left is a clean plan even when something else was thrown out.
+                // Requiring the whole payload to be faultless meant one invented
+                // session id — which the planner emits often — took a perfectly
+                // good three-item day down with it, and the student got the
+                // one-item deterministic fallback instead.
+                if (! empty($validation['items'])) {
+                    if ($validation['errors'] !== []) {
+                        Log::info('DailyPlanGenerationService: kept the AI plan without the items it refused', [
+                            'kept' => count($validation['items']),
+                            'errors' => $validation['errors'],
+                        ]);
+                    }
+
                     $aiItems = [];
                     $accumulated = 0;
                     foreach ($validation['items'] as $it) {
@@ -153,9 +167,8 @@ class DailyPlanGenerationService
                     }
                     $selectedItems = $aiItems;
 
-                    // Only kept when the plan itself was kept: reasoning that
-                    // explains a discarded plan would describe work the student
-                    // never sees.
+                    // Kept alongside the items that survived, which is the plan
+                    // the student will actually see.
                     $rationale = trim((string) (
                         $aiPayload['ai_planning_rationale'] ?? $aiPayload['reasoning_summary'] ?? ''
                     ));
@@ -164,7 +177,7 @@ class DailyPlanGenerationService
                     $budgets = $aiPayload['priority_time_budgets'] ?? null;
                     $priorityBudgets = is_array($budgets) && $budgets !== [] ? $budgets : null;
                 } else {
-                    Log::warning('DailyPlanGenerationService: AI response invalid or exceeded capacity, using deterministic fallback', [
+                    Log::warning('DailyPlanGenerationService: nothing in the AI response survived validation, using deterministic fallback', [
                         'errors' => $validation['errors'],
                     ]);
                 }

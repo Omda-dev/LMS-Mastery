@@ -87,6 +87,14 @@ export const evaluateSmartGroup = async (groupId) =>
     method: 'POST',
   }))
 
+// Asks the AI for a practice paper on the group's focus topic and assigns it to
+// the group. The questions land as drafts, which the members read through the
+// smart-group practice routes rather than the general practice endpoints.
+export const generateSmartGroupPracticeExam = async (groupId) =>
+  unwrapData(await apiRequest(`/api/instructor/smart-groups/${groupId}/generate-practice-exam`, {
+    method: 'POST',
+  }))
+
 export const releaseAssessmentResults = async (assessmentId) =>
   unwrapData(await apiRequest(`/api/instructor/assessments/${assessmentId}/release-results`, {
     method: 'POST',
@@ -139,3 +147,15 @@ export const endGroupSession = async (groupId, sessionId) =>
     `/api/instructor/groups/${groupId}/sessions/${sessionId}/end`,
     { method: 'POST' },
   ))
+
+// What a session teaches. Mastery is measured per topic and the planner picks
+// work by topic, so a session with none is invisible to both: it can hold a
+// video and a full set of materials and still never appear in a study plan.
+export const listTopics = async () =>
+  unwrapItems(await apiRequest('/api/topics'))
+
+export const setSessionTopics = async (sessionId, topicIds) =>
+  unwrapRecord(await apiRequest(`/api/instructor/sessions/${sessionId}/topics`, {
+    method: 'PUT',
+    body: { topics: topicIds.map((id) => ({ topic_id: id, weight: 1 })) },
+  }))

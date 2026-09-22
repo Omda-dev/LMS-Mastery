@@ -20,8 +20,9 @@ export default function PracticePlayer({ pageParams }) {
   const userKey = profile.email || profile.name || 'student'
   const topicId = pageParams?.topic_id || pageParams?.topicId || ''
   const planId = pageParams?.plan_id || pageParams?.planId || ''
+  const groupId = pageParams?.group_id || pageParams?.groupId || ''
   const savedProgress = useMemo(() => readLearningProgress(userKey).practice, [userKey])
-  const { items: practiceQuestions, loading, error, reload } = useCollection(practicePath(topicId, planId))
+  const { items: practiceQuestions, loading, error, reload } = useCollection(practicePath(topicId, planId, groupId))
   const [current, setCurrent] = useState(savedProgress.current)
   const [answers, setAnswers] = useState(savedProgress.answers)
   const [revealed, setRevealed] = useState(savedProgress.revealed)

@@ -111,6 +111,7 @@ class SmartGroupController extends Controller
                         'source' => 'instructor',
                         'created_by' => $request->user()->id,
                         'focus_topic_id' => $request->validated('topic_id'),
+                        'target_session_ids' => $request->validated('session_ids'),
                     ],
                     $ruleDefinition,
                 );
@@ -216,6 +217,9 @@ class SmartGroupController extends Controller
         }
         if ($request->has('topic_id')) {
             $group->focus_topic_id = $request->validated('topic_id');
+        }
+        if ($request->has('session_ids')) {
+            $group->target_session_ids = $request->validated('session_ids');
         }
 
         $group->save();
@@ -473,12 +477,28 @@ class SmartGroupController extends Controller
 
         $topic = $group->focusTopic;
         $topicId = $topic?->id;
-        $sessionIds = $topic ? $topic->sessionTopics()->pluck('course_session_id')->filter()->map(fn ($id) => (string) $id)->all() : [];
+
+        // Use instructor-assigned sessions if available, otherwise fallback to topic's sessions
+        $sessionIds = ! empty($group->target_session_ids)
+            ? (array) $group->target_session_ids
+            : ($topic ? $topic->sessionTopics()->pluck('course_session_id')->filter()->map(fn ($id) => (string) $id)->all() : []);
+
+        // Resolve module numeric ID and UUID for strict content grounding
+        $moduleIds = [];
+        if ($topic) {
+            if (preg_match('/(?:module|mod)?\s*(\d+)/i', $topic->name, $matches)) {
+                $moduleIds[] = (string) $matches[1];
+            } elseif (preg_match('/\d+/', $topic->name, $matches)) {
+                $moduleIds[] = (string) $matches[0];
+            }
+            $moduleIds[] = (string) $topic->id;
+        }
+        $moduleIds = array_values(array_unique(array_filter($moduleIds)));
 
         $aiPayload = [
             'assessment_type' => $request->input('assessment_type', 'Exam'),
             'exam_id' => $request->input('exam_id'),
-            'module_ids' => [],
+            'module_ids' => $moduleIds,
             'session_ids' => $sessionIds,
             'group_aim' => $group->purpose ?? 'Remediation practice exam',
             'group_id' => (string) $group->id,
@@ -489,7 +509,23 @@ class SmartGroupController extends Controller
             return $this->error('The AI service is temporarily unavailable.', 502);
         }
 
-        $questions = $aiResponse['questions'] ?? [];
+        $rawQuestions = $aiResponse['questions'] ?? [];
+        $bannedKeywords = [
+            'assessment type', 'session run id', 'group aim', 'sequence #',
+            'learning session', 'which session has sequence', 'which session id corresponds',
+            'performance on exam',
+        ];
+
+        $questions = array_filter($rawQuestions, function ($q) use ($bannedKeywords) {
+            $text = strtolower($q['question_text'] ?? $q['content'] ?? '');
+            foreach ($bannedKeywords as $keyword) {
+                if (str_contains($text, $keyword)) {
+                    return false;
+                }
+            }
+            return true;
+        });
+
         $importedQuestions = [];
 
         DB::transaction(function () use ($request, $group, $topicId, $aiResponse, $questions, &$importedQuestions) {
@@ -543,7 +579,7 @@ class SmartGroupController extends Controller
             }
 
             $practiceExamId = $aiResponse['practice_exam_id'] ?? (string) Str::uuid();
-            SmartGroupPracticeExam::updateOrCreate(
+            $exam = SmartGroupPracticeExam::updateOrCreate(
                 [
                     'group_id' => $group->id,
                     'practice_exam_id' => (string) $practiceExamId,
@@ -552,6 +588,19 @@ class SmartGroupController extends Controller
                     'group_aim' => $group->purpose ?? 'Remediation practice exam',
                     'status' => 'assigned',
                 ]
+            );
+
+            // Attach the paper. The student's view reads its questions through
+            // this pivot, so an exam row on its own is handed to the group with
+            // nothing in it. Re-generating replaces the paper rather than
+            // appending to it, matching AiPracticeExamController.
+            $exam->questions()->sync(
+                collect($importedQuestions)
+                    ->values()
+                    ->mapWithKeys(fn (array $question, int $index) => [
+                        $question['id'] => ['position' => $index],
+                    ])
+                    ->all()
             );
         });
 

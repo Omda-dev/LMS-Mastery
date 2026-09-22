@@ -2,12 +2,15 @@
 
 namespace App\Http\Controllers\Api\Student;
 
+use App\Enums\GroupStatus;
 use App\Enums\QuestionSource;
 use App\Enums\QuestionStatus;
 use App\Enums\QuestionType;
 use App\Http\Controllers\Controller;
 use App\Models\DailyPlan;
+use App\Models\MasteryGroup;
 use App\Models\Question;
+use App\Models\SmartGroupPracticeExam;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -38,14 +41,15 @@ class PracticeQuestionController extends Controller
             ->limit(30)
             ->get();
 
-        // Questions the AI generated for this student's own plan come first.
+        // Questions the AI generated for this student's own plan or Smart Groups come first.
         // They are drafts, which the bank-wide rules above rightly refuse, so
-        // they are reached through their assignment to the plan instead — the
-        // same way a Smart Group's practice exam reaches its questions.
+        // they are reached through their assignment to the plan or group instead.
         $planQuestions = $this->planAssignedQuestions($request);
+        $groupQuestions = $this->smartGroupAssignedQuestions($request);
+        $allSpecial = $planQuestions->concat($groupQuestions->reject(fn ($q) => $planQuestions->contains('id', $q->id)));
 
-        $presented = $planQuestions
-            ->concat($questions->reject(fn (Question $q) => $planQuestions->contains('id', $q->id)))
+        $presented = $allSpecial
+            ->concat($questions->reject(fn (Question $q) => $allSpecial->contains('id', $q->id)))
             ->map(fn (Question $question) => $this->present($question))
             ->values();
 
@@ -108,10 +112,11 @@ class PracticeQuestionController extends Controller
     public function reveal(Request $request, Question $question): JsonResponse
     {
         $eligible = $this->practiceQuery()->whereKey($question->id)->first()
-            // Or a draft the AI generated for one of this student's own plans:
+            // Or a draft the AI generated for one of this student's own plans or Smart Groups:
             // index() can now serve those, so reveal has to recognise them too,
             // or checking an answer on one would 404.
-            ?? $this->planAssignedQuestions($request)->firstWhere('id', $question->id);
+            ?? $this->planAssignedQuestions($request)->firstWhere('id', $question->id)
+            ?? $this->smartGroupAssignedQuestions($request)->firstWhere('id', $question->id);
 
         abort_unless($eligible, 404);
 
@@ -122,6 +127,52 @@ class PracticeQuestionController extends Controller
             'answer' => array_search($correct, $eligible->options ?? [], true),
             'explanation' => $eligible->explanation,
         ], 'Practice answer revealed successfully');
+    }
+
+    /**
+     * Practice questions attached to one of this student's active Smart Groups.
+     *
+     * @return \Illuminate\Support\Collection<int, Question>
+     */
+    private function smartGroupAssignedQuestions(Request $request): Collection
+    {
+        $student = $request->user()?->resolveStudentProfile();
+        if (! $student) {
+            return collect();
+        }
+
+        $groupId = $request->query('group_id');
+        $topicId = $request->query('topic_id');
+
+        $groupQuery = MasteryGroup::query()
+            ->whereHas('smartGroupMemberships', fn ($q) => $q->where('student_id', $student->id))
+            ->where('status', GroupStatus::ACTIVE->value);
+
+        if ($groupId) {
+            $groupQuery->where('id', $groupId);
+        } elseif ($topicId) {
+            $groupQuery->where('focus_topic_id', $topicId);
+        }
+
+        $activeGroupIds = $groupQuery->pluck('id');
+        if ($activeGroupIds->isEmpty()) {
+            return collect();
+        }
+
+        $exams = SmartGroupPracticeExam::query()
+            ->whereIn('group_id', $activeGroupIds)
+            ->with(['questions' => fn ($q) => $q->where('type', QuestionType::SINGLE_CHOICE->value)
+                ->whereNotNull('content')
+                ->where('content', '!=', '')
+                ->whereNotNull('options')
+                ->when($topicId, fn ($tq) => $tq->where(
+                    fn ($sub) => $sub->where('questions.topic_id', $topicId)->orWhereNull('questions.topic_id')
+                ))
+                ->with('topic:id,name')
+            ])
+            ->get();
+
+        return $exams->flatMap(fn ($e) => $e->questions)->unique('id')->values();
     }
 
     private function practiceQuery(): Builder

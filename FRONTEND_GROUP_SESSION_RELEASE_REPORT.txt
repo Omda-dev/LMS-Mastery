@@ -1,0 +1,225 @@
+# FRONTEND COMPLETION REPORT
+# Group Isolation + Progressive Session Release
+# Branch: Ahmed-FullStack  |  8 local commits, NOT pushed
+
+
+## SCOPE
+
+Frontend only. 13 files, 1083 insertions, all under mastery-front-end/.
+No file in Mastery-B ack-end/ or AI/ was modified. Verified with
+`git diff --name-only` before every commit.
+
+
+## FILES MODIFIED
+
+ADDED (8)
+  src/api/learningPath.js
+  src/components/learning/LearningPathPanel.jsx
+  src/components/learning/SessionPlayerModal.jsx
+  src/components/learning/SessionVideo.jsx
+  src/components/learning/SessionAiPanel.jsx
+  src/components/learning/useVideoProgress.js
+  src/components/learning/htmlToText.js
+  src/pages/SessionRelease.jsx
+
+MODIFIED (5)
+  src/api/instructor.js
+  src/app/pageRegistry.js
+  src/components/layout/navigation.js
+  src/context/roleNavigation.js
+  src/pages/MyLearning.jsx
+
+
+## PATCH DETAIL
+
+FILE:        src/api/instructor.js
+CHANGE:      Added groupSessionsPath, getInstructorGroups, getGroupSessions,
+             endGroupSession.
+WHY:         Extend the existing instructor API module instead of adding a
+             second one.
+SECURITY:    Every path carries the group id. Authorisation stays server-side.
+PERFORMANCE: groupSessionsPath doubles as the SWR cache key, so dedup and
+             caching come for free.
+
+FILE:        src/pages/SessionRelease.jsx  (new)
+CHANGE:      Instructor screen: group picker, session table with status, and an
+             "End session" action.
+WHY:         No UI existed for these endpoints.
+SECURITY:    401/403/409/422/5xx each map to a plain sentence. No server detail
+             reaches the screen.
+PERFORMANCE: Registered with lazyDefault. A release revalidates only that
+             group's cache key.
+
+FILE:        src/api/learningPath.js  (new)
+CHANGE:      Student paths, response normalisation, error translation, and the
+             session AI call.
+WHY:         One place that knows the contract.
+SECURITY:    403 renders as "not available yet", not as a failure.
+PERFORMANCE: 60s timeout for AI instead of the 30s default.
+
+FILE:        src/components/learning/LearningPathPanel.jsx  (new)
+CHANGE:      Session list, progress summary, group switcher, checkpoint action.
+WHY:         Shows the student's own group state inside My Learning.
+SECURITY:    State comes from `availability` and `progress_status` only. No
+             unlock rule is computed locally. A locked session renders no
+             button at all.
+PERFORMANCE: SWR keyed on the group-scoped URL. Rows are memoised with stable
+             callbacks.
+
+FILE:        src/components/learning/SessionPlayerModal.jsx  (new)
+CHANGE:      Player modal, completion action, request cancellation.
+WHY:         Follows the project's existing modal pattern.
+SECURITY:    Completion is ref-guarded against a double POST.
+PERFORMANCE: Player and assistant are lazy-loaded into separate chunks.
+             Opening a session aborts the previous session's requests.
+
+FILE:        src/components/learning/SessionVideo.jsx  (new)
+CHANGE:      Provider-aware player. YouTube via the IFrame API, direct media
+             URLs via a <video> element, anything else falls back to a link.
+WHY:         YouTube gives no playback position from a plain iframe, and
+             position is required for resume.
+SECURITY:    rel="noopener", not "noreferrer".
+PERFORMANCE: YouTube's API is fetched only when a session is opened.
+
+FILE:        src/components/learning/useVideoProgress.js  (new)
+CHANGE:      Throttled progress reporting.
+WHY:         A playing video reports position several times a second.
+SECURITY:    A failed write never interrupts playback.
+PERFORMANCE: At most one write per 10s, plus one on end / close / tab hidden.
+             A position identical to the last written one is skipped.
+
+FILE:        src/components/learning/SessionAiPanel.jsx  (new)
+CHANGE:      Session-scoped assistant.
+WHY:         Spec section 14.
+SECURITY:    Answers render as text, never as HTML. Asking is ref-guarded.
+PERFORMANCE: Lazy-loaded.
+
+FILE:        src/components/learning/htmlToText.js  (new)
+CHANGE:      Converts the assistant's HTML replies to readable text.
+WHY:         The AI service replies in HTML, so tags were showing literally.
+SECURITY:    Drops script/style with their content. Output is only ever
+             rendered as text.
+PERFORMANCE: No new dependency.
+
+FILE:        src/pages/MyLearning.jsx
+CHANGE:      Renders <LearningPathPanel onNavigate={onNavigate} /> above
+             "Course content".
+WHY:         Requested placement: inside the existing page, not a new tab.
+
+FILES:       src/app/pageRegistry.js, src/context/roleNavigation.js,
+             src/components/layout/navigation.js
+CHANGE:      Register the instructor screen and its sidebar icon.
+PERFORMANCE: lazyDefault.
+
+
+## WHAT WAS COMPLETED
+
+Instructor
+  - Assigned group list
+  - Session table with instructor_status (not_started / in_progress / ended)
+  - "End session" release, idempotent, disabled while running
+  - Only the affected group's data is revalidated
+
+Student
+  - Learning path with locked / available / in progress / completed
+  - Session player with resume from the last watched position
+  - Throttled watch-progress reporting
+  - "Mark session complete"
+  - Checkpoint badge showing the required score, opening the existing
+    assessment flow
+  - Session-scoped assistant
+
+Shared
+  - Group id is part of every group-scoped cache key
+  - 401 / 403 / 409 / 422 / 5xx each handled with a plain sentence
+  - No frontend-derived unlock logic anywhere
+
+
+## PERFORMANCE IMPROVEMENTS
+
+  - Three separate lazy chunks: SessionRelease, SessionVideo, SessionAiPanel
+  - YouTube's API loads only when a session is actually opened
+  - Watch progress: one write per 10s instead of one per player tick
+  - Duplicate positions are not sent at all
+  - Opening a session aborts the previous session's in-flight requests
+  - Session rows memoised with stable callbacks
+
+
+## SECURITY IMPROVEMENTS
+
+  - No authorisation logic in the frontend; the backend remains authoritative
+  - Locked sessions expose no open button and no video details
+  - Playback goes through the dedicated video route, which re-checks access
+  - Assistant answers render as text, never as markup
+  - Double-submit guards on release, completion and asking
+  - Authentication and token handling untouched
+
+
+## TESTS
+
+  Test command:  npm run build
+  Result:        built in 4.57s
+  Passed:        build
+  Failed:        none
+
+  Test command:  htmlToText unit tests (bundled with the project's own
+                 esbuild, run under node)
+  Result:        12 passed, 0 failed
+  Covered:       tag stripping, block breaks, list bullets, entity decoding,
+                 arabic text, empty and null input, and that an
+                 "<img onerror> <script>" payload leaves no markup behind
+
+  Test command:  live API probe against the running app (authenticated as a
+                 real enrolled student, through the full middleware stack)
+  Result:
+    GET  /api/student/groups                          200
+    GET  .../learning-path                            200   keys match the UI
+    GET  .../sessions/{id}                            200
+    GET  .../sessions/{id}/video                      200
+    POST .../progress                                 200   position persisted
+    GET  .../learning-path        (foreign group)     403
+    GET  .../sessions/{id}        (foreign group)     403
+    POST .../progress             (foreign group)     403
+    POST .../complete             (foreign group)     403
+
+  NOT DONE: the 16 test cases in spec section 23. The project has no frontend
+  test framework — package.json defines only dev, build and preview, and there
+  is no vitest, jest or testing-library. Installing one would change
+  package.json and package-lock.json on a branch shared with other developers,
+  so it is being held for a team decision.
+
+
+## KNOWN ISSUES
+
+Within frontend scope
+  1. No unit tests (see above).
+  2. Not fully verified visually. The learning path panel was confirmed
+     working in the browser; the player, completion and assistant were
+     verified at the logic and contract level only.
+  3. GET .../current-position is not used. Deliberate: the learning path
+     response already carries everything that endpoint returns, and the
+     backend recomputes the whole path to answer it.
+
+Requires backend attention — not modified
+  See the separate notes file.
+
+
+## DEVIATIONS FROM THE SPEC
+
+The spec assumed a stack this project does not use. Each was adapted, not
+ignored:
+
+  1. Spec is written for TypeScript (.tsx, .ts, interfaces). This project is
+     plain JavaScript and JSX. Types are expressed as frozen constants and
+     comments.
+  2. Spec assumes React Query array keys such as ['group-sessions', groupId].
+     The project uses SWR, where the key is the URL — and the URL already
+     contains the group id, so the isolation requirement is satisfied
+     naturally.
+  3. Spec asks to run the existing frontend test suite. There is none.
+  4. Spec asks to preserve the existing CSP. There is none configured.
+  5. Spec models a session as having a title. course_sessions has no title
+     column; a session is identified by its `sequence`, so the UI shows
+     "Session 1", "Session 2".
+  6. Spec models access as access.is_available and a nested progress object.
+     The backend returns flat `availability` and `progress_status` strings.

@@ -7,6 +7,7 @@ import {
   groupSessionsPath,
 } from '../api/instructor'
 import { MATERIAL_LINK_REL, materialFileUrl } from '../api/materialLinks'
+import SessionTopics from '../components/sessions/SessionTopics'
 import { EmptyState, PageIntro, Panel, Pill, SectionHeader, TableSkeleton } from '../components/ui'
 import { useRemoteList } from './InstructorShared'
 
@@ -58,16 +59,18 @@ const releaseErrorMessage = (failure) => {
 // What this session hands the student: the video it plays and the files filed
 // against it. Shown so the instructor can see what is about to be released
 // before releasing it, rather than after a student asks.
-function SessionContent({ session }) {
+function SessionContent({ session, onTopicsSaved }) {
   const video = session.video
   const materials = Array.isArray(session.materials) ? session.materials : []
 
-  if (!video && !materials.length) {
-    return <p className="text-[11px] text-slate-400">Nothing attached to this session yet.</p>
-  }
-
   return (
     <div className="space-y-3">
+      <SessionTopics session={session} onSaved={onTopicsSaved} />
+
+      {!video && !materials.length && (
+        <p className="text-[11px] text-slate-400">No video or materials attached to this session yet.</p>
+      )}
+
       {video && (
         <div className="flex items-start gap-2.5">
           <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-600">
@@ -117,7 +120,7 @@ function SessionContent({ session }) {
   )
 }
 
-function SessionRow({ session, busy, expanded, onToggle, onRelease }) {
+function SessionRow({ session, busy, expanded, onToggle, onRelease, onTopicsSaved }) {
   const meta = STATUS_META[session.instructor_status] || STATUS_META.not_started
   const Icon = meta.icon
   const released = session.instructor_status === 'ended'
@@ -177,7 +180,7 @@ function SessionRow({ session, busy, expanded, onToggle, onRelease }) {
         <tr>
           <td colSpan={5} className="pb-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-              <SessionContent session={session} />
+              <SessionContent session={session} onTopicsSaved={onTopicsSaved} />
             </div>
           </td>
         </tr>
@@ -303,6 +306,7 @@ export default function SessionRelease() {
                       expanded={expandedId === session.id}
                       onToggle={() => setExpandedId((current) => (current === session.id ? '' : session.id))}
                       onRelease={release}
+                      onTopicsSaved={reload}
                     />
                   ))}
                 </tbody>

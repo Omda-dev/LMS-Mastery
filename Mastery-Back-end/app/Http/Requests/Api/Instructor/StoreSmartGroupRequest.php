@@ -36,6 +36,8 @@ class StoreSmartGroupRequest extends FormRequest
             'conditions.*.operator' => ['required_with:conditions', 'string'],
             'conditions.*.value' => ['nullable'],
             'conditions.*.topic_id' => ['nullable', 'string'],
+            'session_ids' => ['sometimes', 'nullable', 'array'],
+            'session_ids.*' => ['string'],
         ];
     }
 }

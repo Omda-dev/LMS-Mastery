@@ -20,6 +20,7 @@ class MasteryGroup extends Model
         'status',
         'source',
         'focus_topic_id',
+        'target_session_ids',
         'approval_note',
         'reviewed_by',
         'reviewed_at',
@@ -31,6 +32,7 @@ class MasteryGroup extends Model
             'type' => \App\Enums\GroupType::class,
             'status' => \App\Enums\GroupStatus::class,
             'reviewed_at' => 'datetime',
+            'target_session_ids' => 'array',
         ];
     }
 

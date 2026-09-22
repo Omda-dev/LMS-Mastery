@@ -91,7 +91,7 @@ class InstructorGroupSessionController extends Controller
             return $this->error('Forbidden. You do not manage this group.', 403);
         }
 
-        $sessions = $this->learningPathService->getCourseSessions($group);
+        $sessions = $this->learningPathService->getCourseSessions($group)->load('topics:id,name');
         $groupSessions = $group->groupSessions->keyBy('course_session_id');
 
         // Everything a session carries, fetched in three queries rather than
@@ -147,6 +147,13 @@ class InstructorGroupSessionController extends Controller
                     'mime_type' => $material->mime_type,
                     'size_bytes' => $material->size_bytes,
                     'status' => $material->status,
+                ])->values(),
+                // What this session teaches. Mastery is measured per topic and
+                // the planner picks work by topic, so a session with none is
+                // invisible to both however much content it carries.
+                'topics' => $session->topics->map(fn ($topic) => [
+                    'id' => $topic->id,
+                    'name' => $topic->name,
                 ])->values(),
             ];
         });

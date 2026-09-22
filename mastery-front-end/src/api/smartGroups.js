@@ -52,3 +52,8 @@ export const revealSmartGroupPracticeAnswer = async (examId, questionId) =>
   unwrapData(await apiRequest(
     `/api/student/smart-group-practice-exams/${examId}/questions/${questionId}/reveal`,
   ))
+
+export const toggleSmartGroupSessionComplete = async (groupId, sessionId) =>
+  unwrapData(await apiRequest(`/api/student/smart-groups/${groupId}/sessions/${sessionId}/complete`, {
+    method: 'POST',
+  }))

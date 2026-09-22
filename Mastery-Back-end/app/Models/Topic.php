@@ -137,9 +137,20 @@ class Topic extends Model
     {
         return $query->leafTopics()
             ->active()
-            ->whereHas('parentTopic', function (Builder $parent) {
-                $parent->where('kind', self::KIND_GROUP)
-                    ->where('status', self::STATUS_ACTIVE);
+            // A topic that sits under a group is operational only while that
+            // group is — that is what keeps upcoming curriculum out of the
+            // pickers. A topic with no group at all was never gated by one:
+            // AcademicModuleController creates a topic straight from an
+            // academic module and sets no parent, so demanding one hid every
+            // module-backed topic from /api/topics. That silently emptied the
+            // Smart Group focus-topic list and the Question Bank picker of the
+            // exact topics an exam had just been built on.
+            ->where(function (Builder $inner) {
+                $inner->whereNull('parent_topic_id')
+                    ->orWhereHas('parentTopic', function (Builder $parent) {
+                        $parent->where('kind', self::KIND_GROUP)
+                            ->where('status', self::STATUS_ACTIVE);
+                    });
             });
     }
 

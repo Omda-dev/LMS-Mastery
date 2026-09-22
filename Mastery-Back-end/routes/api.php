@@ -44,6 +44,7 @@ use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\PlatformSettingController;
 use App\Http\Controllers\Api\ProfileController as AccountProfileController;
 use App\Http\Controllers\Api\Student\PracticeQuestionController;
+use App\Http\Controllers\Api\Admin\InstructorScopeController;
 use App\Http\Controllers\Api\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Api\Instructor\InstructorGroupSessionController;
 use App\Http\Controllers\Api\Student\StudentLearningPathController;
@@ -117,8 +118,8 @@ Route::middleware([
     Route::get('/groups/{group}/sessions/{session}/video', [StudentLearningPathController::class, 'video'])->name('groups.sessions.video');
     Route::post('/groups/{group}/sessions/{session}/progress', [StudentLearningPathController::class, 'updateProgress'])->name('groups.sessions.progress');
     Route::post('/groups/{group}/sessions/{session}/complete', [StudentLearningPathController::class, 'completeSession'])->name('groups.sessions.complete');
-    Route::post('/groups/{group}/sessions/{session}/ai/ask', [StudentLearningPathController::class, 'askAi'])->name('groups.sessions.ai.ask');
     Route::get('/smart-groups', [StudentSmartGroupController::class, 'index'])->name('smart-groups.index');
+    Route::post('/smart-groups/{group}/sessions/{session}/complete', [StudentSmartGroupController::class, 'toggleSessionComplete'])->name('smart-groups.sessions.complete');
 
     // The practice papers an AI proposed for the student's Smart Groups. Held
     // apart from /practice/questions because these are authorised by group
@@ -326,6 +327,7 @@ Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::post('question-reviews/bulk-decide', [QuestionReviewController::class, 'bulkDecide']);
 
     Route::get('topics', [TopicController::class, 'index']);
+    Route::get('topics/{topic}/sessions', [TopicController::class, 'sessions']);
     Route::get('topics/taxonomy/{diploma}', [TopicController::class, 'taxonomy']);
     Route::post('topics', [TopicController::class, 'store']);
     Route::put('topics/reorder', [TopicController::class, 'reorder']);
@@ -398,4 +400,10 @@ Route::middleware([
     Route::delete('users/{user}', [AdminUserController::class, 'destroy'])->middleware('permission:users.delete');
     Route::get('scope-options', [AdminUserController::class, 'scopeOptions'])->middleware('permission:users.view');
     Route::put('users/{user}/academic-scope', [AdminUserController::class, 'updateAcademicScope'])->middleware('permission:users.update');
+
+    // Which courses an instructor teaches. Read everywhere scope is enforced,
+    // and until now written only by a seeder.
+    Route::get('instructor-scopes', [InstructorScopeController::class, 'index'])->middleware('permission:users.view');
+    Route::post('instructor-scopes', [InstructorScopeController::class, 'store'])->middleware('permission:users.update');
+    Route::delete('instructor-scopes/{instructorScope}', [InstructorScopeController::class, 'destroy'])->middleware('permission:users.update');
 });

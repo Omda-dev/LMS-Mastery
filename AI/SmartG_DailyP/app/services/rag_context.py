@@ -129,26 +129,18 @@ class RAGContextBuilder:
         assessment_embeddings = retrieved_data.get("assessment_embeddings", [])
 
         lines = [
-            f"Assessment Type: {assessment_type}",
-            f"Source Assessment ID: {assessment_id or 'None'}",
-            f"Group Aim: {group_aim or 'Targeted mastery remediation and practice'}",
-            "",
-            "### TARGET TOPICS & SESSIONS FROM DATABASE:"
+            "### TARGET TOPICS & SYLLABUS CONCEPTS:"
         ]
 
         for m_id in module_ids:
             t = topics.get(str(m_id))
             if t:
-                lines.append(f"- Module '{m_id}' ({t.get('name', '')}): {t.get('description', '')}")
-            else:
-                lines.append(f"- Module '{m_id}'")
+                lines.append(f"- Module: {t.get('name', '')} - {t.get('description', '')}")
 
         for s_id in session_ids:
             s = sessions.get(str(s_id))
-            if s:
-                lines.append(f"- Session '{s_id}' (Sequence #{s.get('sequence')}, Topic: {s.get('topic_name')})")
-            else:
-                lines.append(f"- Session '{s_id}'")
+            if s and s.get("topic_name"):
+                lines.append(f"- Session Focus Topic: {s.get('topic_name')}")
 
         if documents or materials:
             lines.append("\n### RELEVANT COURSE CONTENT CHUNKS:")

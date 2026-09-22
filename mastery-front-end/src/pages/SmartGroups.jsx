@@ -1,10 +1,11 @@
 import { CheckCircle2, ChevronDown, Layers3, Pencil, RefreshCw, Search, Sparkles, Trash2, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { listTopics } from '../api/assessmentCore'
+import { listTopics, listTopicSessions } from '../api/assessmentCore'
 import {
   createSmartGroup,
   deleteSmartGroup,
   evaluateSmartGroup,
+  generateSmartGroupPracticeExam,
   getGroupStudents,
   getInstructorGroups,
   getSmartGroup,
@@ -117,6 +118,10 @@ export function SmartGroups() {
   const [previewSignature, setPreviewSignature] = useState('')
 
   const [confirmEvaluate, setConfirmEvaluate] = useState(null)
+  // How many questions the last generation assigned, per group. The call is the
+  // only place that number is reported, and a paper of zero is the symptom an
+  // instructor needs to see rather than a silent success.
+  const [practiceResult, setPracticeResult] = useState({})
   const [expandedId, setExpandedId] = useState('')
   const [history, setHistory] = useState({})
   const [searchQuery, setSearchQuery] = useState('')
@@ -153,6 +158,25 @@ export function SmartGroups() {
 
     listTopics().then((data) => setTopics(Array.isArray(data) ? data : [])).catch(() => {})
   }, [])
+
+  const [topicSessions, setTopicSessions] = useState([])
+  const [selectedSessionIds, setSelectedSessionIds] = useState([])
+
+  useEffect(() => {
+    if (form.topic_id) {
+      listTopicSessions(form.topic_id).then((data) => {
+        const list = Array.isArray(data) ? data : []
+        setTopicSessions(list)
+        setSelectedSessionIds(list.map((s) => s.id))
+      }).catch(() => {
+        setTopicSessions([])
+        setSelectedSessionIds([])
+      })
+    } else {
+      setTopicSessions([])
+      setSelectedSessionIds([])
+    }
+  }, [form.topic_id])
 
   const handleGroupChange = async (groupId) => {
     setSelectedGroupId(groupId)
@@ -221,6 +245,8 @@ export function SmartGroups() {
     setPreviewSignature('')
     setSelectedGroupId('')
     setStudents(allStudents)
+    setSelectedSessionIds([])
+    setTopicSessions([])
   }
 
   const runPreview = async () => {
@@ -260,6 +286,7 @@ export function SmartGroups() {
       // topic_id is optional on the automatic path: the server copies it into any
       // condition that left one out, but a rule can also carry its own per topic.
       if (form.topic_id) body.topic_id = form.topic_id
+      if (selectedSessionIds.length) body.session_ids = selectedSessionIds
       if (automatic) Object.assign(body, rulePayload)
       else body.students = picked.map((p) => p.id)
 
@@ -369,6 +396,19 @@ export function SmartGroups() {
     }
   }
 
+  const runGeneratePractice = async (group) => {
+    setBusy(group.id)
+    setError('')
+    try {
+      const result = await generateSmartGroupPracticeExam(group.id)
+      setPracticeResult((current) => ({ ...current, [group.id]: Number(result?.imported_count ?? 0) }))
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   const pendingCount = items.filter((group) => group.status === 'pending_approval').length
   const automaticCount = items.filter((group) => (group.rules || []).length > 0).length
 
@@ -434,6 +474,43 @@ export function SmartGroups() {
                 {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name || topic.title || topic.id}</option>)}
               </select>
             </label>
+
+            {!!topicSessions.length && (
+              <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold text-teal-900">Assigned Remediation Sessions:</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSessionIds(
+                      selectedSessionIds.length === topicSessions.length ? [] : topicSessions.map((s) => s.id)
+                    )}
+                    className="text-[11px] font-bold text-teal-700 hover:underline"
+                  >
+                    {selectedSessionIds.length === topicSessions.length ? 'Clear all' : 'Select all'}
+                  </button>
+                </div>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {topicSessions.map((session) => (
+                    <label key={session.id} className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedSessionIds.includes(session.id)}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedSessionIds([...selectedSessionIds, session.id])
+                          } else {
+                            setSelectedSessionIds(selectedSessionIds.filter((id) => id !== session.id))
+                          }
+                        }}
+                        className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                      />
+                      <span>{session.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <label className="block text-xs font-bold text-slate-700">Support plan / reason<textarea rows={2} value={form.purpose} onChange={(event) => setForm((current) => ({ ...current, purpose: event.target.value }))} className={inputClass} /></label>
 
             {automatic ? (
@@ -554,6 +631,10 @@ export function SmartGroups() {
                 const sentence = activeRule ? describeRule(activeRule.rule_definition, topicName) : ''
                 const editable = group.status === 'pending_approval'
                 const canEvaluate = Boolean(activeRule) && group.status === 'active'
+                // The server builds the paper from the focus topic's sessions,
+                // so a group without one has nothing to generate against.
+                const canGeneratePractice = group.status === 'active' && Boolean(group.focus_topic?.id)
+                const practiceCount = practiceResult[group.id]
                 const runs = history[group.id]
                 return (
                   <div key={group.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -605,12 +686,23 @@ export function SmartGroups() {
                       {canEvaluate && (
                         <button disabled={busy === group.id} onClick={() => setConfirmEvaluate(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 px-3 py-2 text-[11px] font-bold text-violet-700 transition hover:bg-violet-50 disabled:opacity-50"><RefreshCw size={13} />{busy === group.id ? 'Re-evaluating…' : 'Re-evaluate'}</button>
                       )}
+                      {canGeneratePractice && (
+                        <button disabled={busy === group.id} onClick={() => runGeneratePractice(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-mint-300 px-3 py-2 text-[11px] font-bold text-mint-700 transition hover:bg-mint-50 disabled:opacity-50"><Sparkles size={13} />{busy === group.id ? 'Generating…' : 'Generate practice exam'}</button>
+                      )}
                       {activeRule && (
                         <button onClick={() => toggleHistory(group)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 transition hover:border-slate-300">
                           <ChevronDown size={13} className={`transition ${expandedId === group.id ? 'rotate-180' : ''}`} />Run history
                         </button>
                       )}
                     </div>
+
+                    {practiceCount !== undefined && (
+                      <p className={`mt-2 text-[11px] font-semibold ${practiceCount > 0 ? 'text-mint-700' : 'text-amber-700'}`}>
+                        {practiceCount > 0
+                          ? `${practiceCount} practice question(s) assigned to this group.`
+                          : 'The AI returned no questions. Check that the focus topic is linked to a session.'}
+                      </p>
+                    )}
 
                     {!editable && (
                       <p className="mt-2 text-[11px] font-semibold text-slate-400">

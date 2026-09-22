@@ -105,6 +105,42 @@ class TopicController extends Controller
         return $this->success(TopicResource::make($topic->fresh()), ucfirst($topic->kind).' updated successfully');
     }
 
+    public function sessions(Topic $topic): JsonResponse
+    {
+        Gate::authorize('viewAny', Topic::class);
+
+        $sessionTopics = $topic->sessionTopics()
+            ->with(['session'])
+            ->get();
+
+        $sessions = $sessionTopics->map(function ($st) {
+            $session = $st->session;
+            return [
+                'id' => $st->course_session_id,
+                'sequence' => $session?->sequence,
+                'name' => 'Session ' . ($session?->sequence ?? '?') . ($session?->crm_external_id ? " ({$session->crm_external_id})" : ''),
+                'crm_external_id' => $session?->crm_external_id,
+            ];
+        })->sortBy('sequence')->values();
+
+        if ($sessions->isEmpty() && $topic->diploma_node_id) {
+            $courseSessions = \App\Models\CourseSession::query()
+                ->where('course_id', $topic->diploma_node_id)
+                ->orWhereHas('course', fn ($q) => $q->where('academic_node_id', $topic->diploma_node_id))
+                ->orderBy('sequence')
+                ->get();
+
+            $sessions = $courseSessions->map(fn ($cs) => [
+                'id' => $cs->id,
+                'sequence' => $cs->sequence,
+                'name' => "Session {$cs->sequence}" . ($cs->crm_external_id ? " ({$cs->crm_external_id})" : ''),
+                'crm_external_id' => $cs->crm_external_id,
+            ]);
+        }
+
+        return $this->success(['items' => $sessions], 'Topic sessions retrieved successfully');
+    }
+
     public function reorder(ReorderTopicsRequest $request): JsonResponse
     {
         Gate::authorize('reorder', Topic::class);
