@@ -89,4 +89,9 @@ class CourseSession extends Model
     {
         return $this->hasMany(LearningCheckpoint::class, 'trigger_session_id');
     }
+
+    public function academicNode(): BelongsTo
+    {
+        return $this->belongsTo(AcademicNode::class, 'academic_node_id');
+    }
 }

@@ -27,7 +27,7 @@ const CHECKPOINT_META = {
 }
 
 // course_sessions has no title column — sequence is the only identity a session has.
-const sessionLabel = (session) => `Session ${session.sequence ?? '—'}`
+const sessionLabel = (session) => session.title || `Session ${session.sequence ?? '—'}`
 
 // Memoised because opening or closing the player re-renders the panel, and a
 // long path would otherwise rebuild every row for a change that touched one.
@@ -66,13 +66,14 @@ const SessionRow = memo(function SessionRow({ session, onOpen, onTakeCheckpoint 
           )}
         </div>
         <p className="mt-1 text-[10px] text-slate-500">
-          {locked
-            ? (session.instructor_status === 'ended'
-              ? 'Pass the checkpoint to open this session.'
-              : 'Not released for your group yet.')
-            // Video details are present only for sessions the backend authorised,
-            // so nothing is revealed for a locked one.
-            : (session.video?.title || 'Released to your group.')}
+          {session.course_title ? `${session.course_title}${Array.isArray(session.topics) && session.topics.length ? ' · ' : ''}` : ''}
+          {Array.isArray(session.topics) && session.topics.length
+            ? `Topics: ${session.topics.map((topic) => topic.name).join(', ')}`
+            : (!session.course_title && (locked
+              ? (session.instructor_status === 'ended'
+                ? 'Pass the checkpoint to open this session.'
+                : 'Not released for your group yet.')
+              : (session.video?.title || 'Released to your group.')))}
         </p>
       </div>
       {/* A locked session has no button at all — there is nothing to open, and

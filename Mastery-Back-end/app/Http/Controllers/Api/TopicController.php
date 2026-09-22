@@ -9,6 +9,10 @@ use App\Http\Requests\Api\Topic\StoreTopicRequest;
 use App\Http\Requests\Api\Topic\UpdateTopicRequest;
 use App\Http\Resources\TopicResource;
 use App\Models\AcademicNode;
+use App\Models\CourseSession;
+use App\Models\Group;
+use App\Models\LearningMaterial;
+use App\Models\SessionTopic;
 use App\Models\Topic;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
@@ -41,9 +45,15 @@ class TopicController extends Controller
 
         $groups = $this->taxonomyQuery($diploma)
             ->groups()
-            ->with(['children' => fn ($query) => $query
-                ->withCount($this->referenceCounts())
-                ->ordered()])
+            ->with([
+                'academicGroup',
+                'courseNode',
+                'sessionNode',
+                'children' => fn ($query) => $query
+                    ->with(['courseNode', 'sessionNode'])
+                    ->withCount($this->referenceCounts())
+                    ->ordered(),
+            ])
             ->get();
 
         return $this->success([
@@ -63,17 +73,29 @@ class TopicController extends Controller
         $this->ensureDiploma($diploma);
         $parent = $this->validatedParent($validated['parent_topic_id'] ?? null, $diploma, $validated['kind']);
         $this->ensureUniqueName($validated['name'], $diploma->id, $parent?->id, $validated['kind']);
+        [$course, $session] = $this->validatedSessionPlacement(
+            $validated['course_node_id'] ?? $parent?->course_node_id,
+            $validated['session_node_id'] ?? $parent?->session_node_id,
+            $diploma,
+        );
 
         $topic = Topic::create([
             'diploma_node_id' => $diploma->id,
             'parent_topic_id' => $parent?->id,
+            'academic_group_id' => $validated['kind'] === Topic::KIND_GROUP
+                ? $this->validatedAcademicGroup($validated['academic_group_id'] ?? null, $diploma)?->id
+                : null,
+            'course_node_id' => $course?->id,
+            'session_node_id' => $session?->id,
             'name' => $validated['name'],
             'kind' => $validated['kind'],
             'status' => $validated['kind'] === Topic::KIND_GROUP ? Topic::STATUS_UPCOMING : Topic::STATUS_ACTIVE,
             'display_order' => $validated['display_order'] ?? 0,
         ]);
 
-        return $this->success(TopicResource::make($topic), ucfirst($topic->kind).' created successfully', 201);
+        $this->syncTopicSession($topic, $session);
+
+        return $this->success(TopicResource::make($topic->fresh(['courseNode', 'sessionNode', 'academicGroup'])), ucfirst($topic->kind).' created successfully', 201);
     }
 
     public function update(UpdateTopicRequest $request, Topic $topic): JsonResponse
@@ -97,12 +119,126 @@ class TopicController extends Controller
                 ->max('display_order') + 1;
         }
 
-        $topic->update([
+        $payload = [
             ...$validated,
             'parent_topic_id' => $parent?->id,
-        ]);
+        ];
 
-        return $this->success(TopicResource::make($topic->fresh()), ucfirst($topic->kind).' updated successfully');
+        if ($topic->kind === Topic::KIND_GROUP && array_key_exists('academic_group_id', $validated)) {
+            $payload['academic_group_id'] = $this->validatedAcademicGroup(
+                $validated['academic_group_id'] ?? null,
+                $topic->diploma,
+            )?->id;
+        } else {
+            unset($payload['academic_group_id']);
+        }
+
+        if (array_key_exists('course_node_id', $validated) || array_key_exists('session_node_id', $validated)) {
+            [$course, $session] = $this->validatedSessionPlacement(
+                $validated['course_node_id'] ?? $topic->course_node_id,
+                $validated['session_node_id'] ?? $topic->session_node_id,
+                $topic->diploma,
+            );
+            $payload['course_node_id'] = $course?->id;
+            $payload['session_node_id'] = $session?->id;
+        }
+
+        $topic->update($payload);
+
+        if (array_key_exists('course_node_id', $payload) || array_key_exists('session_node_id', $payload)) {
+            $session = $topic->fresh('sessionNode')?->sessionNode;
+            $this->syncTopicSession($topic, $session);
+            if ($topic->kind === Topic::KIND_GROUP) {
+                $sessionNode = $payload['session_node_id']
+                    ? AcademicNode::query()->find($payload['session_node_id'])
+                    : null;
+                $topic->children()->get()->each(function (Topic $child) use ($payload, $sessionNode) {
+                    $child->update([
+                        'course_node_id' => $payload['course_node_id'] ?? null,
+                        'session_node_id' => $payload['session_node_id'] ?? null,
+                    ]);
+                    $this->syncTopicSession($child, $sessionNode);
+                });
+            }
+        }
+
+        return $this->success(TopicResource::make($topic->fresh(['courseNode', 'sessionNode', 'academicGroup'])), ucfirst($topic->kind).' updated successfully');
+    }
+
+    public function sessions(Topic $topic): JsonResponse
+    {
+        Gate::authorize('viewAny', Topic::class);
+
+        // 1. Direct SessionTopics
+        $sessionTopics = $topic->sessionTopics()
+            ->with(['session'])
+            ->get();
+
+        $sessions = $sessionTopics->map(function ($st) {
+            $session = $st->session;
+            $title = $session?->academicNode?->title ?: ('Session ' . ($session?->sequence ?? '?'));
+            return [
+                'id' => $st->course_session_id,
+                'sequence' => $session?->sequence,
+                'name' => $title,
+                'crm_external_id' => $session?->crm_external_id,
+            ];
+        })->filter(fn ($s) => ! empty($s['id']))->sortBy('sequence')->values();
+
+        // 2. If no direct session topics, scope specifically to the topic's course/module node
+        if ($sessions->isEmpty()) {
+            $diplomaId = $topic->diploma_node_id;
+
+            $courseNodes = \App\Models\AcademicNode::query()
+                ->when($diplomaId, fn ($q) => $q->where('parent_id', $diplomaId))
+                ->where('level', 'course')
+                ->get();
+
+            $matchedCourse = null;
+            foreach ($courseNodes as $cNode) {
+                if ($cNode->title && stripos($topic->name, $cNode->title) !== false) {
+                    $matchedCourse = $cNode;
+                    break;
+                }
+            }
+
+            if (! $matchedCourse && preg_match('/(?:Course|Module)\s*(\d+)/i', $topic->name, $m)) {
+                $num = $m[1];
+                foreach ($courseNodes as $cNode) {
+                    if (preg_match('/(?:Course|Module)\s*' . $num . '\b/i', $cNode->title)) {
+                        $matchedCourse = $cNode;
+                        break;
+                    }
+                }
+            }
+
+            if ($matchedCourse) {
+                $sessionNodes = \App\Models\AcademicNode::query()
+                    ->where('parent_id', $matchedCourse->id)
+                    ->where('level', 'session')
+                    ->get()
+                    ->keyBy('id');
+
+                $courseSessions = \App\Models\CourseSession::query()
+                    ->whereIn('academic_node_id', $sessionNodes->keys())
+                    ->orderBy('sequence')
+                    ->get();
+
+                $sessions = $courseSessions->map(function ($cs) use ($sessionNodes) {
+                    $node = $cs->academic_node_id ? $sessionNodes->get($cs->academic_node_id) : null;
+                    $title = $node?->title ?: "Session {$cs->sequence}";
+
+                    return [
+                        'id' => $cs->id,
+                        'sequence' => $cs->sequence,
+                        'name' => $title,
+                        'crm_external_id' => $cs->crm_external_id,
+                    ];
+                })->values();
+            }
+        }
+
+        return $this->success(['items' => $sessions], 'Topic sessions retrieved successfully');
     }
 
     public function reorder(ReorderTopicsRequest $request): JsonResponse
@@ -134,25 +270,15 @@ class TopicController extends Controller
 
         if ($topic->kind === Topic::KIND_GROUP) {
             $children = $topic->children()->get();
-            foreach ($children as $child) {
-                $childReferences = $this->usageReferences($child);
-                if (array_sum($childReferences) > 0) {
-                    return $this->deletionRefused($child, $childReferences);
-                }
-            }
-
-            $groupReferences = $this->usageReferences($topic);
-            if (array_sum($groupReferences) > 0) {
-                return $this->deletionRefused($topic, $groupReferences);
-            }
-
             $deleted = ['id' => $topic->id, 'name' => $topic->name, 'kind' => $topic->kind];
 
             try {
                 DB::transaction(function () use ($children, $topic) {
                     foreach ($children as $child) {
+                        $this->detachTopicLinks($child);
                         $child->delete();
                     }
+                    $this->detachTopicLinks($topic);
                     $topic->delete();
                 });
             } catch (QueryException $exception) {
@@ -167,16 +293,13 @@ class TopicController extends Controller
             return $this->success($deleted, 'Topic group deleted successfully');
         }
 
-        $references = $this->usageReferences($topic);
-
-        if (array_sum($references) > 0) {
-            return $this->deletionRefused($topic, $references);
-        }
-
         $deleted = ['id' => $topic->id, 'name' => $topic->name, 'kind' => $topic->kind];
 
         try {
-            $topic->delete();
+            DB::transaction(function () use ($topic) {
+                $this->detachTopicLinks($topic);
+                $topic->delete();
+            });
         } catch (QueryException $exception) {
             Log::error('Topic delete blocked by database references', [
                 'topic_id' => $topic->id,
@@ -294,6 +417,13 @@ class TopicController extends Controller
         ];
     }
 
+    private function detachTopicLinks(Topic $topic): void
+    {
+        DB::table('session_topic')->where('topic_id', $topic->id)->delete();
+        DB::table('session_topics')->where('topic_id', $topic->id)->delete();
+        LearningMaterial::query()->where('topic_id', $topic->id)->update(['topic_id' => null]);
+    }
+
     private function usageReferences(Topic $topic): array
     {
         return [
@@ -360,6 +490,106 @@ class TopicController extends Controller
                 'diploma_node_id' => ['The selected academic node must be a diploma.'],
             ]);
         }
+    }
+
+    /**
+     * @return array{0: AcademicNode|null, 1: AcademicNode|null}
+     */
+    private function validatedSessionPlacement(?string $courseId, ?string $sessionId, AcademicNode $diploma): array
+    {
+        if (! $courseId && ! $sessionId) {
+            return [null, null];
+        }
+
+        if (! $courseId || ! $sessionId) {
+            throw ValidationException::withMessages([
+                'session_node_id' => ['Choose both a course and a session from this diploma.'],
+            ]);
+        }
+
+        $course = AcademicNode::query()
+            ->where('id', $courseId)
+            ->where('level', 'course')
+            ->where('parent_id', $diploma->id)
+            ->first();
+
+        if (! $course) {
+            throw ValidationException::withMessages([
+                'course_node_id' => ['The selected course does not belong to this diploma.'],
+            ]);
+        }
+
+        $session = AcademicNode::query()
+            ->where('id', $sessionId)
+            ->where('level', 'session')
+            ->where('parent_id', $course->id)
+            ->first();
+
+        if (! $session) {
+            throw ValidationException::withMessages([
+                'session_node_id' => ['The selected session does not belong to the selected course.'],
+            ]);
+        }
+
+        return [$course, $session];
+    }
+
+    private function syncTopicSession(Topic $topic, ?AcademicNode $session): void
+    {
+        if ($topic->kind !== Topic::KIND_TOPIC) {
+            return;
+        }
+
+        DB::table('session_topic')->where('topic_id', $topic->id)->delete();
+        DB::table('session_topics')->where('topic_id', $topic->id)->delete();
+
+        if (! $session) {
+            return;
+        }
+
+        DB::table('session_topic')->insert([
+            'session_id' => $session->id,
+            'topic_id' => $topic->id,
+            'display_order' => 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $courseSession = CourseSession::query()
+            ->where('academic_node_id', $session->id)
+            ->first();
+
+        if ($courseSession) {
+            // Pivot id is a UUID with no DB default, so insert through the
+            // model — belongsToMany sync leaves id null and Postgres rejects it.
+            SessionTopic::query()->create([
+                'course_session_id' => $courseSession->id,
+                'topic_id' => $topic->id,
+                'weight' => 1,
+            ]);
+        }
+    }
+
+    private function validatedAcademicGroup(?string $groupId, AcademicNode $diploma): ?Group
+    {
+        if (! $groupId) {
+            return null;
+        }
+
+        $group = Group::query()->find($groupId);
+        if (! $group || (string) $group->academic_node_id !== (string) $diploma->id) {
+            throw ValidationException::withMessages([
+                'academic_group_id' => ['The selected group does not belong to this diploma.'],
+            ]);
+        }
+
+        if ($group->isEnded()) {
+            throw ValidationException::withMessages([
+                'academic_group_id' => ['Ended academic groups cannot be linked to a topic group.'],
+            ]);
+        }
+
+        return $group;
     }
 
     private function validatedParent(?string $parentId, AcademicNode $diploma, string $kind, ?Topic $existing = null): ?Topic

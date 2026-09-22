@@ -45,6 +45,7 @@ class CreateSmartGroup
                     'delivery_scope_id' => $groupData['delivery_scope_id'] ?? null,
                     'focus_topic_id' => $groupData['focus_topic_id']
                         ?? collect($ruleDefinition['conditions'] ?? [])->pluck('topic_id')->filter()->first(),
+                    'target_session_ids' => $groupData['target_session_ids'] ?? null,
                     'created_by' => $groupData['created_by'] ?? auth()->id() ?? \App\Models\User::query()->value('id'),
                 ]);
 

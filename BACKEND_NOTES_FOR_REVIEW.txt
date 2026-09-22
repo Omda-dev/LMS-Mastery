@@ -1,0 +1,92 @@
+# NOTES FOR THE BACKEND / AI SIDE
+# Found while building the frontend for Group Isolation + Progressive
+# Session Release. Nothing below was changed — these are for you to decide on.
+
+
+## 1. A checkpoint gate is missing between session 2 and session 3
+
+There is exactly one checkpoint in the data:
+
+    title    : Session 1 Checkpoint Quiz
+    trigger  : Session 1
+    unlocks  : Session 2
+    pass_pct : 70.00
+
+So after an instructor releases all three sessions, a student sees:
+
+    Session 1   available
+    Session 2   locked      (correct - checkpoint not passed)
+    Session 3   available   <-- opens without passing anything
+
+Session 3 has no checkpoint pointing at it, so releasing it is enough to open
+it. If the intent is that students move through sessions in order, a second
+checkpoint (trigger: Session 2, unlocks: Session 3) is missing from the
+seeder. If gates are meant to be optional and per-session, this is correct as
+built and can be ignored.
+
+The frontend renders whatever the backend reports either way.
+
+
+## 2. The audit report's route table is missing an endpoint
+
+Section 13 of BACKEND_IMPLEMENTATION_AUDIT_REPORT.md lists the student
+routes but does not include:
+
+    GET /api/student/groups
+
+It exists in routes/api.php and works. Without it the frontend has no way to
+learn which group a student belongs to, so it is load-bearing for the whole
+student flow. Worth adding to the table.
+
+
+## 3. askAi does not return the thread id
+
+POST /api/student/groups/{group}/sessions/{session}/ai/ask accepts an optional
+`thread_id`, and generates one when it is absent:
+
+    $threadId = $request->input('thread_id') ?? (string) str()->uuid();
+
+but the response contains only learning_context, answer, citations and
+refused. The generated id is never sent back.
+
+A client that does not already know to mint its own id therefore starts a new
+thread on every question, and the assistant forgets the previous exchange.
+The frontend now generates and reuses its own id, so this works today — but
+returning `thread_id` in the response would make the contract explicit and
+save the next client from having to discover this.
+
+
+## 4. The AI service replies in HTML
+
+Answers come back as HTML markup rather than text. Rendering that markup means
+trusting model output with the page, so the frontend strips the tags and shows
+the text.
+
+Two consequences worth knowing:
+
+  a) Formatting is lost. Headings and lists are flattened to plain lines. If
+     rich formatting matters, a small agreed subset (or markdown instead of
+     HTML) would be better than raw HTML.
+
+  b) The existing chat page already renders these replies as raw HTML:
+
+         mastery-front-end/src/components/assistant/ChatMessage.jsx:25
+         dangerouslySetInnerHTML={{ __html: message.text }}
+
+     with no sanitisation. That is an XSS surface that predates this work and
+     was left untouched because it is out of scope — but it is worth fixing,
+     either by sanitising there or by having the service return text.
+
+
+## VERIFIED AS CORRECT - no action needed
+
+These were checked against the running backend and behave properly:
+
+  - Group isolation is enforced. A student requesting another group's learning
+    path, session, video, progress or completion gets 403 on all of them.
+  - Progress writes ARE authorised. The check lives in
+    UpdateStudentSessionProgress::handle rather than the controller, which is
+    easy to miss when reading the controller alone, but it is there and it
+    works.
+  - The learning path response shape matches what the frontend consumes,
+    field for field.

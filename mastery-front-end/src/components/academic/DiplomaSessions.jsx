@@ -248,35 +248,32 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
               </button>
             </div>
           )}
-          {(() => {
-            let sessionCounter = 0
-            return courseNodes.map((course, courseIndex) => {
-              const courseEdit = canManage || itemAllows(course.permissions?.update, CAPABILITY.STRUCTURE_UPDATE, can)
-              const courseDelete = canManage || itemAllows(course.permissions?.delete, CAPABILITY.STRUCTURE_DELETE, can)
-              const courseSessions = course.session_nodes || []
-              return (
-                <div key={course.id || `course-${courseIndex}`} className="rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-bold text-ink-950">Course {String(courseIndex + 1).padStart(2, '0')} — {course.title || course.name}</p>
-                    <span className="flex flex-wrap gap-2">
-                      {courseEdit && <button type="button" onClick={() => setEditing({ node: course, level: 'course', intent: 'rename-course' })} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-slate-600"><Pencil size={12} /> Edit</button>}
-                      {courseEdit && <button type="button" onClick={() => setEditing({ node: course, level: 'course', intent: 'add-sessions' })} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-teal-700"><Plus size={12} /> Add session</button>}
-                      {course.deletion_status === 'requested' ? (
-                        <span className="text-[11px] font-bold text-amber-700">Deletion pending</span>
-                      ) : courseDelete && (
-                        <button type="button" disabled={busyId === course.id} onClick={() => remove(course, 'course')} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-rose-700"><Trash2 size={12} /> Delete</button>
-                      )}
-                    </span>
-                  </div>
-                  <ul className="mt-2 space-y-2">
-                    {courseSessions.length
-                      ? courseSessions.map((session) => renderSessionRow(session, sessionCounter++, `${course.id}-`))
-                      : <li className="text-xs text-slate-500">No sessions in this course yet.</li>}
-                  </ul>
+          {courseNodes.map((course, courseIndex) => {
+            const courseEdit = canManage || itemAllows(course.permissions?.update, CAPABILITY.STRUCTURE_UPDATE, can)
+            const courseDelete = canManage || itemAllows(course.permissions?.delete, CAPABILITY.STRUCTURE_DELETE, can)
+            const courseSessions = course.session_nodes || []
+            return (
+              <div key={course.id || `course-${courseIndex}`} className="rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-ink-950">Course {String(courseIndex + 1).padStart(2, '0')} — {course.title || course.name}</p>
+                  <span className="flex flex-wrap gap-2">
+                    {courseEdit && <button type="button" onClick={() => setEditing({ node: course, level: 'course', intent: 'rename-course' })} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-slate-600"><Pencil size={12} /> Edit</button>}
+                    {courseEdit && <button type="button" onClick={() => setEditing({ node: course, level: 'course', intent: 'add-sessions' })} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-teal-700"><Plus size={12} /> Add session</button>}
+                    {course.deletion_status === 'requested' ? (
+                      <span className="text-[11px] font-bold text-amber-700">Deletion pending</span>
+                    ) : courseDelete && (
+                      <button type="button" disabled={busyId === course.id} onClick={() => remove(course, 'course')} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-rose-700"><Trash2 size={12} /> Delete</button>
+                    )}
+                  </span>
                 </div>
-              )
-            })
-          })()}
+                <ul className="mt-2 space-y-2">
+                  {courseSessions.length
+                    ? courseSessions.map((session, sessionIndex) => renderSessionRow(session, sessionIndex, `${course.id}-`))
+                    : <li className="text-xs text-slate-500">No sessions in this course yet.</li>}
+                </ul>
+              </div>
+            )
+          })}
         </div>
       )}
       {open && courseNodes.length === 0 && (
@@ -345,12 +342,27 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
           node={editing.node}
           level={editing.level}
           intent={editing.intent || 'rename'}
-          existingNames={editing.level === 'group'
-            ? groups.map((group) => group.name || group.title || '').filter(Boolean)
-            : editing.level === 'diploma'
-              ? siblingDiplomaNames
-              : []}
-          existingSessionNames={sessionNodes.map((session) => session.title || session.name || '').filter(Boolean)}
+          existingNames={
+            editing.level === 'group'
+              ? groups.map((group) => group.name || group.title || '').filter(Boolean)
+              : editing.level === 'diploma'
+                ? siblingDiplomaNames
+                : editing.level === 'course'
+                  ? courseNodes.map((course) => course.title || course.name || '').filter(Boolean)
+                  : editing.level === 'session'
+                    ? (
+                      courseNodes.find((course) => (course.session_nodes || []).some((session) => session.id === editing.node.id))?.session_nodes
+                      || sessionNodes.filter((session) => !courseNodes.some((course) => (course.session_nodes || []).some((courseSession) => courseSession.id === session.id)))
+                    ).map((session) => session.title || session.name || '').filter(Boolean)
+                    : []
+          }
+          existingSessionNames={
+            editing.intent === 'add-sessions' && editing.level === 'course'
+              ? (editing.node.session_nodes || []).map((session) => session.title || session.name || '').filter(Boolean)
+              : sessionNodes
+                .filter((session) => !courseNodes.some((course) => (course.session_nodes || []).some((courseSession) => courseSession.id === session.id)))
+                .map((session) => session.title || session.name || '').filter(Boolean)
+          }
           existingGroupNames={groups.map((group) => group.name || group.title || '').filter(Boolean)}
           existingCourseNames={courseNodes.map((course) => course.title || course.name || '').filter(Boolean)}
           onClose={() => setEditing(null)}

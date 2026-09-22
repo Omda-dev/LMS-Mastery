@@ -68,7 +68,7 @@ export const notifyAcademicStructureChanged = () => {
   window.dispatchEvent(new CustomEvent('mastery:academic-structure'))
 }
 
-export const MATERIAL_INDEX_TIMEOUT_MS = 300000
+export const MATERIAL_INDEX_TIMEOUT_MS = 600000
 
 export const uploadMaterial = (formData, options = {}) => apiUpload(portalPaths.materialsUpload, formData, { timeoutMs: MATERIAL_INDEX_TIMEOUT_MS, ...options })
 
@@ -157,9 +157,18 @@ export const importUsersCsv = async (formData) => {
   }
 }
 
-export const practicePath = (topicId) => (
-  topicId ? `${portalPaths.practice}?topic_id=${encodeURIComponent(topicId)}` : portalPaths.practice
-)
+// planId or groupId is sent so the backend can add the practice set the AI generated for
+// that day or Smart Group. Those questions are drafts, which the bank-wide practice rules
+// refuse; being attached to the student's own plan or group is what makes them safe to
+// show, so the identifier has to be named for them to appear.
+export const practicePath = (topicId, planId, groupId) => {
+  const query = new URLSearchParams()
+  if (topicId) query.set('topic_id', topicId)
+  if (planId) query.set('plan_id', planId)
+  if (groupId) query.set('group_id', groupId)
+  const suffix = query.toString()
+  return suffix ? `${portalPaths.practice}?${suffix}` : portalPaths.practice
+}
 
 
 export const revealPracticeAnswer = async (questionId) =>
@@ -212,3 +221,16 @@ export async function reviewMaterial(id, decision, reason = '') {
     body: { decision: action, reason },
   })
 }
+
+// Which courses an instructor teaches. Read wherever scope is enforced — their
+// own sessions, Smart Group previews, the weakness map — and until now written
+// only by a seeder, so an instructor the CRM has not delivered is refused
+// everywhere with nothing in the app able to correct it.
+export const getInstructorScopes = async () =>
+  unwrapData(await apiRequest('/api/admin/instructor-scopes'))
+
+export const assignInstructorScope = async (body) =>
+  unwrapData(await apiRequest('/api/admin/instructor-scopes', { method: 'POST', body }))
+
+export const removeInstructorScope = async (scopeId) =>
+  apiRequest(`/api/admin/instructor-scopes/${scopeId}`, { method: 'DELETE' })

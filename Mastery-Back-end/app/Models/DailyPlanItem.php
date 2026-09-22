@@ -13,9 +13,12 @@ class DailyPlanItem extends Model
     protected $fillable = [
         'plan_id',
         'session_id',
+        'topic_id',
         'module_id',
         'scheduled_date',
         'activity_type',
+        'title',
+        'notes',
         'priority',
         'estimated_minutes',
         'status',
@@ -25,6 +28,7 @@ class DailyPlanItem extends Model
         'pinned_by',
         'pinned_at',
         'completed_at',
+        'practice_assessment_id',
     ];
 
     protected function casts(): array

@@ -185,6 +185,13 @@ export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
               )}
             </div>
 
+            {Array.isArray(details?.topics) && details.topics.length > 0 && (
+              <section className="rounded-2xl border border-slate-200 bg-white p-4">
+                <h3 className="mb-2 text-xs font-bold text-ink-950">Topics in this session</h3>
+                <p className="text-[11px] font-medium text-slate-500">{details.topics.map((topic) => topic.name).join(' · ')}</p>
+              </section>
+            )}
+
             <SessionMaterials materials={details?.materials} />
 
             {/* The modal only opens for a session the student may access, so the

@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronDown, Download, Eye, FileText, Loader2, Lock, PlayCircle, Video } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   endGroupSession,
   getGroupSessions,
@@ -7,6 +7,7 @@ import {
   groupSessionsPath,
 } from '../api/instructor'
 import { MATERIAL_LINK_REL, materialFileUrl } from '../api/materialLinks'
+import SessionTopics from '../components/sessions/SessionTopics'
 import { EmptyState, PageIntro, Panel, Pill, SectionHeader, TableSkeleton } from '../components/ui'
 import { useRemoteList } from './InstructorShared'
 
@@ -21,6 +22,13 @@ const STATUS_META = {
 // session was built from, and falls back to the sequence for sessions created
 // before that link was recorded.
 const sessionLabel = (session) => session.title || `Session ${session.sequence ?? '—'}`
+
+const groupLabel = (group) => {
+  if (!group) return ''
+  const diploma = group.diploma?.title || group.diploma?.name
+  const name = group.name || group.title
+  return diploma ? `${diploma} · ${name}` : name
+}
 
 const formatBytes = (bytes) => {
   const size = Number(bytes)
@@ -58,16 +66,18 @@ const releaseErrorMessage = (failure) => {
 // What this session hands the student: the video it plays and the files filed
 // against it. Shown so the instructor can see what is about to be released
 // before releasing it, rather than after a student asks.
-function SessionContent({ session }) {
+function SessionContent({ session, onTopicsSaved }) {
   const video = session.video
   const materials = Array.isArray(session.materials) ? session.materials : []
 
-  if (!video && !materials.length) {
-    return <p className="text-[11px] text-slate-400">Nothing attached to this session yet.</p>
-  }
-
   return (
     <div className="space-y-3">
+      <SessionTopics session={session} onSaved={onTopicsSaved} />
+
+      {!video && !materials.length && (
+        <p className="text-[11px] text-slate-400">No video or materials attached to this session yet.</p>
+      )}
+
       {video && (
         <div className="flex items-start gap-2.5">
           <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-600">
@@ -117,7 +127,7 @@ function SessionContent({ session }) {
   )
 }
 
-function SessionRow({ session, busy, expanded, onToggle, onRelease }) {
+function SessionRow({ session, busy, expanded, onToggle, onRelease, onTopicsSaved }) {
   const meta = STATUS_META[session.instructor_status] || STATUS_META.not_started
   const Icon = meta.icon
   const released = session.instructor_status === 'ended'
@@ -136,6 +146,18 @@ function SessionRow({ session, busy, expanded, onToggle, onRelease }) {
             <ChevronDown size={14} className={`shrink-0 text-slate-400 transition ${expanded ? 'rotate-180' : ''}`} />
             {sessionLabel(session)}
           </button>
+          {Array.isArray(session.topics) && session.topics.length > 0 && (
+            <p className="mt-1 pl-5 text-[11px] font-medium text-slate-500">
+              Topics: {session.topics.map((topic) => topic.name).join(', ')}
+            </p>
+          )}
+          {materialCount > 0 && (
+            <ul className="mt-1 space-y-0.5 pl-5">
+              {session.materials.map((material) => (
+                <li key={material.id} className="truncate text-[11px] font-medium text-slate-500">{material.name}</li>
+              ))}
+            </ul>
+          )}
         </td>
         <td className="py-3 pr-4">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -177,7 +199,7 @@ function SessionRow({ session, busy, expanded, onToggle, onRelease }) {
         <tr>
           <td colSpan={5} className="pb-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-              <SessionContent session={session} />
+              <SessionContent session={session} onTopicsSaved={onTopicsSaved} />
             </div>
           </td>
         </tr>
@@ -194,6 +216,7 @@ export default function SessionRelease() {
   const [releaseError, setReleaseError] = useState('')
   const [releasingId, setReleasingId] = useState('')
   const [expandedId, setExpandedId] = useState('')
+  const [expandedCourseId, setExpandedCourseId] = useState('')
   // Guards the POST itself: a second click must not release twice before React
   // has re-rendered with the disabled button.
   const inFlight = useRef(false)
@@ -235,12 +258,29 @@ export default function SessionRelease() {
 
   const selectedGroup = groups.find((group) => String(group.id) === String(groupId))
   const problem = groupsError || error || releaseError
+  const sessionsByCourse = useMemo(() => {
+    const rows = []
+    const indexByKey = new Map()
+    sessions.forEach((session) => {
+      const key = String(session.course_id || session.course_title || '__none__')
+      if (!indexByKey.has(key)) {
+        indexByKey.set(key, rows.length)
+        rows.push({
+          id: key,
+          title: session.course_title || '',
+          sessions: [],
+        })
+      }
+      rows[indexByKey.get(key)].sessions.push(session)
+    })
+    return rows
+  }, [sessions])
 
   return (
     <div className="animate-in">
       <PageIntro
         title="Session release"
-        description="Release sessions to one group at a time. Each group moves at its own pace — releasing here never affects another group."
+        description="Release Academic Structure courses and sessions to one group at a time. Uploaded materials for each session appear here for this group."
       />
 
       <Panel className="mb-4">
@@ -250,13 +290,13 @@ export default function SessionRelease() {
             <select
               disabled={loadingGroups || !groups.length}
               value={groupId}
-              onChange={(event) => { setGroupId(event.target.value); setReleaseError(''); setExpandedId('') }}
+              onChange={(event) => { setGroupId(event.target.value); setReleaseError(''); setExpandedId(''); setExpandedCourseId('') }}
               className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 disabled:opacity-60"
             >
               {loadingGroups && <option value="">Loading groups…</option>}
               {!loadingGroups && !groups.length && <option value="">No groups assigned to you</option>}
               {groups.map((group) => (
-                <option key={group.id} value={group.id}>{group.name || group.title}</option>
+                <option key={group.id} value={group.id}>{groupLabel(group)}</option>
               ))}
             </select>
           </label>
@@ -267,8 +307,8 @@ export default function SessionRelease() {
 
       <Panel>
         <SectionHeader
-          title={selectedGroup ? `Sessions — ${selectedGroup.name || selectedGroup.title}` : 'Sessions'}
-          subtitle="Ending a session makes it available to this group's students. It does not mark anyone as having completed it."
+          title={selectedGroup ? `Sessions — ${groupLabel(selectedGroup)}` : 'Sessions'}
+          subtitle="Courses and sessions match Academic Structure. Ending a session makes it and its materials available to this group's students."
         />
         {loading ? <TableSkeleton columns={5} /> : (
           !sessions.length ? (
@@ -280,33 +320,62 @@ export default function SessionRelease() {
             <EmptyState
               icon={Lock}
               title="No sessions to release for this group"
-              description="This group's course has no sessions recorded yet. Sessions come from the course catalogue, not from the diploma structure — ask whoever set up the environment to load them before releasing."
+              description="This group's diploma has no courses or sessions in Academic Structure yet. Add them there first — this page uses the same tree, including materials uploaded to each session."
             />
           ) : (
-            <div className="overflow-x-auto px-5 pb-5 sm:px-6">
-              <table className="mt-4 w-full min-w-[760px] text-left text-sm">
-                <thead className="text-[10px] uppercase tracking-wider text-slate-400">
-                  <tr>
-                    <th className="pb-3 pr-4">Session</th>
-                    <th className="pb-3 pr-4">Content</th>
-                    <th className="pb-3 text-center">Status</th>
-                    <th className="pb-3 text-center">Released at</th>
-                    <th className="pb-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {sessions.map((session) => (
-                    <SessionRow
-                      key={session.id}
-                      session={session}
-                      busy={releasingId === session.id}
-                      expanded={expandedId === session.id}
-                      onToggle={() => setExpandedId((current) => (current === session.id ? '' : session.id))}
-                      onRelease={release}
-                    />
-                  ))}
-                </tbody>
-              </table>
+            <div className="mt-5 space-y-3 px-5 pb-5 pt-2 sm:px-6">
+              {sessionsByCourse.map((course) => {
+                const open = expandedCourseId === course.id
+                return (
+                  <div key={course.id} className="overflow-hidden rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedCourseId((current) => (current === course.id ? '' : course.id))
+                        setExpandedId('')
+                      }}
+                      className="flex w-full items-center justify-between gap-3 bg-white px-4 py-3 text-left transition hover:bg-slate-50"
+                    >
+                      <span>
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Course</span>
+                        <span className="mt-0.5 block text-sm font-bold text-ink-950">{course.title || 'Sessions'}</span>
+                      </span>
+                      <span className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
+                        {course.sessions.length} session{course.sessions.length === 1 ? '' : 's'}
+                        <ChevronDown size={16} className={`text-slate-400 transition ${open ? 'rotate-180' : ''}`} />
+                      </span>
+                    </button>
+                    {open && (
+                      <div className="overflow-x-auto border-t border-slate-200 px-4 pb-4">
+                        <table className="mt-3 w-full min-w-[720px] text-left text-sm">
+                          <thead className="text-[10px] uppercase tracking-wider text-slate-400">
+                            <tr>
+                              <th className="pb-3 pr-4">Session</th>
+                              <th className="pb-3 pr-4">Content</th>
+                              <th className="pb-3 text-center">Status</th>
+                              <th className="pb-3 text-center">Released at</th>
+                              <th className="pb-3 text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {course.sessions.map((session) => (
+                              <SessionRow
+                                key={session.id}
+                                session={session}
+                                busy={releasingId === session.id}
+                                expanded={expandedId === session.id}
+                                onToggle={() => setExpandedId((current) => (current === session.id ? '' : session.id))}
+                                onRelease={release}
+                                onTopicsSaved={reload}
+                              />
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )
         )}

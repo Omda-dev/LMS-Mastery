@@ -2,6 +2,7 @@
 
 namespace App\Services\Planning;
 
+use App\Actions\Planning\AttachAiPracticeSets;
 use App\Enums\DailyPlanItemStatus;
 use App\Models\CourseSession;
 use App\Models\DailyPlan;
@@ -19,6 +20,7 @@ class DailyPlanGenerationService
         private readonly DailyPlanPriorityEngine $priorityEngine,
         private readonly DailyPlanAiClient $aiClient,
         private readonly DailyPlanValidator $validator,
+        private readonly AttachAiPracticeSets $practiceSets,
     ) {
     }
 
@@ -36,6 +38,32 @@ class DailyPlanGenerationService
             ->first();
 
         if ($existing) {
+            $shiftedItems = DailyPlanItem::query()
+                ->whereHas('plan', fn ($q) => $q->where('student_id', $student->id))
+                ->where('plan_id', '!=', $existing->id)
+                ->where('status', DailyPlanItemStatus::SHIFTED->value)
+                ->whereDate('shifted_to_date', $date)
+                ->get();
+
+            if ($shiftedItems->isNotEmpty()) {
+                $existingSessionIds = $existing->items->pluck('session_id')->filter()->all();
+                $existingTitles = $existing->items->pluck('title')->filter()->all();
+
+                $hasUnmerged = $shiftedItems->contains(function ($item) use ($existingSessionIds, $existingTitles) {
+                    if ($item->session_id) {
+                        return ! in_array($item->session_id, $existingSessionIds, true);
+                    }
+                    if ($item->title) {
+                        return ! in_array($item->title, $existingTitles, true);
+                    }
+                    return true;
+                });
+
+                if ($hasUnmerged) {
+                    return $this->generateForDate($student, $date, forceRegenerate: true);
+                }
+            }
+
             return $existing;
         }
 
@@ -88,14 +116,42 @@ class DailyPlanGenerationService
 
         // 2. Attempt AI generation if enabled and there is remaining capacity
         $selectedItems = null;
+        $aiRationale = null;
+        $priorityBudgets = null;
+        // Held until the plan exists, since the questions are attached to it.
+        $practiceSets = [];
+
         if ($remainingCapacity <= 0) {
             $selectedItems = [];
         } else {
             $aiPayload = $this->aiClient->generate($context);
 
             if ($aiPayload !== null) {
+                // Kept whether or not the item list validates. Unlike the
+                // rationale, these questions do not describe the plan — they
+                // are practice generated for this student's day, and are just
+                // as useful behind a deterministic plan as behind an accepted
+                // one. Discarding them with a rejected item list left Practice
+                // empty for a student whose plan had simply been rebuilt.
+                $sets = $aiPayload['priority_practice_sets'] ?? null;
+                $practiceSets = is_array($sets) ? $sets : [];
+
                 $validation = $this->validator->validate($aiPayload, $student, $date, $context);
-                if ($validation['valid'] && ! empty($validation['items'])) {
+
+                // The validator already dropped whatever it refused, so what is
+                // left is a clean plan even when something else was thrown out.
+                // Requiring the whole payload to be faultless meant one invented
+                // session id — which the planner emits often — took a perfectly
+                // good three-item day down with it, and the student got the
+                // one-item deterministic fallback instead.
+                if (! empty($validation['items'])) {
+                    if ($validation['errors'] !== []) {
+                        Log::info('DailyPlanGenerationService: kept the AI plan without the items it refused', [
+                            'kept' => count($validation['items']),
+                            'errors' => $validation['errors'],
+                        ]);
+                    }
+
                     $aiItems = [];
                     $accumulated = 0;
                     foreach ($validation['items'] as $it) {
@@ -110,8 +166,18 @@ class DailyPlanGenerationService
                         }
                     }
                     $selectedItems = $aiItems;
+
+                    // Kept alongside the items that survived, which is the plan
+                    // the student will actually see.
+                    $rationale = trim((string) (
+                        $aiPayload['ai_planning_rationale'] ?? $aiPayload['reasoning_summary'] ?? ''
+                    ));
+                    $aiRationale = $rationale !== '' ? $rationale : null;
+
+                    $budgets = $aiPayload['priority_time_budgets'] ?? null;
+                    $priorityBudgets = is_array($budgets) && $budgets !== [] ? $budgets : null;
                 } else {
-                    Log::warning('DailyPlanGenerationService: AI response invalid or exceeded capacity, using deterministic fallback', [
+                    Log::warning('DailyPlanGenerationService: nothing in the AI response survived validation, using deterministic fallback', [
                         'errors' => $validation['errors'],
                     ]);
                 }
@@ -124,7 +190,7 @@ class DailyPlanGenerationService
         }
 
         // 4. Authoritatively persist the plan and items
-        return DB::transaction(function () use ($student, $date, $capacity, $selectedItems) {
+        return DB::transaction(function () use ($student, $date, $capacity, $selectedItems, $aiRationale, $priorityBudgets, $practiceSets) {
             $plan = DailyPlan::query()->firstOrNew([
                 'student_id' => $student->id,
                 'plan_date' => $date,
@@ -132,6 +198,8 @@ class DailyPlanGenerationService
 
             $plan->capacity_minutes = $capacity;
             $plan->status = 'active';
+            $plan->ai_rationale = $aiRationale;
+            $plan->priority_budgets = $priorityBudgets;
 
             // Handle regeneration: clear existing pending items that are not pinned,
             // while preserving completed, skipped, or pinned items
@@ -163,9 +231,12 @@ class DailyPlanGenerationService
                 DailyPlanItem::query()->create([
                     'plan_id' => $plan->id,
                     'session_id' => $item['session_id'] ?? null,
+                    'topic_id' => $item['topic_id'] ?? null,
                     'module_id' => $item['module_id'] ?? null,
                     'scheduled_date' => $date,
                     'activity_type' => $item['activity_type'] ?? 'practice',
+                    'title' => $item['title'] ?? null,
+                    'notes' => $item['notes'] ?? null,
                     'priority' => $item['priority'] ?? null,
                     'estimated_minutes' => $item['estimated_minutes'] ?? 30,
                     'status' => DailyPlanItemStatus::PENDING->value,
@@ -173,6 +244,13 @@ class DailyPlanGenerationService
                     'pinned_by' => $item['pinned_by'] ?? null,
                     'pinned_at' => $item['pinned_at'] ?? null,
                 ]);
+            }
+
+            // The day's practice, attached to the plan that now exists. Without
+            // this the questions the planner generated are written and then
+            // orphaned, and Practice opens empty on a plan that named one.
+            if ($practiceSets !== []) {
+                $this->practiceSets->handle($plan, $practiceSets, $student->user_id ?? null);
             }
 
             // Recalculate total minutes based on all saved items (preserved + newly generated)
@@ -207,11 +285,16 @@ class DailyPlanGenerationService
 
             $candidates[] = [
                 'session_id' => $sessionId,
+                'topic_id' => $pinned['topic_id'] ?? null,
                 'module_id' => $pinned['module_id'] ?? null,
                 'activity_type' => $pinned['activity_type'] ?? 'practice',
                 'estimated_minutes' => (int) ($pinned['estimated_minutes'] ?? 30),
                 'priority' => 0,
                 'is_pinned' => true,
+                // A copy made for a later day keeps the instructor who pinned it,
+                // so it can be unpinned like the original rather than outliving it.
+                'pinned_by' => $pinned['pinned_by'] ?? null,
+                'pinned_at' => $pinned['pinned_at'] ?? null,
                 'is_unfinished' => false,
                 'sort_weight' => -100, // Top priority
             ];
@@ -226,11 +309,16 @@ class DailyPlanGenerationService
 
             $candidates[] = [
                 'session_id' => $sessionId,
+                'topic_id' => $unfinished['topic_id'] ?? null,
                 'module_id' => $unfinished['module_id'] ?? null,
                 'activity_type' => $unfinished['activity_type'] ?? 'practice',
+                'title' => $unfinished['title'] ?? null,
+                'notes' => $unfinished['notes'] ?? null,
                 'estimated_minutes' => (int) ($unfinished['estimated_minutes'] ?? 30),
                 'priority' => 0,
                 'is_pinned' => (bool) ($unfinished['is_pinned'] ?? false),
+                'pinned_by' => $unfinished['pinned_by'] ?? null,
+                'pinned_at' => $unfinished['pinned_at'] ?? null,
                 'is_unfinished' => true,
                 'sort_weight' => -50,
             ];
@@ -245,11 +333,16 @@ class DailyPlanGenerationService
 
             $candidates[] = [
                 'session_id' => $sessionId,
+                'topic_id' => $shifted['topic_id'] ?? null,
                 'module_id' => $shifted['module_id'] ?? null,
                 'activity_type' => $shifted['activity_type'] ?? 'practice',
+                'title' => $shifted['title'] ?? null,
+                'notes' => $shifted['notes'] ?? null,
                 'estimated_minutes' => (int) ($shifted['estimated_minutes'] ?? 30),
                 'priority' => $shifted['priority'] ?? 0,
                 'is_pinned' => (bool) ($shifted['is_pinned'] ?? false),
+                'pinned_by' => $shifted['pinned_by'] ?? null,
+                'pinned_at' => $shifted['pinned_at'] ?? null,
                 'is_unfinished' => false,
                 'sort_weight' => -25,
             ];
@@ -267,6 +360,7 @@ class DailyPlanGenerationService
 
             $candidates[] = [
                 'session_id' => $sessionId,
+                'topic_id' => $session['topic_id'] ?? null,
                 'module_id' => $session['module_id'] ?? null,
                 'activity_type' => $session['activity_type'] ?? 'practice',
                 'estimated_minutes' => (int) ($session['estimated_minutes'] ?? 30),
@@ -303,11 +397,16 @@ class DailyPlanGenerationService
             if ($candidate['is_pinned'] || ($accumulatedMinutes + $itemDuration <= $capacity)) {
                 $packed[] = [
                     'session_id' => $candidate['session_id'],
+                    // Carried here too: without it a deterministic plan reaches
+                    // the student with no topic, and Practice cannot filter.
+                    'topic_id' => $candidate['topic_id'] ?? null,
                     'module_id' => $candidate['module_id'],
                     'activity_type' => $candidate['activity_type'],
                     'priority' => $candidate['priority'],
                     'estimated_minutes' => $itemDuration,
                     'is_pinned' => $candidate['is_pinned'],
+                    'pinned_by' => $candidate['pinned_by'] ?? null,
+                    'pinned_at' => $candidate['pinned_at'] ?? null,
                     'status' => 'pending',
                 ];
                 $accumulatedMinutes += $itemDuration;

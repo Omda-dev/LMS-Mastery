@@ -9,6 +9,7 @@ use App\Models\CourseSession;
 use App\Models\Group;
 use App\Models\LearningMaterial;
 use App\Models\PlaylistItem;
+use App\Models\Topic;
 use App\Services\Chatbot\ChatbotService;
 use App\Services\LearningPathService;
 use Illuminate\Http\JsonResponse;
@@ -70,6 +71,7 @@ class StudentLearningPathController extends Controller
                 'duration_seconds' => $playlistItem->duration_seconds,
             ] : null,
             'materials' => $this->sessionMaterials($group, $session),
+            'topics' => $this->sessionTopics($session),
         ], 'Session details retrieved successfully');
     }
 
@@ -240,6 +242,29 @@ class StudentLearningPathController extends Controller
                 'name' => $material->name,
                 'mime_type' => $material->mime_type,
                 'size_bytes' => $material->size_bytes,
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return array<int, array{id: string, name: string}>
+     */
+    private function sessionTopics(CourseSession $session): array
+    {
+        if (! $session->academic_node_id) {
+            return [];
+        }
+
+        return Topic::query()
+            ->leafTopics()
+            ->active()
+            ->where('session_node_id', $session->academic_node_id)
+            ->ordered()
+            ->get(['id', 'name'])
+            ->map(fn (Topic $topic) => [
+                'id' => $topic->id,
+                'name' => $topic->name,
             ])
             ->values()
             ->all();

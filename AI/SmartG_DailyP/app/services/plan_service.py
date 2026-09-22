@@ -466,11 +466,12 @@ class DailyPlanService:
 
         for s_item in schedule_items:
             act_type = (s_item.activity_type or "study_session").lower()
-            if "exam" in act_type:
+            reason_text = (s_item.reason or "").lower()
+            if "exam" in act_type or "exam" in reason_text:
                 canonical_act = "exam_prep"
-            elif "practice" in act_type or "quiz" in act_type:
+            elif "practice" in act_type or "quiz" in act_type or "exercise" in reason_text or "practice" in reason_text:
                 canonical_act = "practice"
-            elif "revision" in act_type or "review" in act_type:
+            elif "revision" in act_type or "review" in act_type or "review" in reason_text or "recap" in reason_text:
                 canonical_act = "revision"
             else:
                 canonical_act = "study_session"
@@ -510,10 +511,33 @@ class DailyPlanService:
             else:
                 clamped_priority = 1
 
+            # Derive a distinct, descriptive title for each activity
+            item_title = getattr(s_item, "title", None) or getattr(s_item, "activity_title", None)
+            if not item_title or item_title.lower() == str(s_item.module_name or "").lower():
+                if s_item.reason and len(s_item.reason) > 5 and not s_item.reason.startswith("[Priority"):
+                    cleaned = s_item.reason.strip().rstrip('.')
+                    for prefix in [
+                        "Deep dive into ", "Review of ", "Practice exercises on ",
+                        "Hands-on practice on ", "Study of ", "Targeted study on ",
+                        "Comprehensive review of "
+                    ]:
+                        if cleaned.lower().startswith(prefix.lower()):
+                            cleaned = cleaned[len(prefix):]
+                            break
+                    cleaned = cleaned[:1].upper() + cleaned[1:]
+                    if len(cleaned) <= 60:
+                        item_title = cleaned
+                    else:
+                        item_title = cleaned[:57] + "..."
+                elif s_item.module_name:
+                    item_title = f"{s_item.module_name} · {canonical_act.replace('_', ' ').title()}"
+                else:
+                    item_title = f"Study Activity: {canonical_act.replace('_', ' ').title()}"
+
             daily_plan_items.append(DailyPlanItem(
                 session_id=resolved_session_id,
                 module_id=resolved_module_id,
-                title=s_item.module_name or f"Study Activity: {canonical_act.replace('_', ' ').title()}",
+                title=item_title,
                 activity_type=canonical_act,
                 estimated_minutes=s_item.duration_minutes,
                 duration_minutes=s_item.duration_minutes,

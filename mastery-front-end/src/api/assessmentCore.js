@@ -49,6 +49,9 @@ export const updateQuestion = async (questionId, question) =>
 export const listTopics = async (filters = {}) =>
   unwrapItems(await apiRequest(`/api/topics${queryString(filters)}`))
 
+export const listTopicSessions = async (topicId) =>
+  unwrapItems(await apiRequest(`/api/topics/${topicId}/sessions`))
+
 export const listAcademicModules = async (filters = {}) =>
   unwrapItems(await apiRequest(`/api/academic/modules${queryString(filters)}`))
 
