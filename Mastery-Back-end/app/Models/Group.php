@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\RoleEnum;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -26,14 +27,21 @@ class Group extends Model
         'end_date' => 'date',
     ];
 
+    public const STATUS_UPCOMING = 'upcoming';
+
     public const STATUS_ACTIVE = 'active';
 
     public const STATUS_END = 'end';
+
+    public const MIN_STUDENTS_TO_ACTIVATE = 2;
+
+    public const MIN_INSTRUCTORS_TO_ACTIVATE = 1;
 
     public static function normalizeLifecycleStatus(?string $status): string
     {
         return match (strtolower(trim((string) $status))) {
             'end', 'completed', 'cancelled' => self::STATUS_END,
+            'upcoming', 'start', 'planned' => self::STATUS_UPCOMING,
             default => self::STATUS_ACTIVE,
         };
     }
@@ -43,9 +51,44 @@ class Group extends Model
         return self::normalizeLifecycleStatus($this->status) === self::STATUS_END;
     }
 
+    public function isUpcoming(): bool
+    {
+        return self::normalizeLifecycleStatus($this->status) === self::STATUS_UPCOMING;
+    }
+
     public function isAssignable(): bool
     {
-        return self::normalizeLifecycleStatus($this->status) === self::STATUS_ACTIVE;
+        return ! $this->isEnded();
+    }
+
+    public function instructorAssignmentCount(): int
+    {
+        return AcademicScopeAssignment::query()
+            ->where('group_id', $this->id)
+            ->whereHas('user', fn ($query) => $query->role(RoleEnum::INSTRUCTOR->value))
+            ->count();
+    }
+
+    public function activeStudentCount(): int
+    {
+        return $this->enrollments()->where('status', 'active')->count();
+    }
+
+    public function syncActivationFromStaffing(): void
+    {
+        if ($this->isEnded() || ! $this->isUpcoming()) {
+            return;
+        }
+
+        if ($this->instructorAssignmentCount() < self::MIN_INSTRUCTORS_TO_ACTIVATE) {
+            return;
+        }
+
+        if ($this->activeStudentCount() < self::MIN_STUDENTS_TO_ACTIVATE) {
+            return;
+        }
+
+        $this->update(['status' => self::STATUS_ACTIVE]);
     }
 
     public function academicNode(): BelongsTo

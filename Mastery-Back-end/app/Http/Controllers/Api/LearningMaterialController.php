@@ -125,8 +125,20 @@ class LearningMaterialController extends Controller
     public function store(
         StoreLearningMaterialRequest $request
     ): JsonResponse {
-        @set_time_limit(300);
+        @set_time_limit(600);
         $validated = $request->validated();
+        $files = $request->file('files') ?: ($request->file('file') ? [$request->file('file')] : []);
+        $relativePaths = $request->input('relative_paths') ?: [];
+
+        if (empty($files)) {
+            return $this->error('No valid file uploaded.', 422);
+        }
+
+        $folderSessions = $this->mapFolderFilesToCourseSessions($request, $validated, $files);
+        if ($folderSessions) {
+            $validated['session_node_id'] = $folderSessions->first()->id;
+        }
+
         [$diploma, $session] = $this->academicContext($validated);
 
         // A scoped instructor can only upload against their assigned diploma.
@@ -170,13 +182,6 @@ class LearningMaterialController extends Controller
 
         $topicId = $this->resolvedTopicId($validated['topic_id'] ?? null, $diploma);
 
-        $files = $request->file('files') ?: ($request->file('file') ? [$request->file('file')] : []);
-        $relativePaths = $request->input('relative_paths') ?: [];
-
-        if (empty($files)) {
-            return $this->error('No valid file uploaded.', 422);
-        }
-
         $uploadNames = array_map(
             static fn ($file) => $file->getClientOriginalName(),
             $files,
@@ -198,9 +203,13 @@ class LearningMaterialController extends Controller
             $mimeType = $file->getMimeType();
             $sizeBytes = $file->getSize();
 
-            $targetSession = $course
-                ? $session
-                : $this->resolveSessionNodeForFile($diploma->id, (string) $relPath, $originalName, $session);
+            $targetSession = $folderSessions
+                ? $folderSessions->values()->get($idx)
+                : ($course
+                    ? $session
+                    : $this->resolveSessionNodeForFile($diploma->id, (string) $relPath, $originalName, $session));
+
+            abort_unless($targetSession, 422, 'Unable to match this file to a session.');
 
             // One row per target group; each row gets its own stored copy so
             // deleting one material never removes another's file.
@@ -237,7 +246,7 @@ class LearningMaterialController extends Controller
         $autoPublish = $this->publishesMaterialsWithoutReview($request->user());
 
         if ($autoPublish) {
-            @set_time_limit(330);
+            @set_time_limit(630);
             foreach ($createdMaterials as $material) {
                 $this->publishMaterialWithoutReview($material, $request->user());
             }
@@ -293,8 +302,12 @@ class LearningMaterialController extends Controller
             $material,
         );
 
+        if (! empty($validated['course_node_id'])) {
+            $this->courseContext($validated['course_node_id'], $diploma, $session);
+        }
+
         $attributes = [
-            'name' => $validated['name'] ?? $material->name,
+            'name' => $material->name,
             'diploma_node_id' => $diploma->id,
             'session_node_id' => $session->id,
             'group_id' => $group?->id ?? $material->group_id,
@@ -305,22 +318,18 @@ class LearningMaterialController extends Controller
         $replacement = $request->file('file');
 
         if ($replacement) {
-            @set_time_limit(300);
+            @set_time_limit(600);
 
             $oldDisk = $material->disk;
             $oldPath = $material->path;
             $oldSourceFile = $material->original_name;
 
             $originalName = $replacement->getClientOriginalName();
+            $attributes['name'] = $originalName;
             $attributes['original_name'] = $originalName;
             $attributes['mime_type'] = $replacement->getMimeType();
             $attributes['size_bytes'] = $replacement->getSize();
             $attributes['processing_error'] = null;
-
-            // The name follows the new file unless the user set one explicitly.
-            if (! isset($validated['name'])) {
-                $attributes['name'] = $originalName;
-            }
 
             // Content changed: previous approval no longer holds, and the file
             // must not stay in the AI index until it is approved again.
@@ -611,7 +620,7 @@ class LearningMaterialController extends Controller
         $reviewed = in_array($validated['status'], ['indexed', 'failed'], true);
 
         if ($validated['status'] === 'indexed') {
-            @set_time_limit(330);
+            @set_time_limit(630);
             $ingestResult = $this->ingestStoredMaterial($material);
             $ingestMessage = strtolower((string) ($ingestResult['message'] ?? ''));
             $timedOut = ! ($ingestResult['ok'] ?? false)
@@ -619,7 +628,7 @@ class LearningMaterialController extends Controller
 
             if ($timedOut) {
                 return $this->error(
-                    'Indexing this material took longer than 5 minutes. Please try again.',
+                    'Indexing this material took longer than 10 minutes. Please try again.',
                     504,
                 );
             }
@@ -948,12 +957,16 @@ class LearningMaterialController extends Controller
 
         $topic = Topic::query()
             ->leafTopics()
-            ->active()
             ->where('id', $topicId)
             ->where('diploma_node_id', $diploma->id)
+            ->where('status', '!=', Topic::STATUS_RETIRED)
+            ->whereHas('parentTopic', function ($parent) {
+                $parent->where('kind', Topic::KIND_GROUP)
+                    ->where('status', '!=', Topic::STATUS_RETIRED);
+            })
             ->first();
 
-        abort_unless($topic, 422, 'Choose an active topic in this diploma.');
+        abort_unless($topic, 422, 'Choose an existing topic in this diploma.');
 
         return $topic->id;
     }
@@ -1129,6 +1142,84 @@ class LearningMaterialController extends Controller
         $sessionIndex = $sessionPos === false ? 1 : $sessionPos + 1;
 
         return [$course, $moduleId, $sessionIndex];
+    }
+
+    /**
+     * Folder uploads must send one supported file per session in the selected
+     * course, in order (file 1 → session 1, file 2 → session 2).
+     *
+     * @param  array<int, \Illuminate\Http\UploadedFile>  $files
+     * @return \Illuminate\Support\Collection<int, AcademicNode>|null
+     */
+    private function mapFolderFilesToCourseSessions(
+        Request $request,
+        array $validated,
+        array $files,
+    ): ?\Illuminate\Support\Collection {
+        if (! $request->hasFile('files')) {
+            return null;
+        }
+
+        $courseId = $validated['course_node_id'] ?? null;
+        abort_unless($courseId, 422, 'Choose a course. Folder files must match that course\'s sessions one-to-one.');
+
+        $diplomaId = $validated['diploma_node_id'] ?? null;
+        $course = AcademicNode::query()
+            ->where('id', $courseId)
+            ->where('level', 'course')
+            ->when($diplomaId, fn ($query) => $query->where('parent_id', $diplomaId))
+            ->first();
+
+        abort_unless($course, 422, 'The selected course does not belong to the selected diploma.');
+
+        $sessions = AcademicNode::query()
+            ->where('parent_id', $course->id)
+            ->where('level', 'session')
+            ->orderBy('created_at')
+            ->orderBy('title')
+            ->get()
+            ->keyBy(fn (AcademicNode $session) => (string) $session->id);
+
+        abort_if(
+            $sessions->isEmpty(),
+            422,
+            'This course has no sessions. Add sessions in Academic Structure first.',
+        );
+
+        $fileCount = count($files);
+        $sessionCount = $sessions->count();
+        abort_unless(
+            $fileCount === $sessionCount,
+            422,
+            "The number of files must equal the number of sessions in this course. This course has {$sessionCount} sessions, but the folder has {$fileCount} supported files.",
+        );
+
+        $requested = array_values(array_filter((array) $request->input('session_node_ids', [])));
+        if ($requested !== []) {
+            abort_unless(
+                count($requested) === $sessionCount,
+                422,
+                'The number of files must equal the number of sessions in this course.',
+            );
+
+            $uniqueRequested = array_values(array_unique(array_map('strval', $requested)));
+            abort_unless(
+                count($uniqueRequested) === $sessionCount,
+                422,
+                'Each file must map to a different session in this course.',
+            );
+
+            $ordered = collect();
+            foreach ($requested as $sessionId) {
+                $session = $sessions->get((string) $sessionId);
+                abort_unless($session, 422, 'Each file must map to a session in the selected course.');
+                $ordered->push($session);
+            }
+
+            return $ordered->values();
+        }
+
+        return $sessions->values();
     }
 
     private function resolveSessionNodeForFile(

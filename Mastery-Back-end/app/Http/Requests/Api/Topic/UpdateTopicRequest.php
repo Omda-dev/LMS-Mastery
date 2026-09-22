@@ -28,6 +28,12 @@ class UpdateTopicRequest extends FormRequest
             'name' => ['sometimes', 'required', 'string', 'max:120'],
             'parent_topic_id' => ['sometimes', 'required', 'uuid', 'exists:topics,id'],
             'display_order' => ['sometimes', 'integer', 'min:0'],
+            'academic_group_id' => [
+                'sometimes',
+                'nullable',
+                'uuid',
+                'exists:groups,id',
+            ],
             'diploma_node_id' => ['prohibited'],
             'kind' => ['prohibited'],
             'status' => ['prohibited'],

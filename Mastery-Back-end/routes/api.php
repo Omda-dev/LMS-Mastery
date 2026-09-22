@@ -159,9 +159,11 @@ Route::middleware([
     Route::post('/attempts/{attempt}/violations', [AttemptController::class, 'violations'])->name('attempts.violations');
 });
 
-Route::middleware('auth:sanctum')
+Route::middleware([
+    'auth:sanctum',
+    'role:'.$academicStaffRoles,
+])
     ->prefix('instructor')
-    ->middleware('role:'.$academicStaffRoles)
     ->group(function () {
         Route::get(
             'sessions/{session}',
@@ -222,6 +224,8 @@ Route::middleware('auth:sanctum')
         Route::delete('smart-groups/{group}', [SmartGroupController::class, 'destroy']);
         Route::post('smart-groups/{group}/members', [SmartGroupController::class, 'members']);
         Route::post('smart-groups/{group}/evaluate', [SmartGroupController::class, 'evaluate']);
+        Route::post('smart-groups/generate-ai', [SmartGroupController::class, 'generateAi'])->name('smart-groups.generate-ai');
+        Route::post('smart-groups/{group}/generate-practice-exam', [SmartGroupController::class, 'generatePracticeExam'])->name('smart-groups.generate-practice-exam');
 
         Route::post('daily-plan/items/{item}/pin', [InstructorDailyPlanController::class, 'pin']);
         Route::post('daily-plan/items/{item}/unpin', [InstructorDailyPlanController::class, 'unpin']);
@@ -284,18 +288,6 @@ Route::middleware(['auth:sanctum', 'role:'.RoleEnum::ACADEMIC_ADMINISTRATOR->val
         Route::post('/{group}/review', [AcademicSmartGroupController::class, 'review']);
     });
 
-Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::ABILITY_PROPOSE_SMART_GROUP])
-    ->post('ai/smart-groups', [AiSmartGroupController::class, 'store'])
-    ->name('ai.smart-groups.store');
-
-Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM])
-    ->post('ai/practice-exams', [\App\Http\Controllers\Api\AI\AiPracticeExamController::class, 'store'])
-    ->name('ai.practice-exams.store');
-
-Route::middleware(['auth:sanctum', 'abilities:'.\App\Support\AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN])
-    ->post('ai/daily-plans', [\App\Http\Controllers\Api\AI\AiDailyPlanController::class, 'store'])
-    ->name('ai.daily-plans.store');
-
 Route::middleware('auth:sanctum')->prefix('chatbot')->group(function () {
     Route::get('/telemetry', [\App\Http\Controllers\Api\Chatbot\ChatbotTelemetryController::class, 'index']);
     Route::post('/threads', [\App\Http\Controllers\Api\Chatbot\ChatbotThreadController::class, 'store']);
@@ -334,6 +326,7 @@ Route::middleware(['auth:sanctum', 'role:'.$staffRoles])->group(function () {
     Route::delete('topics/{topic}', [TopicController::class, 'destroy']);
     Route::post('topics/{topic}/retire', [TopicController::class, 'retire']);
     Route::post('topics/{topic}/reactivate', [TopicController::class, 'reactivate']);
+    Route::post('topics/{topic}/activate', [TopicController::class, 'activate']);
 
     Route::get('materials', [LearningMaterialController::class, 'index']);
     Route::get('instructor/materials', [LearningMaterialController::class, 'index']);

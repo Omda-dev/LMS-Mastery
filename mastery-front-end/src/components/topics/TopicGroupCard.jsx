@@ -1,6 +1,13 @@
 import { ArrowDown, ArrowUp, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { Pill } from '../ui'
 
+const groupStatusMeta = (status) => {
+  const value = String(status || 'active').toLowerCase()
+  if (value === 'upcoming') return { label: 'Upcoming', tone: 'amber' }
+  if (value === 'retired') return { label: 'Retired', tone: 'slate' }
+  return { label: 'Active', tone: 'mint' }
+}
+
 const ActionButton = ({ label, onClick, children, danger = false, disabled = false }) => (
   <button type="button" title={label} aria-label={label} disabled={disabled} onClick={onClick} className={`grid h-8 w-8 place-items-center rounded-lg border border-slate-200 bg-white disabled:cursor-not-allowed disabled:opacity-35 ${danger ? 'text-rose-600 hover:bg-rose-50' : 'text-slate-500 hover:bg-slate-50 hover:text-ink-950'}`}>
     {children}
@@ -32,9 +39,12 @@ const TopicRow = ({ topic, canManage, onEdit, onDelete, onToggleStatus, onMove, 
   )
 }
 
-export function TopicGroupCard({ group, index, total, canManage, onAddTopic, onEdit, onDelete, onToggleStatus, onMoveGroup, onMoveTopic }) {
-  const retired = group.status === 'retired'
+export function TopicGroupCard({ group, index, total, canManage, academicGroupName = '', onAddTopic, onEdit, onDelete, onToggleStatus, onActivate, onMoveGroup, onMoveTopic }) {
+  const status = String(group.status || 'active').toLowerCase()
+  const upcoming = status === 'upcoming'
+  const retired = status === 'retired'
   const topics = group.children || []
+  const statusMeta = groupStatusMeta(status)
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -42,17 +52,25 @@ export function TopicGroupCard({ group, index, total, canManage, onAddTopic, onE
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-bold text-ink-950">{group.name}</h3>
-            <Pill tone={retired ? 'slate' : 'blue'}>{retired ? 'Retired group' : 'Topic group'}</Pill>
+            <Pill tone={statusMeta.tone}>{statusMeta.label}</Pill>
           </div>
-          <p className="mt-1 text-xs text-slate-500">{topics.length} topics</p>
+          <p className="mt-1 text-xs text-slate-500">
+            {topics.length} topics
+            {academicGroupName ? ` · Group: ${academicGroupName}` : ''}
+            {!upcoming && !retired ? '' : upcoming ? ' · future curriculum' : ' · historical curriculum'}
+          </p>
         </div>
         {canManage && (
           <div className="flex flex-wrap gap-1.5">
-            {!retired && <button type="button" onClick={onAddTopic} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-3 text-[11px] font-bold text-white"><Plus size={13} /> Add topic</button>}
+            {upcoming && <button type="button" onClick={onAddTopic} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-3 text-[11px] font-bold text-white">Add topic <Plus size={13} /></button>}
+            {upcoming && <button type="button" onClick={onActivate} className="inline-flex h-8 items-center rounded-lg border border-mint-200 bg-mint-50 px-3 text-[11px] font-bold text-mint-800">Activate</button>}
+            {!upcoming && (
+              <span title="New topics can only be added to upcoming curriculum groups." className="sr-only">New topics can only be added to upcoming curriculum groups.</span>
+            )}
             <ActionButton label="Move group up" disabled={index === 0} onClick={() => onMoveGroup(-1)}><ArrowUp size={14} /></ActionButton>
             <ActionButton label="Move group down" disabled={index === total - 1} onClick={() => onMoveGroup(1)}><ArrowDown size={14} /></ActionButton>
             <ActionButton label="Edit group" onClick={() => onEdit(group)}><Pencil size={14} /></ActionButton>
-            <ActionButton label={retired ? 'Reactivate group' : 'Retire group'} onClick={() => onToggleStatus(group)}><RotateCcw size={14} /></ActionButton>
+            {!upcoming && <ActionButton label={retired ? 'Reactivate group' : 'Retire group'} onClick={() => onToggleStatus(group)}><RotateCcw size={14} /></ActionButton>}
             <ActionButton label="Delete group" danger onClick={() => onDelete(group)}><Trash2 size={14} /></ActionButton>
           </div>
         )}

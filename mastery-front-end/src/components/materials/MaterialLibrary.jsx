@@ -188,7 +188,7 @@ export function MaterialLibrary({ items, loading, diplomas = [], sessions = [], 
     } catch (requestError) {
       const timedOut = requestError.status === 504 || requestError.message === 'The server took too long to respond.'
       setError(timedOut
-        ? 'Indexing this material took longer than 5 minutes. Please try again.'
+        ? 'Indexing this material took longer than 10 minutes. Please try again.'
         : (requestError.message || 'Unable to review this material.'))
       return false
     } finally {

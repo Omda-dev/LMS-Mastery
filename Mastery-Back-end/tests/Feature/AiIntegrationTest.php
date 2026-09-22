@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Enums\QuestionSource;
 use App\Enums\QuestionStatus;
 use App\Enums\RoleEnum;
+use App\Models\AcademicNode;
+use App\Models\AcademicScopeAssignment;
 use App\Models\Course;
 use App\Models\CourseSession;
 use App\Models\DailyPlan;
@@ -16,8 +18,7 @@ use App\Models\SmartGroupPracticeExam;
 use App\Models\Student;
 use App\Models\Topic;
 use App\Models\User;
-use App\Support\AiServiceAccount;
-use Database\Seeders\AiServiceUserSeeder;
+use App\Services\AI\SmartGroupAiClient;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RolePermissionSeeder;
 use Database\Seeders\RoleSeeder;
@@ -35,94 +36,17 @@ class AiIntegrationTest extends TestCase
         $this->seed([PermissionSeeder::class, RoleSeeder::class, RolePermissionSeeder::class]);
     }
 
-    private function aiUser(): User
+    private function createInstructor(): User
     {
-        $this->seed(AiServiceUserSeeder::class);
+        $user = User::factory()->create(['name' => 'Dr. Instructor']);
+        $user->assignRole(RoleEnum::INSTRUCTOR->value);
 
-        return AiServiceAccount::userOrFail();
+        return $user;
     }
 
-    public function test_guest_cannot_access_ai_endpoints(): void
+    private function createStudent(): array
     {
-        $this->postJson('/api/ai/practice-exams', [])->assertUnauthorized();
-        $this->postJson('/api/ai/daily-plans', [])->assertUnauthorized();
-    }
-
-    public function test_token_without_ability_is_forbidden(): void
-    {
-        $ai = $this->aiUser();
-        Sanctum::actingAs($ai, []);
-
-        $this->postJson('/api/ai/practice-exams', ['questions' => []])->assertForbidden();
-        $this->postJson('/api/ai/daily-plans', ['student_id' => 'foo'])->assertForbidden();
-    }
-
-    public function test_ai_can_store_practice_exam_with_questions(): void
-    {
-        $ai = $this->aiUser();
-        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM]);
-
-        $payload = [
-            'assessment_type' => 'Exam',
-            'exam_id' => null,
-            'module_ids' => ['1'],
-            'session_ids' => ['1_1', '1_2', '2_1'],
-            'group_aim' => 'Remediation on JavaScript Arrays and Objects',
-            'title' => 'Smart Group Practice Exam',
-            'questions' => [
-                [
-                    'id' => 'ai_q_001',
-                    'question_text' => 'What does Array.prototype.map return?',
-                    'type' => 'single_choice',
-                    'difficulty' => 'medium',
-                    'options' => ['A new array', 'The same array', 'A boolean', 'An object'],
-                    'answer' => 'A new array',
-                    'explanation' => 'map() creates a new array populated with the results of calling a provided function on every element.',
-                    'mark' => 2,
-                    'module_id' => '1',
-                    'session_id' => '1_1',
-                ],
-                [
-                    'id' => 'ai_q_002',
-                    'question_text' => 'Write a function sum(a, b) that returns their sum.',
-                    'type' => 'code',
-                    'difficulty' => 'easy',
-                    'starter_code' => 'function sum(a, b) { return a + b; }',
-                    'answer' => 'function sum(a, b) { return a + b; }',
-                    'explanation' => 'Simple addition.',
-                    'mark' => 5,
-                    'module_id' => '1',
-                    'session_id' => '1_2',
-                ],
-            ],
-        ];
-
-        $response = $this->postJson('/api/ai/practice-exams', $payload);
-
-        $response->assertCreated();
-        $response->assertJsonPath('success', true);
-        $response->assertJsonPath('data.imported_count', 2);
-
-        $this->assertDatabaseHas('questions', [
-            'ai_question_id' => 'ai_q_001',
-            'content' => 'What does Array.prototype.map return?',
-            'source' => QuestionSource::AI->value,
-            'status' => QuestionStatus::DRAFT->value,
-        ]);
-
-        $this->assertDatabaseHas('questions', [
-            'ai_question_id' => 'ai_q_002',
-            'source' => QuestionSource::AI->value,
-            'status' => QuestionStatus::DRAFT->value,
-        ]);
-    }
-
-    public function test_ai_can_store_daily_plan_and_items(): void
-    {
-        $ai = $this->aiUser();
-        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN]);
-
-        $user = User::factory()->create(['name' => 'Test Student']);
+        $user = User::factory()->create(['name' => 'John Student']);
         $user->assignRole(RoleEnum::STUDENT->value);
         $student = $user->resolveStudentProfile();
         $student->update([
@@ -130,201 +54,178 @@ class AiIntegrationTest extends TestCase
             'available_study_days' => ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'],
         ]);
 
-        // Create a course and course_session with crm_external_id '1_1'
-        $diploma = Diploma::query()->create([
-            'crm_external_id' => 'CRM-DIP-' . uniqid(),
-            'name' => 'Computer Science Diploma ' . uniqid(),
-            'code' => 'DIP-' . uniqid(),
-            'is_active' => true,
+        return [$user, $student];
+    }
+
+    public function test_legacy_ai_callback_routes_are_decommissioned(): void
+    {
+        $this->postJson('/api/ai/practice-exams', [])->assertNotFound();
+        $this->postJson('/api/ai/daily-plans', [])->assertNotFound();
+        $this->postJson('/api/ai/smart-groups', [])->assertNotFound();
+    }
+
+    public function test_guest_cannot_access_ai_generation_endpoints(): void
+    {
+        $this->postJson('/api/instructor/smart-groups/generate-ai', [])
+            ->assertUnauthorized();
+
+        $this->postJson('/api/student/daily-plan/generate', [])
+            ->assertUnauthorized();
+    }
+
+    public function test_student_cannot_access_instructor_smart_group_ai_endpoint(): void
+    {
+        [$studentUser] = $this->createStudent();
+        Sanctum::actingAs($studentUser);
+
+        $this->postJson('/api/instructor/smart-groups/generate-ai', [
+            'topic_id' => (string) \Illuminate\Support\Str::uuid(),
+        ])->assertForbidden();
+    }
+
+    public function test_invalid_smart_group_payload_returns_422(): void
+    {
+        $instructor = $this->createInstructor();
+        Sanctum::actingAs($instructor);
+
+        // Missing required topic_id
+        $this->postJson('/api/instructor/smart-groups/generate-ai', [
+            'group_aim' => 'Algebra review',
+        ])->assertStatus(422);
+
+        // Non-existent topic_id
+        $this->postJson('/api/instructor/smart-groups/generate-ai', [
+            'topic_id' => '00000000-0000-0000-0000-000000000099',
+        ])->assertStatus(422);
+    }
+
+    public function test_instructor_cannot_generate_smart_group_for_out_of_scope_topic(): void
+    {
+        $instructor = $this->createInstructor();
+        Sanctum::actingAs($instructor);
+
+        // Create two diplomas
+        $diplomaNode1 = AcademicNode::query()->create([
+            'title' => 'Assigned Diploma',
+            'level' => 1,
+            'status' => 'active',
         ]);
-        $course = Course::query()->create([
-            'diploma_id' => $diploma->id,
-            'crm_external_id' => 'CRM-CRS-' . uniqid(),
-            'name' => 'Computer Science Course',
-            'is_active' => true,
+        $diplomaNode2 = AcademicNode::query()->create([
+            'title' => 'Unassigned Diploma',
+            'level' => 1,
+            'status' => 'active',
         ]);
-        $session = CourseSession::query()->create([
-            'course_id' => $course->id,
-            'crm_external_id' => '1_1',
-            'sequence' => 1,
-            'official_start_at' => now()->subDays(2),
-            'official_end_at' => now()->addDays(2),
-            'content_status' => 'published',
+
+        // Assign instructor to diploma 1 only
+        AcademicScopeAssignment::query()->create([
+            'user_id' => $instructor->id,
+            'diploma_node_id' => $diplomaNode1->id,
+        ]);
+
+        // Create topic in diploma 2
+        $outOfScopeTopic = Topic::query()->create([
+            'name' => 'Advanced Robotics',
+            'diploma_node_id' => $diplomaNode2->id,
             'is_active' => true,
         ]);
 
-        $payload = [
-            'student_id' => $student->id,
-            'plan_date' => '2026-09-20',
-            'capacity_minutes' => 180,
-            'items' => [
-                [
-                    'session_id' => '1_1',
-                    'module_id' => 1,
-                    'title' => 'Core Study: Functions & Scope',
-                    'activity_type' => 'study_session',
-                    'estimated_minutes' => 90,
-                    'priority' => 1,
-                    'notes' => 'Midterm prep',
-                ],
-                [
-                    'session_id' => $session->id, // test with real UUID
-                    'module_id' => 1,
-                    'title' => 'Practice Lab: Closures',
-                    'activity_type' => 'practice',
-                    'estimated_minutes' => 90,
-                    'priority' => 2,
-                    'notes' => 'Reinforcement drill',
-                ],
-            ],
-            'priority_practice_sets' => [
-                [
-                    'priority' => 1,
-                    'practice_title' => 'Functions Practice',
-                    'questions' => [
-                        [
-                            'id' => 'dp_q_001',
-                            'question_text' => 'What is a closure in JavaScript?',
-                            'type' => 'single_choice',
-                            'options' => ['A function bundled with lexical scope', 'A loop', 'A DOM element'],
-                            'correct_answer' => 'A function bundled with lexical scope',
-                            'explanation' => 'Closures allow inner functions to access outer scope.',
-                        ],
+        $response = $this->postJson('/api/instructor/smart-groups/generate-ai', [
+            'topic_id' => $outOfScopeTopic->id,
+        ]);
+
+        $response->assertForbidden();
+        $response->assertJsonPath('message', 'The selected topic is outside your assigned academic scope.');
+    }
+
+    public function test_instructor_can_generate_smart_group_via_laravel_mediated_flow(): void
+    {
+        $instructor = $this->createInstructor();
+        Sanctum::actingAs($instructor);
+
+        $topic = Topic::query()->create([
+            'name' => 'Functions & Closures',
+            'is_active' => true,
+        ]);
+
+        // Mock SmartGroupAiClient to simulate successful FastAPI calculation
+        $mockClient = $this->createMock(SmartGroupAiClient::class);
+        $mockClient->expects($this->once())
+            ->method('generatePracticeExam')
+            ->willReturn([
+                'status' => 'success',
+                'practice_exam_id' => 'pe_exam_mock_001',
+                'group_aim' => 'Master functions and closures',
+                'questions' => [
+                    [
+                        'id' => 'mock_q_01',
+                        'question_text' => 'What is lexical scoping in JavaScript?',
+                        'type' => 'single_choice',
+                        'difficulty' => 'medium',
+                        'options' => ['Scope determined by position in code', 'Dynamic runtime scope', 'Global only'],
+                        'correct_answer' => 'Scope determined by position in code',
+                        'explanation' => 'Lexical scope is based on physical nesting.',
+                        'mark' => 2,
                     ],
                 ],
-            ],
+            ]);
+
+        $this->app->instance(SmartGroupAiClient::class, $mockClient);
+
+        $payload = [
+            'topic_id' => $topic->id,
+            'name' => 'Functions Mastery Cohort',
+            'group_aim' => 'Master functions and closures',
         ];
 
-        $response = $this->postJson('/api/ai/daily-plans', $payload);
+        $response = $this->postJson('/api/instructor/smart-groups/generate-ai', $payload);
 
         $response->assertCreated();
         $response->assertJsonPath('success', true);
-        $response->assertJsonPath('data.items_count', 2);
-        $response->assertJsonPath('data.practice_questions_imported', 1);
+        $response->assertJsonPath('data.name', 'Functions Mastery Cohort');
 
-        $this->assertDatabaseHas('daily_plans', [
-            'student_id' => $student->id,
-            'plan_date' => '2026-09-20',
-            'capacity_minutes' => 180,
-            'total_minutes' => 180,
-        ]);
-
-        $this->assertDatabaseHas('daily_plan_items', [
-            'module_id' => 1,
-            'session_id' => $session->id,
-            'estimated_minutes' => 90,
-            'activity_type' => 'study_session',
+        // Verify database persistence: created_by MUST be the human instructor!
+        $this->assertDatabaseHas('mastery_groups', [
+            'name' => 'Functions Mastery Cohort',
+            'source' => 'ai',
+            'created_by' => $instructor->id,
+            'focus_topic_id' => $topic->id,
+            'status' => 'pending_approval',
         ]);
 
         $this->assertDatabaseHas('questions', [
-            'ai_question_id' => 'dp_q_001',
-            'content' => 'What is a closure in JavaScript?',
+            'ai_question_id' => 'mock_q_01',
+            'content' => 'What is lexical scoping in JavaScript?',
             'source' => QuestionSource::AI->value,
             'status' => QuestionStatus::DRAFT->value,
-        ]);
-    }
-
-    public function test_store_daily_plan_rejects_missing_or_invalid_student_id_with_422(): void
-    {
-        $ai = $this->aiUser();
-        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN]);
-
-        // Missing student_id
-        $this->postJson('/api/ai/daily-plans', [
-            'plan_date' => '2026-09-20',
-            'items' => [],
-        ])->assertStatus(422);
-
-        // Invalid non-existent student_id
-        $nonExistentUuid = '00000000-0000-0000-0000-000000000099';
-        $this->postJson('/api/ai/daily-plans', [
-            'student_id' => $nonExistentUuid,
-            'plan_date' => '2026-09-20',
-            'items' => [],
-        ])->assertStatus(422);
-    }
-
-    public function test_store_daily_plan_rejects_unresolvable_session_id_with_422(): void
-    {
-        $ai = $this->aiUser();
-        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_DAILY_PLAN]);
-
-        $user = User::factory()->create();
-        $user->assignRole(RoleEnum::STUDENT->value);
-        $student = $user->resolveStudentProfile();
-
-        $response = $this->postJson('/api/ai/daily-plans', [
-            'student_id' => $student->id,
-            'plan_date' => '2026-09-20',
-            'items' => [
-                [
-                    'session_id' => 'unresolvable_crm_code_999',
-                    'estimated_minutes' => 30,
-                    'activity_type' => 'practice',
-                ],
-            ],
+            'created_by' => $instructor->id,
         ]);
 
-        $response->assertStatus(422);
-        $response->assertJsonPath('success', false);
-    }
-
-    public function test_store_practice_exam_links_to_smart_group_practice_exams(): void
-    {
-        $ai = $this->aiUser();
-        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM]);
-
-        $group = MasteryGroup::query()->create([
-            'name' => 'Math Smart Group',
-            'type' => \App\Enums\GroupType::SMART->value,
-            'status' => \App\Enums\GroupStatus::ACTIVE->value,
-            'source' => 'ai',
-            'created_by' => $ai->id,
-        ]);
-
-        $payload = [
-            'group_id' => $group->id,
-            'practice_exam_id' => 'pe_test_123',
-            'group_aim' => 'Master algebra',
-            'questions' => [
-                [
-                    'id' => 'q_pe_01',
-                    'question_text' => 'What is x if 2x = 4?',
-                    'type' => 'single_choice',
-                    'difficulty' => 'easy',
-                    'answer' => '2',
-                ],
-            ],
-        ];
-
-        $response = $this->postJson('/api/ai/practice-exams', $payload);
-        $response->assertCreated();
+        $group = MasteryGroup::query()->where('name', 'Functions Mastery Cohort')->first();
+        $this->assertNotNull($group);
 
         $this->assertDatabaseHas('smart_group_practice_exams', [
             'group_id' => $group->id,
-            'practice_exam_id' => 'pe_test_123',
-            'group_aim' => 'Master algebra',
+            'practice_exam_id' => 'pe_exam_mock_001',
             'status' => 'assigned',
         ]);
     }
 
-    public function test_store_practice_exam_rejects_unresolvable_topic_id_with_422(): void
+    public function test_student_can_generate_daily_plan_via_canonical_endpoint(): void
     {
-        $ai = $this->aiUser();
-        Sanctum::actingAs($ai, [AiServiceAccount::ABILITY_SUBMIT_PRACTICE_EXAM]);
+        [$studentUser, $student] = $this->createStudent();
+        Sanctum::actingAs($studentUser);
 
-        $payload = [
-            'questions' => [
-                [
-                    'id' => 'q_pe_02',
-                    'question_text' => 'Solve for y',
-                    'type' => 'single_choice',
-                    'topic_id' => '00000000-0000-0000-0000-000000000088',
-                    'answer' => '5',
-                ],
-            ],
-        ];
+        $response = $this->postJson('/api/student/daily-plan/generate', [
+            'date' => '2026-09-22',
+        ]);
 
-        $this->postJson('/api/ai/practice-exams', $payload)->assertStatus(422);
+        $response->assertCreated();
+        $response->assertJsonPath('success', true);
+
+        // Verify database persistence under student ID
+        $this->assertDatabaseHas('daily_plans', [
+            'student_id' => $student->id,
+            'plan_date' => '2026-09-22',
+        ]);
     }
 }

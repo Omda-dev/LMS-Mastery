@@ -34,6 +34,12 @@ class StoreTopicRequest extends FormRequest
             ],
             'name' => ['required', 'string', 'max:120'],
             'display_order' => ['sometimes', 'integer', 'min:0'],
+            'academic_group_id' => [
+                'sometimes',
+                'nullable',
+                'uuid',
+                'exists:groups,id',
+            ],
         ];
     }
 }

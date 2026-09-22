@@ -4,8 +4,10 @@ import {
   SUPPORTED_MATERIAL_EXTENSIONS,
   describeFolderSelection,
   extensionOf,
+  folderSessionCountMismatchMessage,
   isSupportedMaterialFile,
   partitionFolderFiles,
+  sortFolderFilesForSessions,
 } from './materialFormats'
 
 const asFile = (name) => ({ name })
@@ -89,5 +91,28 @@ describe('partitionFolderFiles / describeFolderSelection', () => {
   it('handles an empty/missing list as zero supported, zero skipped', () => {
     expect(describeFolderSelection([]).summary).toBe('0 supported files selected')
     expect(describeFolderSelection(null).summary).toBe('0 supported files selected')
+  })
+})
+
+describe('sortFolderFilesForSessions', () => {
+  it('orders files numerically so they line up with session 1, 2, 3', () => {
+    const files = [
+      { name: 'session10.pdf', webkitRelativePath: 'Module/Session 10/session10.pdf' },
+      { name: 'session2.pdf', webkitRelativePath: 'Module/Session 2/session2.pdf' },
+      { name: 'session1.pdf', webkitRelativePath: 'Module/Session 1/session1.pdf' },
+    ]
+    expect(sortFolderFilesForSessions(files).map((file) => file.name)).toEqual([
+      'session1.pdf',
+      'session2.pdf',
+      'session10.pdf',
+    ])
+  })
+})
+
+describe('folderSessionCountMismatchMessage', () => {
+  it('states both counts so the uploader can fix the folder', () => {
+    expect(folderSessionCountMismatchMessage(5, 3)).toBe(
+      'The number of files must equal the number of sessions in this course. This course has 3 sessions, but the folder has 5 supported files.',
+    )
   })
 })

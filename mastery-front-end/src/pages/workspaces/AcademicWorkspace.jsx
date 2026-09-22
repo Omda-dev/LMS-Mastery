@@ -108,11 +108,10 @@ export const AcademicOverview = ({ onNavigate }) => {
   )
 }
 
-export const AcademicStructure = ({ onNavigate }) => {
+export const AcademicStructure = () => {
   const { activeRole } = useUser()
   const isSystemObserver = activeRole === 'system_administrator'
   const canManage = activeRole === 'academic_administrator'
-  const canReachTaxonomy = isPageAllowed(activeRole, 'topic-taxonomy')
   const remote = useCollection(portalPaths.academicStructure)
   const items = remote.items
   const add = (item) => remote.setItems((current) => [item, ...current])
@@ -138,64 +137,38 @@ export const AcademicStructure = ({ onNavigate }) => {
         eyebrow={activeRole === 'system_administrator' ? 'System administrator' : undefined}
         title="Academic structure"
         description={isSystemObserver ? 'Read-only academic structure view for operational monitoring. Academic changes remain with the academic team.' : 'Create diplomas, sessions, and groups using stable Mastery identifiers.'}
-        action={(
-          <div className="flex shrink-0 flex-wrap gap-2">
-            {canReachTaxonomy && (
-              <OpenTopicTaxonomyButton
-                onNavigate={onNavigate}
-                className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700"
-              />
-            )}
-            {canManage && (
-              <>
-                <button type="button" onClick={() => setGroupOpen(true)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700">Add group</button>
-                {canAddDiploma && <button type="button" onClick={() => setFormOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Add diploma & sessions</button>}
-              </>
-            )}
-          </div>
-        )}
+        action={canManage && canAddDiploma ? (
+          <button type="button" onClick={() => setFormOpen(true)} className="rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white">Add diploma & sessions</button>
+        ) : undefined}
       />
-      <div className="grid gap-4 lg:grid-cols-[1.35fr_.65fr]">
-        <Panel>
-          <SectionHeader
-            title="Assigned structure"
-            subtitle="Diploma, sessions, and groups."
-            action={canManage && (
-              <button type="button" onClick={() => setGroupOpen(true)} className="text-xs font-bold text-teal-700">Add group</button>
-            )}
-          />
+      <Panel>
+        <SectionHeader
+          title="Assigned structure"
+          subtitle="Diploma, sessions, and groups."
+          action={canManage && (
+            <button type="button" onClick={() => setGroupOpen(true)} className="text-xs font-bold text-teal-700">Add group</button>
+          )}
+        />
         {remote.loading && <ListSkeleton rows={4} />}
         {!remote.loading && !items.length && <EmptyState icon={Network} title="Empty tree" description="Add a diploma name and the sessions that will be taught." />}
-          {!!items.length && (
-            <div className="space-y-3 px-5 py-5 sm:px-6">
-              {items.map((item) => (
-                <DiplomaSessions
-                  key={item.id || item.code || item.name}
-                  item={item}
-                  canManage={canManage}
-                  siblingDiplomaNames={items
-                    .filter((entry) => entry.id !== item.id)
-                    .map((entry) => entry.name || entry.title)
-                    .filter(Boolean)}
-                  onChanged={update}
-                  onDeleted={remove}
-                />
-              ))}
-            </div>
-          )}
-        </Panel>
-        <Panel className="p-6">
-          <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-mint-500">Data integrity</p>
-          <h3 className="mt-2 font-bold text-ink-950">Migration-ready identifiers</h3>
-          <p className="mt-3 text-sm text-slate-500">Internal IDs never depend on display names. Later CRM identifiers can map without changing historical references.</p>
-          {canReachTaxonomy && (
-            <OpenTopicTaxonomyButton
-              onNavigate={onNavigate}
-              className="mt-4 text-xs font-bold text-teal-700"
-            />
-          )}
-        </Panel>
-      </div>
+        {!!items.length && (
+          <div className="space-y-3 px-5 py-5 sm:px-6">
+            {items.map((item) => (
+              <DiplomaSessions
+                key={item.id || item.code || item.name}
+                item={item}
+                canManage={canManage}
+                siblingDiplomaNames={items
+                  .filter((entry) => entry.id !== item.id)
+                  .map((entry) => entry.name || entry.title)
+                  .filter(Boolean)}
+                onChanged={update}
+                onDeleted={remove}
+              />
+            ))}
+          </div>
+        )}
+      </Panel>
       {canManage && canAddDiploma && <StructureForm open={formOpen} onClose={() => setFormOpen(false)} onCreated={add} existingDiplomas={items} />}
       {canManage && <GroupForm open={groupOpen} onClose={() => setGroupOpen(false)} diplomas={items} onCreated={addGroup} />}
     </div>

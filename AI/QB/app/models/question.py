@@ -63,6 +63,7 @@ class Question(Base):
     rubric = Column(JSON, nullable=True)              # grading rubric for essay / coding
     coding_config = Column(JSON, nullable=True)       # {language, starter_code, test_cases, requirements, expected_behavior}
     source_references = Column(JSON, nullable=True)   # references to document chunks used for grounding
+    meta_info = Column(JSON, nullable=True)            # generator provenance tags (e.g. static_fallback, grounding_gap)
     
     created_by = Column(String(36), ForeignKey("users.id"), nullable=False)
     approved_by = Column(String(36), ForeignKey("users.id"), nullable=True)

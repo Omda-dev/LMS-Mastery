@@ -43,7 +43,7 @@ class StoreAcademicGroupRequest extends FormRequest
             'names' => ['required_without:name', 'nullable', 'array', 'min:1'],
             'names.*' => array_merge(['required'], $englishName),
             'diploma_id' => ['required', 'uuid', 'exists:academic_nodes,id'],
-            'status' => ['sometimes', Rule::in(['start', 'in_progress', 'end', 'planned', 'active', 'completed', 'cancelled', 'inactive'])],
+            'status' => ['sometimes', Rule::in(['start', 'in_progress', 'end', 'planned', 'upcoming', 'active', 'completed', 'cancelled', 'inactive'])],
             'start_date' => ['sometimes', 'nullable', 'date'],
             'end_date' => ['sometimes', 'nullable', 'date', 'after_or_equal:start_date'],
         ];

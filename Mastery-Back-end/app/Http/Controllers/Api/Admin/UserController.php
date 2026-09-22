@@ -280,7 +280,7 @@ class UserController extends Controller
         );
 
         if ($groups->contains(fn (Group $group) => ! $group->isAssignable())) {
-            return $this->error('Only active groups can be assigned.', 422);
+            return $this->error('Only upcoming or active groups can be assigned.', 422);
         }
 
         DB::transaction(function () use ($user, $diploma, $groups, $isInstructor) {
@@ -369,6 +369,7 @@ class UserController extends Controller
                 }
             }
         });
+        $groups->each(fn (Group $group) => $group->fresh()?->syncActivationFromStaffing());
         app(InAppNotificationService::class)->send($user, 'announcement', 'Academic scope updated', 'Your assigned diploma and group scope was updated.', $isInstructor ? 'instructor-scope' : 'my-learning');
         $audit->record($request, 'administrative_action', 'user_academic_scope_updated', 'success', $request->user(), [
             'target_user_id' => $user->id,
