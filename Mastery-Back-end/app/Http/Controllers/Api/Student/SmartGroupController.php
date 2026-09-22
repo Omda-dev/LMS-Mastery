@@ -73,10 +73,12 @@ class SmartGroupController extends Controller
 
                     $isCompleted = in_array((string) $sess->id, $completedSessionIds, true);
 
+                    $title = $sess->academicNode?->title ?: "Session {$sess->sequence}";
+
                     return [
                         'id' => $sess->id,
                         'sequence' => $sess->sequence,
-                        'name' => "Session {$sess->sequence}" . ($sess->crm_external_id ? " ({$sess->crm_external_id})" : ''),
+                        'name' => $title,
                         'completed' => $isCompleted,
                         'materials' => $materials->map(fn ($m) => [
                             'id' => $m->id,

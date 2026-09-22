@@ -127,33 +127,73 @@ class TopicController extends Controller
     {
         Gate::authorize('viewAny', Topic::class);
 
+        // 1. Direct SessionTopics
         $sessionTopics = $topic->sessionTopics()
             ->with(['session'])
             ->get();
 
         $sessions = $sessionTopics->map(function ($st) {
             $session = $st->session;
+            $title = $session?->academicNode?->title ?: ('Session ' . ($session?->sequence ?? '?'));
             return [
                 'id' => $st->course_session_id,
                 'sequence' => $session?->sequence,
-                'name' => 'Session ' . ($session?->sequence ?? '?') . ($session?->crm_external_id ? " ({$session->crm_external_id})" : ''),
+                'name' => $title,
                 'crm_external_id' => $session?->crm_external_id,
             ];
-        })->sortBy('sequence')->values();
+        })->filter(fn ($s) => ! empty($s['id']))->sortBy('sequence')->values();
 
-        if ($sessions->isEmpty() && $topic->diploma_node_id) {
-            $courseSessions = \App\Models\CourseSession::query()
-                ->where('course_id', $topic->diploma_node_id)
-                ->orWhereHas('course', fn ($q) => $q->where('academic_node_id', $topic->diploma_node_id))
-                ->orderBy('sequence')
+        // 2. If no direct session topics, scope specifically to the topic's course/module node
+        if ($sessions->isEmpty()) {
+            $diplomaId = $topic->diploma_node_id;
+
+            $courseNodes = \App\Models\AcademicNode::query()
+                ->when($diplomaId, fn ($q) => $q->where('parent_id', $diplomaId))
+                ->where('level', 'course')
                 ->get();
 
-            $sessions = $courseSessions->map(fn ($cs) => [
-                'id' => $cs->id,
-                'sequence' => $cs->sequence,
-                'name' => "Session {$cs->sequence}" . ($cs->crm_external_id ? " ({$cs->crm_external_id})" : ''),
-                'crm_external_id' => $cs->crm_external_id,
-            ]);
+            $matchedCourse = null;
+            foreach ($courseNodes as $cNode) {
+                if ($cNode->title && stripos($topic->name, $cNode->title) !== false) {
+                    $matchedCourse = $cNode;
+                    break;
+                }
+            }
+
+            if (! $matchedCourse && preg_match('/(?:Course|Module)\s*(\d+)/i', $topic->name, $m)) {
+                $num = $m[1];
+                foreach ($courseNodes as $cNode) {
+                    if (preg_match('/(?:Course|Module)\s*' . $num . '\b/i', $cNode->title)) {
+                        $matchedCourse = $cNode;
+                        break;
+                    }
+                }
+            }
+
+            if ($matchedCourse) {
+                $sessionNodes = \App\Models\AcademicNode::query()
+                    ->where('parent_id', $matchedCourse->id)
+                    ->where('level', 'session')
+                    ->get()
+                    ->keyBy('id');
+
+                $courseSessions = \App\Models\CourseSession::query()
+                    ->whereIn('academic_node_id', $sessionNodes->keys())
+                    ->orderBy('sequence')
+                    ->get();
+
+                $sessions = $courseSessions->map(function ($cs) use ($sessionNodes) {
+                    $node = $cs->academic_node_id ? $sessionNodes->get($cs->academic_node_id) : null;
+                    $title = $node?->title ?: "Session {$cs->sequence}";
+
+                    return [
+                        'id' => $cs->id,
+                        'sequence' => $cs->sequence,
+                        'name' => $title,
+                        'crm_external_id' => $cs->crm_external_id,
+                    ];
+                })->values();
+            }
         }
 
         return $this->success(['items' => $sessions], 'Topic sessions retrieved successfully');
