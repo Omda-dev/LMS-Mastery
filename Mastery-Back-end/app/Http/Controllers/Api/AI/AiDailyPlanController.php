@@ -135,6 +135,12 @@ class AiDailyPlanController extends Controller
             foreach ($practiceSets as $pSet) {
                 $qs = $pSet['questions'] ?? [];
                 foreach ($qs as $q) {
+                    // Canonical-identity migration: question_bank.id is the
+                    // only column that can hold this AI-provided identity
+                    // now — see QuestionBankImporter/QuestionBankQuestionMapper,
+                    // which established the same pattern for the primary
+                    // Question Bank generation flow. There is no
+                    // ai_question_id column any more.
                     $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
                     $rawType = strtolower((string) ($q['question_type'] ?? $q['type'] ?? 'single_choice'));
                     $type = match ($rawType) {
@@ -149,7 +155,7 @@ class AiDailyPlanController extends Controller
                     $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
 
                     Question::updateOrCreate(
-                        ['ai_question_id' => $aiQuestionId],
+                        ['id' => $aiQuestionId],
                         [
                             'content' => $q['question_text'],
                             'type' => $type,

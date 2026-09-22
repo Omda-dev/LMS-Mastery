@@ -9,6 +9,11 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * by the generate-questions endpoint response. Keeps that endpoint's payload
  * aligned with the rest of the question API without touching the shared
  * QuestionResource (which the QuestionReview UI depends on).
+ *
+ * `ai_question_id` is kept as a response field for API-shape stability, but
+ * there is no longer a separate ai_question_id column — question_bank.id IS
+ * the AI Question Bank identity (see QuestionBankImporter), so this is just
+ * the row's own id.
  */
 class AiGeneratedQuestionResource extends JsonResource
 {
@@ -16,7 +21,7 @@ class AiGeneratedQuestionResource extends JsonResource
     {
         return array_merge(
             (new QuestionResource($this->resource))->toArray($request),
-            ['ai_question_id' => $this->ai_question_id],
+            ['ai_question_id' => $this->id],
         );
     }
 }

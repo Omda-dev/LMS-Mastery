@@ -27,7 +27,7 @@ class BulkRetireQuestionsRequest extends FormRequest
     {
         return [
             'question_ids' => ['required', 'array', 'min:1'],
-            'question_ids.*' => ['required', 'uuid', 'distinct', 'exists:questions,id'],
+            'question_ids.*' => ['required', 'uuid', 'distinct', 'exists:question_bank,id'],
         ];
     }
 }

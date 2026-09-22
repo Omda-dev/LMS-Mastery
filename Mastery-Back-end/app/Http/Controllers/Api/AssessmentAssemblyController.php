@@ -314,21 +314,30 @@ class AssessmentAssemblyController extends Controller
      * a valid enum case and would fail to hydrate), matching the previous
      * getRawOriginal(...) ?: 'unknown' fallback exactly.
      *
+     * Canonical-identity migration: reads from `question_bank` (the
+     * canonical Question table — see Question::$table) instead of the
+     * legacy `questions`. question_bank.topic_id is TEXT (not a typed FK to
+     * topics.id, which is uuid) — verified directly (a plain `=` join
+     * throws "operator does not exist: uuid = text"), so the join casts
+     * topics.id to text explicitly. All columns selected/filtered here
+     * (topic_id, status, difficulty, type, source) already exist on
+     * question_bank — verified directly, no schema change made.
+     *
      * @return Collection<int, array{topic_id: ?string, topic_name: ?string, difficulty: string, question_type: string, approved_count: int}>
      */
     private function approvedReadiness(): Collection
     {
-        return DB::table('questions')
-            ->leftJoin('topics', 'topics.id', '=', 'questions.topic_id')
-            ->where('questions.status', QuestionStatus::APPROVED->value)
+        return DB::table('question_bank')
+            ->leftJoin('topics', DB::raw('topics.id::text'), '=', 'question_bank.topic_id')
+            ->where('question_bank.status', QuestionStatus::APPROVED->value)
             ->selectRaw(
-                'questions.topic_id as topic_id, topics.name as topic_name, '
-                ."COALESCE(NULLIF(questions.difficulty, ''), 'unknown') as difficulty, "
-                ."COALESCE(NULLIF(questions.type, ''), 'unknown') as question_type, "
+                'question_bank.topic_id as topic_id, topics.name as topic_name, '
+                ."COALESCE(NULLIF(question_bank.difficulty, ''), 'unknown') as difficulty, "
+                ."COALESCE(NULLIF(question_bank.type, ''), 'unknown') as question_type, "
                 .'COUNT(*) as approved_count'
             )
-            ->groupBy('questions.topic_id', 'topics.name')
-            ->groupByRaw("COALESCE(NULLIF(questions.difficulty, ''), 'unknown'), COALESCE(NULLIF(questions.type, ''), 'unknown')")
+            ->groupBy('question_bank.topic_id', 'topics.name')
+            ->groupByRaw("COALESCE(NULLIF(question_bank.difficulty, ''), 'unknown'), COALESCE(NULLIF(question_bank.type, ''), 'unknown')")
             ->get()
             ->map(fn ($row) => [
                 'topic_id' => $row->topic_id,
@@ -357,24 +366,28 @@ class AssessmentAssemblyController extends Controller
      * question row and counting twice per group in PHP — same grouping,
      * same per-status counts, just computed by the database.
      *
+     * Canonical-identity migration: reads from `question_bank` — same join
+     * cast rationale as approvedReadiness() above (question_bank.topic_id
+     * is TEXT, topics.id is uuid).
+     *
      * @return Collection<int, array{topic_id: ?string, topic_name: ?string, difficulty: string, question_type: string, draft_count: int, in_review_count: int}>
      */
     private function pendingAiReadiness(): Collection
     {
-        return DB::table('questions')
-            ->leftJoin('topics', 'topics.id', '=', 'questions.topic_id')
-            ->whereIn('questions.source', [QuestionSource::AI->value, QuestionSource::AI_GENERATED->value])
-            ->whereIn('questions.status', [QuestionStatus::DRAFT->value, QuestionStatus::IN_REVIEW->value])
+        return DB::table('question_bank')
+            ->leftJoin('topics', DB::raw('topics.id::text'), '=', 'question_bank.topic_id')
+            ->whereIn('question_bank.source', [QuestionSource::AI->value, QuestionSource::AI_GENERATED->value])
+            ->whereIn('question_bank.status', [QuestionStatus::DRAFT->value, QuestionStatus::IN_REVIEW->value])
             ->selectRaw(
-                'questions.topic_id as topic_id, topics.name as topic_name, '
-                ."COALESCE(NULLIF(questions.difficulty, ''), 'unknown') as difficulty, "
-                ."COALESCE(NULLIF(questions.type, ''), 'unknown') as question_type, "
-                .'COUNT(*) FILTER (WHERE questions.status = ?) as draft_count, '
-                .'COUNT(*) FILTER (WHERE questions.status = ?) as in_review_count',
+                'question_bank.topic_id as topic_id, topics.name as topic_name, '
+                ."COALESCE(NULLIF(question_bank.difficulty, ''), 'unknown') as difficulty, "
+                ."COALESCE(NULLIF(question_bank.type, ''), 'unknown') as question_type, "
+                .'COUNT(*) FILTER (WHERE question_bank.status = ?) as draft_count, '
+                .'COUNT(*) FILTER (WHERE question_bank.status = ?) as in_review_count',
                 [QuestionStatus::DRAFT->value, QuestionStatus::IN_REVIEW->value]
             )
-            ->groupBy('questions.topic_id', 'topics.name')
-            ->groupByRaw("COALESCE(NULLIF(questions.difficulty, ''), 'unknown'), COALESCE(NULLIF(questions.type, ''), 'unknown')")
+            ->groupBy('question_bank.topic_id', 'topics.name')
+            ->groupByRaw("COALESCE(NULLIF(question_bank.difficulty, ''), 'unknown'), COALESCE(NULLIF(question_bank.type, ''), 'unknown')")
             ->get()
             ->map(fn ($row) => [
                 'topic_id' => $row->topic_id,

@@ -31,7 +31,7 @@ class BulkReviewQuestionsRequest extends FormRequest
     {
         return [
             'question_ids' => ['required', 'array', 'min:1'],
-            'question_ids.*' => ['required', 'uuid', 'distinct', 'exists:questions,id'],
+            'question_ids.*' => ['required', 'uuid', 'distinct', 'exists:question_bank,id'],
             'decision' => ['required', Rule::in(['approve', 'reject'])],
             'reason' => ['nullable', 'string', 'max:100', 'required_if:decision,reject'],
         ];

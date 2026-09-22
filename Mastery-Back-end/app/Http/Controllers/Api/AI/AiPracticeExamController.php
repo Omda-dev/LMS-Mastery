@@ -36,6 +36,11 @@ class AiPracticeExamController extends Controller
                 default => QuestionDifficulty::MEDIUM->value,
             };
 
+            // Canonical-identity migration: question_bank.id is the only
+            // column that can hold this AI-provided identity now — see
+            // QuestionBankImporter/QuestionBankQuestionMapper, which
+            // established the same pattern for the primary Question Bank
+            // generation flow. There is no ai_question_id column any more.
             $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
             $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
             $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
@@ -51,7 +56,7 @@ class AiPracticeExamController extends Controller
             }
 
             $question = Question::updateOrCreate(
-                ['ai_question_id' => $aiQuestionId],
+                ['id' => $aiQuestionId],
                 [
                     'topic_id' => $topicId,
                     'content' => $q['question_text'],
@@ -71,7 +76,10 @@ class AiPracticeExamController extends Controller
 
             $imported[] = [
                 'id' => $question->id,
-                'ai_question_id' => $question->ai_question_id,
+                // Response-shape stability: this key is kept, only its
+                // source changed — question_bank.id IS the AI identity now,
+                // there is no separate ai_question_id column.
+                'ai_question_id' => $question->id,
                 'topic_id' => $question->topic_id,
                 'content' => $question->content,
                 'type' => $question->type?->value ?? $question->type,

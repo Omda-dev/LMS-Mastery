@@ -14,20 +14,47 @@ use Throwable;
 
 /**
  * Imports the questions returned inline by POST /api/question-bank/generate
- * straight into canonical `questions` — no GET, no QB approval, no second button.
+ * into the canonical `question_bank` row — no GET, no QB approval, no second
+ * button.
+ *
+ * Canonical-identity migration: the AI service already creates each
+ * question_bank row itself during generation (AI/QB
+ * app/api/question_bank.py's generate_questions_directly_to_bank()) and
+ * returns that row's own id as the response item's `id` — this importer
+ * therefore claims/updates that EXACT row by its primary key
+ * (QuestionBankQuestionMapper::toAttributes() returns it under the `id`
+ * key), it never creates a second, separately-identified Laravel row for
+ * the same question. There is no ai_question_id column any more — see the
+ * schema/model/FK migration steps that preceded this one.
  *
  * Per generated item:
- *   - not matched to a requested module     -> skip (unmatched_module)
- *   - unsupported type (coding, ...)         -> skip (unsupported_type)
- *   - mapping failure                        -> skip (mapper's reason)
- *   - same id twice in this one response     -> skip (duplicate_in_response)
- *   - an ai_question_id row already exists   -> skip (already_imported) — never
- *        touched; Laravel + QuestionReview own that row from then on
- *   - otherwise -> Question::create (source = ai, status = $initialStatus)
+ *   - not matched to a requested module      -> skip (unmatched_module)
+ *   - unsupported type (coding, ...)          -> skip (unsupported_type)
+ *   - mapping failure                         -> skip (mapper's reason)
+ *   - same id twice in this one response      -> skip (duplicate_in_response)
+ *   - already claimed by Laravel (topic_id
+ *     already set on that question_bank row)  -> skip (already_imported) —
+ *        never touched again; Laravel + QuestionReview own that row from
+ *        then on. topic_id is the signal, not "row exists" — the AI service
+ *        itself already creates the row (with topic_id always NULL, since
+ *        topic_id is a Laravel-only concept it never writes), so a row
+ *        existing is normal and expected even before Laravel ever imports
+ *        it; topic_id being non-null is the only reliable, AI-independent
+ *        proof Laravel has already claimed this exact row (verified
+ *        directly against the live question_bank data before choosing this
+ *        signal — created_by is already populated by the AI service itself
+ *        on every row, so it is NOT a usable signal here).
+ *   - otherwise -> Question::updateOrCreate(['id' => ...], $attrs)
+ *        (source = ai, status = $initialStatus) — updates the AI's own row
+ *        in place the first time it is claimed; every attribute NOT in
+ *        $attrs (module_id, session_id, subtype, rubric, coding_config,
+ *        source_references, ...) is left exactly as the AI service wrote
+ *        it.
  *
- * The unique constraint on questions.ai_question_id makes the "already exists"
- * check race-safe: a concurrent insert surfaces as UniqueConstraintViolationException
- * and is also reported as already_imported, never as a new import.
+ * A duplicate-key error on the very first claim of a given id (two
+ * concurrent imports racing on the same freshly-generated question) is
+ * still race-safe: caught below and reported as already_imported, exactly
+ * as the prior unique-constraint-based guard did.
  *
  * No approve/reject call is made anywhere; governance review-state transitions
  * (in_review -> approved/rejected via QuestionReviewController::decide()) stay
@@ -98,7 +125,7 @@ class QuestionBankImporter
                 continue;
             }
 
-            $key = $attrs['ai_question_id'];
+            $key = $attrs['id'];
 
             // Same id twice in this one response.
             if (isset($seen[$key])) {
@@ -107,11 +134,16 @@ class QuestionBankImporter
             }
             $seen[$key] = true;
 
-            // Already imported by an earlier generation. Laravel + QuestionReview
-            // are authoritative for that row now — regeneration must not touch its
-            // content, status, options, difficulty, marks or topic.
-            $existing = Question::query()->where('ai_question_id', $key)->first(['id', 'status']);
-            if ($existing) {
+            // Already claimed by Laravel on an earlier generation. The AI
+            // service always creates this exact question_bank row itself
+            // (topic_id NULL, since topic_id is a Laravel-only concept) —
+            // so the row existing is normal even on a first-ever import.
+            // topic_id being non-null is the one reliable signal Laravel
+            // itself already claimed it; from then on Laravel +
+            // QuestionReview are authoritative and regeneration must not
+            // touch its content, status, options, difficulty, marks or topic.
+            $existing = Question::query()->find($key, ['id', 'status', 'topic_id']);
+            if ($existing && $existing->topic_id !== null) {
                 $skipped[] = [
                     'ai_question_id' => $key,
                     'reason' => 'already_imported',
@@ -122,11 +154,11 @@ class QuestionBankImporter
             }
 
             try {
-                $question = DB::transaction(fn () => Question::create($attrs));
+                $question = DB::transaction(fn () => Question::query()->updateOrCreate(['id' => $key], $attrs));
             } catch (UniqueConstraintViolationException) {
-                // Race: another request created the same ai_question_id between our
-                // check and this insert. The unique constraint is the guard.
-                $race = Question::query()->where('ai_question_id', $key)->first(['id', 'status']);
+                // Race: another request claimed the same id between our check
+                // and this write.
+                $race = Question::query()->find($key, ['id', 'status']);
                 $skipped[] = [
                     'ai_question_id' => $key,
                     'reason' => 'already_imported',

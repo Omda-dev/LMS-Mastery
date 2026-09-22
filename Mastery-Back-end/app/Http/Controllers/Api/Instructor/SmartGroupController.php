@@ -403,12 +403,18 @@ class SmartGroupController extends Controller
                     default => QuestionDifficulty::MEDIUM->value,
                 };
 
+                // Canonical-identity migration: question_bank.id is now the
+                // one column that can hold this AI-provided identity — see
+                // QuestionBankImporter/QuestionBankQuestionMapper, which
+                // established the same pattern for the primary Question
+                // Bank generation flow. There is no ai_question_id column
+                // on question_bank any more.
                 $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
                 $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
                 $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
 
                 Question::updateOrCreate(
-                    ['ai_question_id' => $aiQuestionId],
+                    ['id' => $aiQuestionId],
                     [
                         'topic_id' => $topicId,
                         'content' => $q['question_text'] ?? $q['content'] ?? 'AI Practice Question',
@@ -510,12 +516,15 @@ class SmartGroupController extends Controller
                     default => QuestionDifficulty::MEDIUM->value,
                 };
 
+                // Canonical-identity migration: same as generateAi() above —
+                // question_bank.id is the only column available for this
+                // AI-provided identity now.
                 $aiQuestionId = $q['ai_question_id'] ?? $q['id'] ?? (string) Str::uuid();
                 $answer = $q['correct_answer'] ?? $q['answer'] ?? null;
                 $correctAnswer = is_array($answer) ? $answer : ['correct' => $answer];
 
                 $question = Question::updateOrCreate(
-                    ['ai_question_id' => $aiQuestionId],
+                    ['id' => $aiQuestionId],
                     [
                         'topic_id' => $topicId,
                         'content' => $q['question_text'] ?? $q['content'] ?? 'AI Practice Question',
@@ -535,7 +544,10 @@ class SmartGroupController extends Controller
 
                 $importedQuestions[] = [
                     'id' => $question->id,
-                    'ai_question_id' => $question->ai_question_id,
+                    // Response-shape stability: this key is kept, only its
+                    // source changed — question_bank.id IS the AI identity
+                    // now, there is no separate ai_question_id column.
+                    'ai_question_id' => $question->id,
                     'content' => $question->content,
                     'type' => $question->type?->value ?? $question->type,
                     'difficulty' => $question->difficulty?->value ?? $question->difficulty,

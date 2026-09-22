@@ -11,13 +11,27 @@ use App\Models\Topic;
 
 /**
  * Converts one generated question from the AI Question Bank
- * POST /api/question-bank/generate response into an attributes array for our
- * canonical `questions` table.
+ * POST /api/question-bank/generate response into an attributes array for the
+ * canonical `question_bank` table.
  *
- * Pure transform — it does NOT persist. The Phase 3 importer will call
- *     Question::updateOrCreate(['ai_question_id' => $attrs['ai_question_id']], $attrs)
- * so re-importing the same generated question updates rather than duplicates
- * (idempotency via the unique questions.ai_question_id column).
+ * Canonical-identity migration: the AI service's `/generate` endpoint
+ * (AI/QB app/api/question_bank.py, generate_questions_directly_to_bank())
+ * creates the row directly in its own `question_bank` table as part of
+ * generation and returns that same row's primary key as the response
+ * item's `id` — confirmed by reading that handler directly, not assumed.
+ * There is therefore no separate "AI Question ID" to track any more: the
+ * AI-returned `id` IS `question_bank.id` for that exact row. This mapper
+ * now returns it under the `id` key (not `ai_question_id`, which has no
+ * column on `question_bank` and is not reintroduced — see the schema/model
+ * migration steps that preceded this one).
+ *
+ * Pure transform — it does NOT persist. QuestionBankImporter calls
+ *     Question::updateOrCreate(['id' => $attrs['id']], $attrs)
+ * so re-importing the same generated question UPDATES the exact same
+ * question_bank row the AI already created (or creates it with that exact
+ * id, if the importer runs against a response the AI service did not
+ * already persist — e.g. a test double) — idempotent by construction, via
+ * the primary key itself, never a separate unique column.
  *
  * V1 mapping rules:
  *   difficulty  easy -> easy | normal -> medium | hard -> hard
@@ -27,7 +41,7 @@ use App\Models\Topic;
  *                             subtype=numeric      -> numeric
  *                             subtype=short_answer -> short_answer
  *               coding     -> code (grading stays manual/review — no execution added here)
- *   source = ai, ai_question_id = <question_bank.id>
+ *   source = ai, id = <the AI response item's own id, i.e. question_bank.id>
  *   status = the caller's $initialStatus (defaults to in_review — see toAttributes()).
  */
 class QuestionBankQuestionMapper
@@ -85,7 +99,9 @@ class QuestionBankQuestionMapper
         $mark = max(1, (int) ($qbQuestion['mark'] ?? 1));
 
         return [
-            'ai_question_id' => $aiQuestionId,
+            // The AI response's own id IS this row's question_bank.id — see
+            // this class's docblock. Never a separate tracking column.
+            'id' => $aiQuestionId,
             'topic_id' => $topic->id,
             'created_by' => $createdBy,
             'type' => $type,
