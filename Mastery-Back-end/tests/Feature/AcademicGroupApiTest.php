@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Enums\RoleEnum;
 use App\Models\AcademicNode;
+use App\Models\AcademicScopeAssignment;
+use App\Models\Enrollment;
 use App\Models\Group;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -220,19 +222,51 @@ class AcademicGroupApiTest extends TestCase
         ]);
         Sanctum::actingAs($admin, ['*']);
 
+        $this->patchJson("/api/academic/groups/{$group->id}", ['status' => 'upcoming'])
+            ->assertStatus(422)
+            ->assertJsonPath('message', Group::LOCKED_STATUS_MESSAGE);
+
         $this->patchJson("/api/academic/groups/{$group->id}", ['status' => 'end'])
             ->assertOk()
             ->assertJsonPath('data.status', 'end');
 
+        $this->staffGroup($group);
+
         $this->patchJson("/api/academic/groups/{$group->id}", ['status' => 'active'])
-            ->assertOk()
-            ->assertJsonPath('data.status', 'active');
+            ->assertStatus(422)
+            ->assertJsonPath('message', Group::ENDED_STATUS_MESSAGE);
 
         $this->deleteJson("/api/academic/groups/{$group->id}")
             ->assertOk()
             ->assertJsonPath('data.deleted', true);
 
         $this->assertDatabaseMissing('groups', ['id' => $group->id]);
+    }
+
+    private function staffGroup(Group $group): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        AcademicScopeAssignment::query()->create([
+            'user_id' => $instructor->id,
+            'diploma_node_id' => $group->academic_node_id,
+            'group_id' => $group->id,
+        ]);
+
+        foreach (range(1, 2) as $ignored) {
+            $studentUser = $this->userWithRole(RoleEnum::STUDENT);
+            $student = $studentUser->ensureStudentProfile();
+            AcademicScopeAssignment::query()->create([
+                'user_id' => $studentUser->id,
+                'diploma_node_id' => $group->academic_node_id,
+                'group_id' => $group->id,
+            ]);
+            Enrollment::query()->create([
+                'student_id' => $student->id,
+                'group_id' => $group->id,
+                'status' => 'active',
+                'enrolled_at' => now(),
+            ]);
+        }
     }
 
     private function userWithRole(RoleEnum $role): User

@@ -7,6 +7,7 @@ import {
   learningPathErrorMessage,
 } from '../../api/learningPath'
 import { formatMaterialSize, MATERIAL_LINK_REL, materialFileUrl } from '../../api/materialLinks'
+import { SessionTopicTree } from '../sessions/SessionTopicTree'
 import { ListSkeleton, Modal } from '../ui'
 import { useVideoProgress } from './useVideoProgress'
 
@@ -137,7 +138,7 @@ export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
   const resumeAt = Number(session.last_watched_position) || 0
 
   return (
-    <Modal title={`Session ${session.sequence ?? ''}`} onClose={close} maxWidth="max-w-4xl">
+    <Modal title={session.title || `Session ${session.sequence ?? ''}`} onClose={close} maxWidth="max-w-4xl">
       <div className="space-y-4">
         {error && (
           <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold leading-5 text-rose-700">
@@ -185,12 +186,12 @@ export function SessionPlayerModal({ groupId, session, onClose, onCompleted }) {
               )}
             </div>
 
-            {Array.isArray(details?.topics) && details.topics.length > 0 && (
+            {(details?.topic_groups?.length || details?.topics?.length) ? (
               <section className="rounded-2xl border border-slate-200 bg-white p-4">
                 <h3 className="mb-2 text-xs font-bold text-ink-950">Topics in this session</h3>
-                <p className="text-[11px] font-medium text-slate-500">{details.topics.map((topic) => topic.name).join(' · ')}</p>
+                <SessionTopicTree topicGroups={details.topic_groups} topics={details.topics} />
               </section>
-            )}
+            ) : null}
 
             <SessionMaterials materials={details?.materials} />
 

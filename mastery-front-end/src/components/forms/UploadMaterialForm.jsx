@@ -20,6 +20,8 @@ const fieldClass = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-whi
 const disabledFieldClass = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 text-sm text-slate-500 outline-none cursor-not-allowed'
 const cancelButtonClass = 'rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 disabled:cursor-not-allowed disabled:opacity-50'
 const primaryButtonClass = 'rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-60'
+const groupIsActive = (item) => String(item?.status || '').toLowerCase() === 'active'
+const NO_ACTIVE_GROUP_MESSAGE = 'Materials can only be uploaded to an Active group. The group needs 1 instructor and 2 students first.'
 
 const FORMAT_ICONS = { pdf: FileText, docx: FileType, pptx: Presentation, xlsx: FileSpreadsheet, txt: File, md: FileCode }
 
@@ -161,6 +163,7 @@ export const UploadMaterialForm = ({
   const myScopeGroups = useMemo(() => {
     if (!isInstructor || !diploma) return []
     const scopes = Array.isArray(user?.academic_scopes) ? user.academic_scopes : []
+    const known = groupOptions(diplomas, remoteGroups)
     const seen = new Set()
     return scopes
       .filter((scope) => scope.group_id && String(scope.diploma_node_id) === String(diploma))
@@ -170,8 +173,11 @@ export const UploadMaterialForm = ({
         seen.add(key)
         return true
       })
-      .map((scope) => ({ id: String(scope.group_id), name: scope.group || 'Group' }))
-  }, [isInstructor, diploma, user])
+      .map((scope) => {
+        const match = known.find((item) => String(item.id) === String(scope.group_id))
+        return { id: String(scope.group_id), name: scope.group || match?.name || 'Group', status: match?.status || scope.status || '' }
+      })
+  }, [isInstructor, diploma, user, diplomas, remoteGroups])
 
   useEffect(() => {
     if (open && diplomaLocked) setDiploma(lockedDiplomaId)
@@ -214,11 +220,13 @@ export const UploadMaterialForm = ({
   }, [needsCourse, course, courseChoices, diploma, sessions])
 
   const diplomaGroupOptions = useMemo(
-    () => groupOptions(diplomas, remoteGroups).filter((item) => !diploma || String(item.diploma_node_id) === String(diploma)),
+    () => groupOptions(diplomas, remoteGroups)
+      .filter((item) => !diploma || String(item.diploma_node_id) === String(diploma))
+      .filter(groupIsActive),
     [diplomas, remoteGroups, diploma],
   )
   const instructorGroupOptions = instructorMultiGroup
-    ? (myScopeGroups.length ? myScopeGroups : diplomaGroupOptions)
+    ? (myScopeGroups.length ? myScopeGroups.filter(groupIsActive) : diplomaGroupOptions)
     : []
   const academicGroupOptions = academicMultiGroup ? diplomaGroupOptions : []
   const instructorAutoGroup = instructorMultiGroup && instructorGroupOptions.length === 1 ? instructorGroupOptions[0] : null
@@ -310,6 +318,10 @@ export const UploadMaterialForm = ({
     }
     if (!taxonomyMode && mode === 'single' && !selectedSession?.id) {
       setError('Choose a session.')
+      return
+    }
+    if (!taxonomyMode && !selectedGroupIds.length) {
+      setError(NO_ACTIVE_GROUP_MESSAGE)
       return
     }
     if ((showInstructorGroups || showAcademicGroups) && !groupIds.length) {
@@ -638,11 +650,11 @@ export const UploadMaterialForm = ({
               <span className="mt-1 block text-[10px] font-medium text-slate-400">The material appears in each selected group. Choose one group or several.</span>
             </div>
           )}
-          {showSingleGroupSelect && diploma && !diplomaGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">This diploma has no groups yet. Create a group first, then upload.</p>}
+          {showSingleGroupSelect && diploma && !diplomaGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">{NO_ACTIVE_GROUP_MESSAGE}</p>}
           {instructorMultiGroup && instructorAutoGroup && <p className="text-[11px] font-semibold text-slate-500">Uploading to your group: <span className="text-ink-950">{instructorAutoGroup.name}</span></p>}
-          {instructorMultiGroup && diploma && !instructorGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">No groups available on this diploma — the material will be uploaded without a group.</p>}
+          {instructorMultiGroup && diploma && !instructorGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">{NO_ACTIVE_GROUP_MESSAGE}</p>}
           {academicMultiGroup && academicAutoGroup && <p className="text-[11px] font-semibold text-slate-500">This material will appear in: <span className="text-ink-950">{academicAutoGroup.name}</span></p>}
-          {academicMultiGroup && diploma && !academicGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">This diploma has no groups yet. Create a group first, then upload.</p>}
+          {academicMultiGroup && diploma && !academicGroupOptions.length && <p className="text-[11px] font-semibold text-amber-700">{NO_ACTIVE_GROUP_MESSAGE}</p>}
 
           {mode === 'single' ? (
             <label className="block text-xs font-bold text-slate-700">

@@ -137,15 +137,7 @@ class InstructorGroupSessionController extends Controller
                 ->get()
                 ->groupBy('session_node_id');
 
-        $topicsBySession = $nodeIds->isEmpty()
-            ? collect()
-            : Topic::query()
-                ->leafTopics()
-                ->active()
-                ->whereIn('session_node_id', $nodeIds)
-                ->ordered()
-                ->get()
-                ->groupBy('session_node_id');
+        $topicsBySession = Topic::catalogForSessions($nodeIds, $group->id);
 
         $data = $sessions->map(function (CourseSession $session) use ($groupSessions, $videos, $materials, $nodes, $topicsBySession) {
             $gSession = $groupSessions->get($session->id);
@@ -180,15 +172,13 @@ class InstructorGroupSessionController extends Controller
                     'size_bytes' => $material->size_bytes,
                     'status' => $material->status,
                 ])->values(),
-                // Taxonomy topics filed on this academic session, plus any
-                // course_sessions pivot rows. Mastery and planning key off topic.
-                'topics' => ($session->academic_node_id
-                    ? ($topicsBySession->get($session->academic_node_id) ?? collect())
-                    : collect()
-                )->map(fn ($topic) => [
-                    'id' => $topic->id,
-                    'name' => $topic->name,
-                ])->values(),
+                // Taxonomy group topics and topics filed on this academic session.
+                'topics' => $session->academic_node_id
+                    ? ($topicsBySession->get($session->academic_node_id)['topics'] ?? [])
+                    : [],
+                'topic_groups' => $session->academic_node_id
+                    ? ($topicsBySession->get($session->academic_node_id)['topic_groups'] ?? [])
+                    : [],
             ];
         })
             ->sortBy(fn (array $session) => [

@@ -168,6 +168,11 @@ class LearningMaterialController extends Controller
         $groupInput = $validated['group_ids']
             ?? (isset($validated['group_id']) ? [$validated['group_id']] : []);
         $groups = $this->resolveUploadGroups(array_values(array_unique(array_filter($groupInput))), $diploma);
+        abort_if(
+            $groups->isEmpty() && empty($validated['topic_id']),
+            422,
+            Group::UPLOAD_REQUIRES_ACTIVE_MESSAGE,
+        );
         $targetGroups = $groups->isNotEmpty() ? $groups->all() : [null];
 
         // Optional course scoping — the academic "Diploma → Course → Session"
@@ -1083,6 +1088,16 @@ class LearningMaterialController extends Controller
             $groups->every(fn (Group $group) => (string) $group->academic_node_id === (string) $diploma->id),
             422,
             'Every selected group must belong to the selected diploma.',
+        );
+        abort_if(
+            $groups->contains(fn (Group $group) => $group->isEnded()),
+            422,
+            Group::ENDED_GROUP_UPLOAD_MESSAGE,
+        );
+        abort_unless(
+            $groups->every(fn (Group $group) => $group->isActive()),
+            422,
+            Group::UPLOAD_REQUIRES_ACTIVE_MESSAGE,
         );
 
         return $groups;

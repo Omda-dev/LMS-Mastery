@@ -55,12 +55,14 @@ export const groupOptions = (structures = [], extra = []) => {
     (diploma.groups || diploma.group_list || []).map((group) => ({
       id: group.id,
       name: group.name || group.title,
+      status: group.status || '',
       diploma_node_id: group.diploma_node_id || group.diploma_id || diploma.id,
     }))
   ))
   const merged = [...nested, ...extra.map((group) => ({
     id: group.id,
     name: group.name || group.title,
+    status: group.status || group.diploma?.status || '',
     diploma_node_id: group.diploma_node_id || group.diploma_id || group.diploma?.id,
   }))]
   const seen = new Set()

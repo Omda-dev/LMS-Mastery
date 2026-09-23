@@ -217,15 +217,7 @@ class LearningPathService
         $academicNodes = $academicNodeIds->isEmpty()
             ? collect()
             : AcademicNode::query()->whereIn('id', $academicNodeIds)->with('parent')->get()->keyBy('id');
-        $topicsBySession = $academicNodeIds->isEmpty()
-            ? collect()
-            : Topic::query()
-                ->leafTopics()
-                ->active()
-                ->whereIn('session_node_id', $academicNodeIds)
-                ->ordered()
-                ->get()
-                ->groupBy('session_node_id');
+        $topicsBySession = Topic::catalogForSessions($academicNodeIds, $group->id);
 
         $checkpointsMap = LearningCheckpoint::query()
             ->whereIn('trigger_session_id', $sessionIds)
@@ -312,14 +304,15 @@ class LearningPathService
 
             $node = $session->academic_node_id ? $academicNodes->get($session->academic_node_id) : null;
             $courseNode = $node?->parent?->level === 'course' ? $node->parent : null;
-            $sessionTopics = $session->academic_node_id
-                ? ($topicsBySession->get($session->academic_node_id) ?? collect())
-                : collect();
+            $sessionCatalog = $session->academic_node_id
+                ? ($topicsBySession->get($session->academic_node_id) ?? ['topics' => [], 'topic_groups' => []])
+                : ['topics' => [], 'topic_groups' => []];
 
             $items[] = [
                 'id' => $session->id,
                 'sequence' => $session->sequence,
                 'title' => $node?->title,
+                'course_id' => $courseNode?->id,
                 'course_title' => $courseNode?->title,
                 'availability' => $accessible ? 'available' : 'locked',
                 'instructor_status' => $gSession ? $gSession->instructor_status->value : 'not_started',
@@ -327,10 +320,8 @@ class LearningPathService
                 'last_watched_position' => $sProgress?->last_watched_position ?? 0,
                 'video' => $videoData,
                 'checkpoint' => $checkpointData,
-                'topics' => $sessionTopics->map(fn (Topic $topic) => [
-                    'id' => $topic->id,
-                    'name' => $topic->name,
-                ])->values(),
+                'topics' => $sessionCatalog['topics'],
+                'topic_groups' => $sessionCatalog['topic_groups'],
             ];
         }
 

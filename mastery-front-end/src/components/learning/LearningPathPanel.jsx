@@ -1,5 +1,5 @@
-import { ArrowRight, CheckCircle2, CirclePlay, Lock, PlayCircle } from 'lucide-react'
-import { memo, useCallback, useEffect, useState } from 'react'
+import { ArrowRight, CheckCircle2, ChevronDown, CirclePlay, Lock, PlayCircle } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import useSWR from 'swr'
 import {
   getLearningPath,
@@ -7,6 +7,7 @@ import {
   learningPathErrorMessage,
   learningPathPath,
 } from '../../api/learningPath'
+import { SessionTopicTree } from '../sessions/SessionTopicTree'
 import { EmptyState, ListSkeleton, Panel, Pill, ProgressBar, SectionHeader } from '../ui'
 import { useUser } from '../../context/UserContext'
 import { SessionPlayerModal } from './SessionPlayerModal'
@@ -65,16 +66,17 @@ const SessionRow = memo(function SessionRow({ session, onOpen, onTakeCheckpoint 
             ) : <Pill tone={checkpointMeta.tone}>{checkpointMeta.label}</Pill>
           )}
         </div>
-        <p className="mt-1 text-[10px] text-slate-500">
-          {session.course_title ? `${session.course_title}${Array.isArray(session.topics) && session.topics.length ? ' · ' : ''}` : ''}
-          {Array.isArray(session.topics) && session.topics.length
-            ? `Topics: ${session.topics.map((topic) => topic.name).join(', ')}`
-            : (!session.course_title && (locked
+        {(session.topic_groups?.length || session.topics?.length) ? (
+          <SessionTopicTree className="mt-2" topicGroups={session.topic_groups} topics={session.topics} />
+        ) : (
+          <p className="mt-1 text-[10px] text-slate-500">
+            {locked
               ? (session.instructor_status === 'ended'
                 ? 'Pass the checkpoint to open this session.'
                 : 'Not released for your group yet.')
-              : (session.video?.title || 'Released to your group.')))}
-        </p>
+              : (session.video?.title || 'Released to your group.')}
+          </p>
+        )}
       </div>
       {/* A locked session has no button at all — there is nothing to open, and
           the backend would refuse it anyway. */}
@@ -103,6 +105,8 @@ export function LearningPathPanel({ onNavigate }) {
   const [groupId, setGroupId] = useState(() => profile?.groupId || '')
   const [groupsError, setGroupsError] = useState('')
   const [loadingGroups, setLoadingGroups] = useState(true)
+  const [openSession, setOpenSession] = useState(null)
+  const [expandedCourseId, setExpandedCourseId] = useState('')
 
   useEffect(() => {
     let cancelled = false
@@ -114,13 +118,12 @@ export function LearningPathPanel({ onNavigate }) {
           || items.find((g) => profile?.group && (g.name === profile.group || g.title === profile.group))
           || items[0]
         setGroupId(matched?.id || profile?.groupId || '')
+        setExpandedCourseId('')
       })
       .catch((failure) => { if (!cancelled) setGroupsError(learningPathErrorMessage(failure)) })
       .finally(() => { if (!cancelled) setLoadingGroups(false) })
     return () => { cancelled = true }
   }, [profile?.groupId, profile?.group])
-
-  const [openSession, setOpenSession] = useState(null)
 
   // Keyed on the group-scoped URL.
   const { data: path, error, isLoading, mutate } = useSWR(
@@ -137,6 +140,19 @@ export function LearningPathPanel({ onNavigate }) {
   )
 
   const sessions = path?.sessions || []
+  const sessionsByCourse = useMemo(() => {
+    const rows = []
+    const indexByKey = new Map()
+    sessions.forEach((session) => {
+      const key = String(session.course_id || session.course_title || '__none__')
+      if (!indexByKey.has(key)) {
+        indexByKey.set(key, rows.length)
+        rows.push({ id: key, title: session.course_title || '', sessions: [] })
+      }
+      rows[indexByKey.get(key)].sessions.push(session)
+    })
+    return rows
+  }, [sessions])
   const problem = groupsError || (error ? learningPathErrorMessage(error) : '')
   const loading = loadingGroups || isLoading
   const activeGroup = groups.find((g) => String(g.id) === String(groupId)) || (groups.length ? groups[0] : null)
@@ -174,15 +190,40 @@ export function LearningPathPanel({ onNavigate }) {
                 <ProgressBar value={path.progressPercentage} />
               </div>
             )}
-            <div className="divide-y divide-slate-100">
-              {sessions.map((session) => (
-                <SessionRow
-                  key={session.id}
-                  session={session}
-                  onOpen={openSession_}
-                  onTakeCheckpoint={onNavigate ? takeCheckpoint : undefined}
-                />
-              ))}
+            <div className="space-y-3">
+              {sessionsByCourse.map((course) => {
+                const open = expandedCourseId === course.id
+                return (
+                  <div key={course.id} className="overflow-hidden rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedCourseId((current) => (current === course.id ? '' : course.id))}
+                      className="flex w-full items-center justify-between gap-3 bg-white px-4 py-3 text-left transition hover:bg-slate-50"
+                    >
+                      <span>
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Course</span>
+                        <span className="mt-0.5 block text-sm font-bold text-ink-950">{course.title || 'Sessions'}</span>
+                      </span>
+                      <span className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
+                        {course.sessions.length} session{course.sessions.length === 1 ? '' : 's'}
+                        <ChevronDown size={16} className={`text-slate-400 transition ${open ? 'rotate-180' : ''}`} />
+                      </span>
+                    </button>
+                    {open && (
+                      <div className="divide-y divide-slate-100 border-t border-slate-200 px-4">
+                        {course.sessions.map((session) => (
+                          <SessionRow
+                            key={session.id}
+                            session={session}
+                            onOpen={openSession_}
+                            onTakeCheckpoint={onNavigate ? takeCheckpoint : undefined}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           </div>
         )

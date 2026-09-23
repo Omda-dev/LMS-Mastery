@@ -21,7 +21,6 @@ import { canUseAssistant } from '../context/roleNavigation'
 import { useUser } from '../context/UserContext'
 
 const suggestions = [
-  'What is photosynthesis?',
   'Explain today’s lesson in a simple way with a practical example.',
   'What programming topics should I revise based on my current progress?',
   'Help me understand the difference between two programming concepts with code examples.',

@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Api\Material;
 
 use App\Enums\RoleEnum;
+use App\Models\Group;
 use App\Policies\LearningMaterialPolicy;
 use Illuminate\Foundation\Http\FormRequest;
 
@@ -85,6 +86,25 @@ class StoreLearningMaterialRequest extends FormRequest
                 if (empty(array_filter($groupIds))) {
                     $validator->errors()->add('group_ids', 'Choose at least one group. The material will appear only in the selected groups.');
                     return;
+                }
+            }
+
+            $selectedGroupIds = $this->input('group_ids');
+            if (! is_array($selectedGroupIds) || $selectedGroupIds === []) {
+                $single = $this->input('group_id');
+                $selectedGroupIds = filled($single) ? [$single] : [];
+            }
+            $selectedGroupIds = array_values(array_filter($selectedGroupIds));
+            if (! $isTopicUpload && $selectedGroupIds !== [] && $user && $user->hasAnyRole([
+                RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+                RoleEnum::INSTRUCTOR->value,
+            ])) {
+                $selectedGroups = Group::query()->whereIn('id', $selectedGroupIds)->get();
+                $ended = $selectedGroups->first(fn (Group $group) => $group->isEnded());
+                if ($ended) {
+                    $validator->errors()->add('group_ids', Group::ENDED_GROUP_UPLOAD_MESSAGE);
+                } elseif ($selectedGroups->first(fn (Group $group) => ! $group->isActive())) {
+                    $validator->errors()->add('group_ids', Group::UPLOAD_REQUIRES_ACTIVE_MESSAGE);
                 }
             }
 

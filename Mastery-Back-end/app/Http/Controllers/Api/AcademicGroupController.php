@@ -100,6 +100,18 @@ class AcademicGroupController extends Controller
         if (array_key_exists('status', $validated) && is_string($validated['status'])) {
             $payload['status'] = Group::normalizeLifecycleStatus($validated['status']);
         }
+        if (array_key_exists('status', $payload)) {
+            $nextStatus = $payload['status'];
+            if ($group->isEnded() && $nextStatus !== Group::STATUS_END) {
+                return $this->error(Group::ENDED_STATUS_MESSAGE, 422);
+            }
+            if (($group->isActive() || $group->meetsActivationStaffing()) && $nextStatus !== Group::STATUS_END) {
+                return $this->error(Group::LOCKED_STATUS_MESSAGE, 422);
+            }
+            if ($nextStatus === Group::STATUS_ACTIVE && ! $group->meetsActivationStaffing()) {
+                return $this->error(Group::ACTIVATION_REQUIREMENT_MESSAGE, 422);
+            }
+        }
         if ($payload) {
             $group->update($payload);
         }

@@ -115,18 +115,18 @@ class LearningMaterialApiTest extends TestCase
         });
     }
 
-    public function test_upload_without_a_group_is_diploma_wide(): void
+    public function test_upload_without_an_active_group_is_rejected(): void
     {
-        \Illuminate\Support\Facades\Http::fake(['*' => \Illuminate\Support\Facades\Http::response(['indexed' => 1], 200)]);
-
         foreach ([RoleEnum::ACADEMIC_ADMINISTRATOR, RoleEnum::INSTRUCTOR] as $role) {
             $user = $this->userWithRole($role);
             $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
             $session = $diploma->children()->create(['level' => 'session', 'title' => 'Session 1', 'status' => 'active']);
+            $upcoming = Group::query()->create(['name' => 'Cohort Upcoming', 'academic_node_id' => $diploma->id, 'status' => 'upcoming']);
             if ($role === RoleEnum::INSTRUCTOR) {
                 \App\Models\AcademicScopeAssignment::query()->create([
                     'user_id' => $user->id,
                     'diploma_node_id' => $diploma->id,
+                    'group_id' => $upcoming->id,
                 ]);
             }
 
@@ -135,15 +135,10 @@ class LearningMaterialApiTest extends TestCase
                     'file' => UploadedFile::fake()->create('lesson.pdf', 100, 'application/pdf'),
                     'diploma_node_id' => $diploma->id,
                     'session_node_id' => $session->id,
+                    'group_id' => $upcoming->id,
                 ], ['Accept' => 'application/json'])
-                ->assertCreated();
-
-            $this->assertDatabaseHas('learning_materials', [
-                'diploma_node_id' => $diploma->id,
-                'session_node_id' => $session->id,
-                'group_id' => null,
-                'status' => $role === RoleEnum::ACADEMIC_ADMINISTRATOR ? 'indexed' : 'processing',
-            ]);
+                ->assertStatus(422)
+                ->assertJsonFragment(['Materials can only be uploaded to an Active group. The group needs 1 instructor and 2 students first.']);
         }
     }
 
@@ -191,9 +186,11 @@ class LearningMaterialApiTest extends TestCase
         $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
         $diploma = AcademicNode::query()->create(['level' => 'diploma', 'title' => 'Full Stack', 'status' => 'active']);
         $session = $diploma->children()->create(['level' => 'session', 'title' => 'Session 1', 'status' => 'active']);
+        $group = Group::query()->create(['name' => 'Cohort A', 'academic_node_id' => $diploma->id, 'status' => 'active']);
         \App\Models\AcademicScopeAssignment::query()->create([
             'user_id' => $instructor->id,
             'diploma_node_id' => $diploma->id,
+            'group_id' => $group->id,
         ]);
 
         $this->actingAs($instructor, 'sanctum')
@@ -201,6 +198,7 @@ class LearningMaterialApiTest extends TestCase
                 'file' => UploadedFile::fake()->create('lesson.pdf', 100, 'application/pdf'),
                 'diploma_node_id' => $diploma->id,
                 'session_node_id' => $session->id,
+                'group_id' => $group->id,
             ], ['Accept' => 'application/json'])
             ->assertCreated()
             ->assertJsonPath('data.status', 'Processing')

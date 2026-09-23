@@ -26,6 +26,15 @@ const placementScopes = (item) => {
 }
 
 const isEndedGroupStatus = (status) => ['end', 'completed', 'cancelled'].includes(String(status || '').toLowerCase())
+const isUpcomingGroupStatus = (status) => ['upcoming', 'start', 'planned'].includes(String(status || '').toLowerCase())
+const isStaffedGroup = (group) => Boolean(group) && (group.can_activate === true || String(group.status || '').toLowerCase() === 'active')
+
+const assignedGroups = (item, options = {}) => {
+  const groups = options.groups || []
+  return placementScopes(item)
+    .map((scope) => groups.find((entry) => String(entry.id) === String(scope.group_id)))
+    .filter((group) => group && !isEndedGroupStatus(group.status))
+}
 
 const hasScope = (item, options = {}) => {
   const scopes = placementScopes(item)
@@ -38,6 +47,17 @@ const hasScope = (item, options = {}) => {
     const group = groups.find((entry) => String(entry.id) === String(scope.group_id))
     return diplomaExists && group && !isEndedGroupStatus(group.status)
   })
+}
+
+const placementStatus = (item, options = {}) => {
+  if (!hasScope(item, options)) return { tone: 'amber', label: 'Needs placement' }
+  const groups = assignedGroups(item, options)
+  const staffed = groups.filter(isStaffedGroup)
+  if (staffed.length) {
+    return { tone: 'mint', label: staffed.map((group) => group.name || group.title).filter(Boolean).join(', ') || 'Active' }
+  }
+  if (groups.some((group) => isUpcomingGroupStatus(group.status))) return { tone: 'amber', label: 'Upcoming' }
+  return { tone: 'mint', label: groups.map((group) => group.name || group.title).filter(Boolean).join(', ') || 'Active' }
 }
 const matchesSearch = (item, query) => {
   const term = query.trim().toLowerCase()
@@ -56,11 +76,13 @@ const mergeScopeOptions = (apiOptions, structure = []) => {
   const addGroup = (item, diplomaId) => {
     const id = item?.id
     if (!id) return
+    const previous = groups.get(String(id))
     groups.set(String(id), {
       id: String(id),
-      name: item.name || item.title || 'Group',
-      status: item.status || groups.get(String(id))?.status || '',
-      diploma_node_id: String(item.diploma_node_id || item.diploma_id || diplomaId || ''),
+      name: item.name || item.title || previous?.name || 'Group',
+      status: item.status || previous?.status || '',
+      can_activate: item.can_activate === true || previous?.can_activate === true,
+      diploma_node_id: String(item.diploma_node_id || item.diploma_id || diplomaId || previous?.diploma_node_id || ''),
     })
   }
   ;(apiOptions.diplomas || []).forEach(addDiploma)
@@ -241,6 +263,7 @@ export const AcademicUsers = () => {
           ? mergeAcademicScope(item, updated, scope, scopeOptions)
           : item
       )))
+      window.dispatchEvent(new Event('mastery:academic-structure'))
     } catch (failure) {
       setScopeError(failure.message || 'Unable to update academic scope.')
       throw failure
@@ -363,7 +386,9 @@ export const AcademicUsers = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {pagedUsers.map((item, index) => (
+                {pagedUsers.map((item, index) => {
+                  const status = placementStatus(item, scopeOptions)
+                  return (
                   <tr key={item.id || item.email} className="align-middle">
                     <td className="w-8 py-3.5 pr-4 text-right align-middle text-xs font-bold text-slate-400">{index + 1}</td>
                     <td className="py-3.5 pr-6">
@@ -380,10 +405,11 @@ export const AcademicUsers = () => {
                       <AcademicScopeEditor user={item} options={scopeOptions} busy={String(scopeBusy) === String(item.id)} onSave={(scope) => saveScope(item, scope)} />
                     </td>
                     <td className="py-3.5">
-                      <Pill tone={hasScope(item, scopeOptions) ? 'mint' : 'amber'}>{hasScope(item, scopeOptions) ? 'Active' : 'Needs placement'}</Pill>
+                      <Pill tone={status.tone}>{status.label}</Pill>
                     </td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
             <div className="mt-4 flex flex-col items-center gap-2 border-t border-slate-100 pt-4">

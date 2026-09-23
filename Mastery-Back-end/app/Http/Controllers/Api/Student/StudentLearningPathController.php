@@ -71,7 +71,7 @@ class StudentLearningPathController extends Controller
                 'duration_seconds' => $playlistItem->duration_seconds,
             ] : null,
             'materials' => $this->sessionMaterials($group, $session),
-            'topics' => $this->sessionTopics($session),
+            ...$this->sessionTopicCatalog($session, $group->id),
         ], 'Session details retrieved successfully');
     }
 
@@ -248,25 +248,15 @@ class StudentLearningPathController extends Controller
     }
 
     /**
-     * @return array<int, array{id: string, name: string}>
+     * @return array{topics: array<int, array<string, mixed>>, topic_groups: array<int, array<string, mixed>>}
      */
-    private function sessionTopics(CourseSession $session): array
+    private function sessionTopicCatalog(CourseSession $session, ?string $groupId = null): array
     {
         if (! $session->academic_node_id) {
-            return [];
+            return ['topics' => [], 'topic_groups' => []];
         }
 
-        return Topic::query()
-            ->leafTopics()
-            ->active()
-            ->where('session_node_id', $session->academic_node_id)
-            ->ordered()
-            ->get(['id', 'name'])
-            ->map(fn (Topic $topic) => [
-                'id' => $topic->id,
-                'name' => $topic->name,
-            ])
-            ->values()
-            ->all();
+        return Topic::catalogForSessions([$session->academic_node_id], $groupId)
+            ->get($session->academic_node_id, ['topics' => [], 'topic_groups' => []]);
     }
 }

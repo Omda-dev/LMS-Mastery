@@ -106,6 +106,87 @@ class Topic extends Model
         return $this->belongsTo(AcademicNode::class, 'session_node_id');
     }
 
+    /**
+     * Group topics and leaf topics filed on academic session nodes, keyed by
+     * session_node_id. Optional academic group keeps diploma-wide rows visible.
+     *
+     * @return \Illuminate\Support\Collection<string, array{topics: array<int, array<string, mixed>>, topic_groups: array<int, array<string, mixed>>}>
+     */
+    public static function catalogForSessions(iterable $sessionNodeIds, ?string $academicGroupId = null)
+    {
+        $ids = collect($sessionNodeIds)->filter()->unique()->values();
+        if ($ids->isEmpty()) {
+            return collect();
+        }
+
+        $rows = static::query()
+            ->whereIn('session_node_id', $ids)
+            ->whereIn('status', [self::STATUS_UPCOMING, self::STATUS_ACTIVE])
+            ->with('parentTopic')
+            ->ordered()
+            ->get();
+
+        if ($academicGroupId) {
+            $rows = $rows->filter(function (self $topic) use ($academicGroupId) {
+                $own = $topic->academic_group_id;
+                $parent = $topic->parentTopic?->academic_group_id;
+
+                return ($own === null && $parent === null)
+                    || (string) $own === (string) $academicGroupId
+                    || (string) $parent === (string) $academicGroupId;
+            });
+        }
+
+        return $ids->mapWithKeys(function ($sessionId) use ($rows) {
+            $sessionRows = $rows->where('session_node_id', $sessionId)->values();
+            $groups = $sessionRows->where('kind', self::KIND_GROUP)->values();
+            $leaves = $sessionRows->where('kind', self::KIND_TOPIC)->values();
+            $seenParents = [];
+
+            $topicGroups = $groups->map(function (self $group) use ($leaves, &$seenParents) {
+                $seenParents[(string) $group->id] = true;
+
+                return [
+                    'id' => $group->id,
+                    'name' => $group->name,
+                    'topics' => $leaves
+                        ->where('parent_topic_id', $group->id)
+                        ->map(fn (self $topic) => ['id' => $topic->id, 'name' => $topic->name])
+                        ->values()
+                        ->all(),
+                ];
+            })->values();
+
+            $leaves->groupBy(fn (self $topic) => (string) ($topic->parent_topic_id ?: ''))->each(function ($children, $parentId) use ($topicGroups, &$seenParents) {
+                if ($parentId !== '' && isset($seenParents[$parentId])) {
+                    return;
+                }
+
+                $parent = $children->first()?->parentTopic;
+                $topicGroups->push([
+                    'id' => $parent?->id ?: ($parentId !== '' ? $parentId : null),
+                    'name' => $parent?->name ?: ($parentId !== '' ? 'Group topic' : 'Topics'),
+                    'topics' => $children
+                        ->map(fn (self $topic) => ['id' => $topic->id, 'name' => $topic->name])
+                        ->values()
+                        ->all(),
+                ]);
+            });
+
+            return [
+                (string) $sessionId => [
+                    'topics' => $leaves->map(fn (self $topic) => [
+                        'id' => $topic->id,
+                        'name' => $topic->name,
+                        'group_topic_id' => $topic->parent_topic_id,
+                        'group_topic' => $topic->parentTopic?->name,
+                    ])->values()->all(),
+                    'topic_groups' => $topicGroups->values()->all(),
+                ],
+            ];
+        });
+    }
+
     public function sessionTopics(): HasMany
     {
         return $this->hasMany(SessionTopic::class);
