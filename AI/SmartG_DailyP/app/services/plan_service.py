@@ -249,6 +249,15 @@ class DailyPlanService:
         free_hours = req.estimated_minutes / 60.0
         target_date_str = req.target_date or req.date or datetime.date.today().isoformat()
 
+        first_session_id = None
+        if getattr(req, "sessions", None):
+            for s in req.sessions:
+                sid = getattr(s, "session_id", None) or (s.get("session_id") if isinstance(s, dict) else None)
+                if sid:
+                    first_session_id = str(sid)
+                    break
+        example_session_val = f'"{first_session_id}"' if first_session_id else "null"
+
         # 4. Prepare Prompts with Dynamic AI Adaptation & Question Template Constraints
         system_prompt = (
             "You are the AI Mastery Learning System Planner and Pedagogical Advisor. "
@@ -264,6 +273,7 @@ class DailyPlanService:
             f"- Priority Question Templates:\n{q_template_desc}\n"
             "- Question Types: STRICTLY 'mcq' and 'coding' ONLY. Coding questions must be strictly 20% to 30% of each practice set (0% coding if <= 3 questions).\n"
             "- Question Difficulty: STRICTLY 80% 'medium' and 20% 'hard' (integers only).\n"
+            "- Session Grounding: In 'session_id', you MUST only use real session_id values that exist in the provided candidate sessions list. If an item is topic-focused or no candidate session applies, use null. NEVER invent or hallucinate arbitrary session IDs like '1'.\n"
             "- Educational Adaptation: If the student only has 1 hour (60 min) free, prioritize highest-yield concepts and keep question loads achievable within that 1 hour. If 4-5 hours are available, schedule the full curriculum study blocks.\n\n"
             "Output JSON Structure (must be strictly valid JSON):\n"
             "{\n"
@@ -273,7 +283,7 @@ class DailyPlanService:
             f"      \"day\": \"Today ({target_date_str}) - Session 1\",\n"
             "      \"module_id\": \"1\",\n"
             "      \"module_name\": \"...\",\n"
-            "      \"session_id\": \"1\",\n"
+            f"      \"session_id\": {example_session_val},\n"
             "      \"activity_type\": \"material\",\n"
             "      \"duration_minutes\": 45,\n"
             "      \"priority\": 1,\n"
@@ -287,7 +297,7 @@ class DailyPlanService:
             "      \"practice_title\": \"Priority 1 Isolated Practice Set\",\n"
             "      \"module_id\": \"1\",\n"
             "      \"module_name\": \"...\",\n"
-            "      \"session_id\": \"1\",\n"
+            f"      \"session_id\": {example_session_val},\n"
             "      \"nominal_questions\": 20,\n"
             "      \"total_questions\": 20,\n"
             "      \"mcq_count\": 16,\n"
@@ -306,7 +316,7 @@ class DailyPlanService:
             "          \"starter_code\": null,\n"
             "          \"explanation\": \"...\",\n"
             "          \"module_id\": \"1\",\n"
-            "          \"session_id\": \"1\",\n"
+            f"          \"session_id\": {example_session_val},\n"
             "          \"source_reference\": \"Module 1 Slide 15\"\n"
             "        }\n"
             "      ]\n"

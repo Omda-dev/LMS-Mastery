@@ -17,6 +17,8 @@ use App\Http\Requests\Api\Instructor\UpdateSmartGroupRequest;
 use App\Http\Requests\Api\Instructor\GenerateAiSmartGroupRequest;
 use App\Http\Resources\SmartGroupResource;
 use App\Models\AcademicScopeAssignment;
+use App\Models\AssessmentBlueprintRow;
+use App\Models\CourseSession;
 use App\Models\MasteryGroup;
 use App\Models\Question;
 use App\Models\SmartGroupPracticeExam;
@@ -347,14 +349,22 @@ class SmartGroupController extends Controller
             ?? "Targeted remediation on {$topic->name}";
 
         try {
-            $target = $this->aiCurriculumTarget($topic);
+            $target = $this->aiCurriculumTarget($topic, $sessionIds);
         } catch (QuestionBankTargetException $exception) {
             return $this->error($this->unmappedTopicMessage($topic, $exception), 422);
         }
 
+        $blueprintId = $request->validated('exam_id');
+        if (! $blueprintId && $topicId) {
+            $blueprintId = DB::table('assessment_blueprint_rows')
+                ->where('topic_id', $topicId)
+                ->latest('created_at')
+                ->value('blueprint_id');
+        }
+
         $aiPayload = [
             'assessment_type' => $request->validated('assessment_type') ?? 'Exam',
-            'exam_id' => $request->validated('exam_id'),
+            'exam_id' => $blueprintId ? (string) $blueprintId : null,
             'module_ids' => $moduleId ? [(string) $moduleId] : $target['module_ids'],
             'session_ids' => $target['session_ids'],
             'group_aim' => $groupAim,
@@ -497,15 +507,24 @@ class SmartGroupController extends Controller
             return $this->error('This group has no focus topic, so there is nothing to build a practice exam from.', 422);
         }
 
+        $targetSessionIds = $group->target_session_ids ?? [];
         try {
-            $target = $this->aiCurriculumTarget($topic);
+            $target = $this->aiCurriculumTarget($topic, is_array($targetSessionIds) ? $targetSessionIds : []);
         } catch (QuestionBankTargetException $exception) {
             return $this->error($this->unmappedTopicMessage($topic, $exception), 422);
         }
 
+        $blueprintId = $request->input('exam_id') ?? $request->input('blueprint_id');
+        if (! $blueprintId && $topicId) {
+            $blueprintId = DB::table('assessment_blueprint_rows')
+                ->where('topic_id', $topicId)
+                ->latest('created_at')
+                ->value('blueprint_id');
+        }
+
         $aiPayload = [
             'assessment_type' => $request->input('assessment_type', 'Exam'),
-            'exam_id' => $request->input('exam_id'),
+            'exam_id' => $blueprintId ? (string) $blueprintId : null,
             'module_ids' => $target['module_ids'],
             'session_ids' => $target['session_ids'],
             'group_aim' => $group->purpose ?? 'Remediation practice exam',
@@ -646,42 +665,57 @@ class SmartGroupController extends Controller
      *
      * The service reads `modules`, `sessions_chatbot` and `documents`, which the
      * ChatBot writes during ingestion under its own keys — module 1, session
-     * "1_1". Sending it our uuids matched nothing, so it retrieved no material
-     * and wrote questions about the only text it had left: the request itself
-     * ("What is the assessment type for the group's learning session?").
+     * "1_1".
      *
-     * QuestionBankTargetResolver already performs this translation for Question
-     * Bank generation and refuses to guess, so a topic it cannot place raises
-     * rather than silently producing a paper about nothing.
+     * Maps requested session UUIDs to Chatbot session IDs.
+     * If no specific sessions are requested, or none match, falls back to all
+     * sessions of the module in sessions_chatbot.
      *
-     * Session ids are left to the module: an instructor's chosen sessions are
-     * our uuids, and narrowing the module's sessions to them would need a
-     * per-session mapping that does not exist yet.
-     *
+     * @param  list<string>  $requestedSessionUuids
      * @return array{module_ids: list<string>, session_ids: list<string>}
      *
      * @throws QuestionBankTargetException
      */
-    private function aiCurriculumTarget(Topic $topic): array
+    private function aiCurriculumTarget(Topic $topic, array $requestedSessionUuids = []): array
     {
         $target = app(QuestionBankTargetResolver::class)->forTopic($topic);
+        $moduleId = (int) $target->moduleId;
 
-        // An empty list means "the whole module" to the resolver, but to the
-        // service it means "no sessions": its material lookup returns nothing
-        // for an empty array and only its document lookup falls back to the
-        // module. Naming the module's sessions keeps both halves of retrieval.
-        $sessionIds = $target->sessionIds !== []
-            ? $target->sessionIds
-            : DB::table('sessions_chatbot')
-                ->where('module_id', (int) $target->moduleId)
-                ->orderBy('session_id')
-                ->pluck('session_id')
-                ->map(fn ($id) => (string) $id)
-                ->all();
+        $allModuleSessionIds = DB::table('sessions_chatbot')
+            ->where('module_id', $moduleId)
+            ->orderBy('session_id')
+            ->pluck('session_id')
+            ->map(fn ($id) => (string) $id)
+            ->all();
+
+        $sessionIds = [];
+
+        if (! empty($requestedSessionUuids)) {
+            $sessions = CourseSession::query()
+                ->whereIn('id', $requestedSessionUuids)
+                ->get();
+
+            foreach ($sessions as $cs) {
+                $cid = $cs->chatbot_session_id ?? "{$moduleId}_{$cs->sequence}";
+                if (in_array((string) $cid, $allModuleSessionIds, true)) {
+                    $sessionIds[] = (string) $cid;
+                }
+            }
+
+            foreach ($requestedSessionUuids as $rawId) {
+                if (is_string($rawId) && in_array($rawId, $allModuleSessionIds, true)) {
+                    $sessionIds[] = $rawId;
+                }
+            }
+        }
+
+        if (empty($sessionIds)) {
+            $sessionIds = $target->sessionIds !== [] ? $target->sessionIds : $allModuleSessionIds;
+        }
 
         return [
             'module_ids' => [$target->moduleId],
-            'session_ids' => $sessionIds,
+            'session_ids' => array_values(array_unique($sessionIds)),
         ];
     }
 

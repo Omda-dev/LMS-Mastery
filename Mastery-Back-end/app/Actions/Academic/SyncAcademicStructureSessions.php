@@ -112,6 +112,7 @@ class SyncAcademicStructureSessions
 
             if ($sessionNodes->isNotEmpty()) {
                 $sequence = 1;
+                $moduleCounters = [];
 
                 foreach ($sessionNodes as $sessionNode) {
                     $existingSession = CourseSession::query()
@@ -125,6 +126,25 @@ class SyncAcademicStructureSessions
                         $sessionExtId = 'cs-'.$course->id.'-'.$sequence.'-'.Str::random(4);
                     }
 
+                    $moduleId = 1;
+                    $parentCourseId = $sessionNode->parent_id ?: $course->academic_node_id;
+                    if ($parentCourseId) {
+                        $parentCourse = AcademicNode::query()->find($parentCourseId);
+                        if ($parentCourse && preg_match('/(?:Course|Module)\s*(\d+)/i', $parentCourse->title, $m)) {
+                            $moduleId = (int) $m[1];
+                        }
+                    }
+
+                    // Determine 1-based session index within this module (e.g. Session 1 -> 1, Session 2 -> 2)
+                    if (preg_match('/Session\s*(\d+)/i', $sessionNode->title ?? '', $sm)) {
+                        $sessionInModule = (int) $sm[1];
+                    } else {
+                        $moduleCounters[$moduleId] = ($moduleCounters[$moduleId] ?? 0) + 1;
+                        $sessionInModule = $moduleCounters[$moduleId];
+                    }
+
+                    $chatbotSessionId = "{$moduleId}_{$sessionInModule}";
+
                     CourseSession::query()->updateOrCreate(
                         [
                             'course_id' => $course->id,
@@ -137,6 +157,7 @@ class SyncAcademicStructureSessions
                             // time the academic structure is reordered.
                             'academic_node_id' => $sessionNode->id,
                             'crm_external_id' => $sessionExtId,
+                            'chatbot_session_id' => $chatbotSessionId,
                             'is_active' => true,
                             'official_start_at' => now(),
                             'official_end_at' => now()->addHour(),

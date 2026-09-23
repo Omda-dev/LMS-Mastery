@@ -16,6 +16,7 @@ class CourseSession extends Model
         'course_id',
         'academic_node_id',
         'crm_external_id',
+        'chatbot_session_id',
         'sequence',
         'official_start_at',
         'official_end_at',

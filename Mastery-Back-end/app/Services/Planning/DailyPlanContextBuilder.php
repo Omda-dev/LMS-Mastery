@@ -12,6 +12,8 @@ use App\Models\DailyPlanItem;
 use App\Models\MasteryScore;
 use App\Models\Student;
 use App\Models\StudentSessionProgress;
+use App\Models\Topic;
+use App\Services\AI\QuestionBankTargetResolver;
 use App\Services\LearningPathService;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
@@ -64,7 +66,7 @@ class DailyPlanContextBuilder
         // 5. Gather last active information
         $lastActive = $this->getLastActiveSession($student);
 
-        return [
+        $rawContext = [
             'date' => $date,
             'student' => [
                 'student_id' => $student->id,
@@ -79,6 +81,8 @@ class DailyPlanContextBuilder
             'weak_mastery' => $weakMastery,
             'last_active' => $lastActive,
         ];
+
+        return $this->priorityEngine->compressPlanPriorities($rawContext);
     }
 
     /**
@@ -280,19 +284,44 @@ class DailyPlanContextBuilder
 
                 $primaryTopic = $session->topics->first();
 
+                // If session_topics is unlinked, match via the course's academic node topic
+                if (! $primaryTopic && $session->course) {
+                    $diplomaNodeId = $session->course->academic_node_id;
+                    if ($diplomaNodeId) {
+                        $primaryTopic = Topic::query()
+                            ->where('diploma_node_id', $diplomaNodeId)
+                            ->first();
+                    }
+                }
+
+                $moduleId = "1";
+                if ($primaryTopic) {
+                    try {
+                        $target = app(QuestionBankTargetResolver::class)->forTopic($primaryTopic);
+                        $moduleId = (string) $target->moduleId;
+                    } catch (\Throwable $e) {
+                        $moduleId = "1";
+                    }
+                }
+
+                $topicName = $primaryTopic?->name ?? "Module {$moduleId} Session {$session->sequence}";
+                $chatbotSessionId = $session->chatbot_session_id ?? "{$moduleId}_{$session->sequence}";
+
                 // Calculate priority
                 $priority = $this->priorityEngine->calculatePriority([
                     'session_id' => $session->id,
                     'topic_id' => $primaryTopic?->id,
+                    'module_id' => $moduleId,
                     'activity_type' => 'practice',
                     'signal' => 'upcoming_session',
                 ], $context);
 
                 $candidateSessions[] = [
                     'session_id' => $session->id,
-                    'module_id' => null,
+                    'chatbot_session_id' => $chatbotSessionId,
+                    'module_id' => (string) $moduleId,
                     'topic_id' => $primaryTopic?->id,
-                    'topic_name' => $primaryTopic?->name,
+                    'topic_name' => $topicName,
                     'activity_type' => 'practice',
                     'estimated_minutes' => 30,
                     'priority' => $priority,
