@@ -1,6 +1,6 @@
-import { CheckCircle2, ClipboardCheck, Eye, Pencil, Trash2, Undo2, XCircle } from 'lucide-react'
+import { CheckCircle2, ClipboardCheck, Eye, Pencil, Send, Trash2, Undo2, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { archiveQuestion, bulkDecideQuestionReview, decideQuestionReview, listReviewQuestions, listTopics, reopenQuestion } from '../api/assessmentCore'
+import { archiveQuestion, bulkDecideQuestionReview, decideQuestionReview, listReviewQuestions, listTopics, reopenQuestion, submitQuestionForReview } from '../api/assessmentCore'
 import { QuestionAnswerKey, QuestionEditor } from '../components/question-bank'
 import { TYPE_LABELS } from '../components/question-bank/questionForm'
 import { EmptyState, ListSkeleton, Modal, PageIntro, Panel, Pill, SectionHeader, StatCard, StatGridSkeleton } from '../components/ui'
@@ -11,16 +11,17 @@ import { useUser } from '../context/UserContext'
 
 const REOPENABLE = ['approved', 'rejected', 'retired', 'archived']
 
-const TABS = ['in_review', 'approved', 'rejected', 'retired', 'archived']
-const TONES = { in_review: 'amber', approved: 'mint', rejected: 'rose', retired: 'slate', archived: 'slate' }
+const TABS = ['draft', 'in_review', 'approved', 'rejected', 'retired', 'archived']
+const TONES = { draft: 'slate', in_review: 'amber', approved: 'mint', rejected: 'rose', retired: 'slate', archived: 'slate' }
 const PER_PAGE = 20
 
-function ReviewDetails({ question, canApprove, canReject, canEdit, canArchive, canReopen, busy, onClose, onDecision, onEdit, onArchive, onReopen }) {
+function ReviewDetails({ question, canApprove, canReject, canEdit, canArchive, canReopen, canSubmit, busy, onClose, onDecision, onEdit, onArchive, onReopen, onSubmitForReview }) {
   const [reason, setReason] = useState('')
   const [rejecting, setRejecting] = useState(false)
   const reopenable = REOPENABLE.includes(question.status)
+  const canSubmitThis = canSubmit && ['draft', 'rejected'].includes(question.status)
   const showDecision = (canApprove || canReject) && question.status === 'in_review'
-  const showExtra = canEdit || canArchive || (canReopen && reopenable)
+  const showExtra = canEdit || canArchive || (canReopen && reopenable) || canSubmitThis
   return (
     <Modal title="Question review" onClose={onClose} size="2xl">
       <div className="grid gap-5 text-sm md:grid-cols-2">
@@ -57,6 +58,7 @@ function ReviewDetails({ question, canApprove, canReject, canEdit, canArchive, c
           <div className="space-y-3 border-t border-slate-100 pt-4 md:col-span-2">
             {rejecting && <label className="block text-xs font-bold text-slate-700">Rejection reason<textarea value={reason} maxLength={100} onChange={(event) => setReason(event.target.value.slice(0, 100))} rows={3} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-mint-400" /><span className="mt-1 block text-right text-[10px] font-medium text-slate-400">{reason.length}/100</span></label>}
             <div className="flex flex-wrap justify-end gap-2">
+              {canSubmitThis && <button disabled={busy} onClick={() => onSubmitForReview(question)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50"><Send size={14} /> Submit for review</button>}
               {canReopen && reopenable && <button disabled={busy} onClick={onReopen} className="inline-flex items-center gap-2 rounded-xl border border-amber-200 px-4 py-2.5 text-xs font-bold text-amber-700 disabled:opacity-50"><Undo2 size={14} /> Return to review</button>}
               {canEdit && <button disabled={busy} onClick={() => onEdit(question)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700 disabled:opacity-50"><Pencil size={14} /> Edit</button>}
               {canArchive && question.status !== 'archived' && <button disabled={busy} onClick={onArchive} className="inline-flex items-center gap-2 rounded-xl border border-rose-200 px-4 py-2.5 text-xs font-bold text-rose-700 disabled:opacity-50"><Trash2 size={14} /> Archive</button>}
@@ -115,7 +117,8 @@ export default function QuestionReview({ onNavigate }) {
   const canEdit = can(CAPABILITY.QUESTION_UPDATE)
   const canArchive = can(CAPABILITY.QUESTION_DELETE)
   const canReopen = can(CAPABILITY.QUESTION_REOPEN)
-  const [status, setStatus] = useState('in_review')
+  const canSubmit = can(CAPABILITY.QUESTION_SUBMIT)
+  const [status, setStatus] = useState(activeRole === 'instructor' ? 'draft' : 'in_review')
   const [page, setPage] = useState(1)
   const [data, setData] = useState({ items: [], meta: { current_page: 1, last_page: 1, per_page: PER_PAGE, total: 0 }, counts: {} })
   const [topics, setTopics] = useState([])
@@ -149,6 +152,20 @@ export default function QuestionReview({ onNavigate }) {
   // to that tab so a reviewer can never "select" something bulk-decide would
   // just report back as skipped.
   const bulkEligible = status === 'in_review' && (canApprove || canReject)
+
+  const submitForReview = async (question) => {
+    setBusy(true)
+    setError('')
+    try {
+      await submitQuestionForReview(question.id)
+      setSelected(null)
+      await load()
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const decide = async (decision, reason = '') => {
     setBusy(true); setError('')
@@ -198,8 +215,14 @@ export default function QuestionReview({ onNavigate }) {
   return (
     <div className="animate-in">
       <PageIntro title="Question review" description="Only Content Reviewers and Academic Administrators can approve items for graded assessment use." />
-      {loading ? <StatGridSkeleton count={5} className="mb-6 xl:grid-cols-5" /> : <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">{TABS.map((item) => <StatCard key={item} icon={ClipboardCheck} label={item.replace('_', ' ')} value={String(data.counts?.[item === 'in_review' ? 'inReview' : item] || 0)} tone={item === 'approved' ? 'violet' : item === 'rejected' ? 'amber' : 'blue'} />)}</div>}
-      {!canApprove && !canReject && <p className="mb-4 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-700">Your current role may inspect the bank but cannot approve or reject questions.</p>}
+      {loading ? <StatGridSkeleton count={6} className="mb-6 xl:grid-cols-6" /> : <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">{TABS.map((item) => <StatCard key={item} icon={ClipboardCheck} label={item.replace('_', ' ')} value={String(data.counts?.[item === 'in_review' ? 'inReview' : item] || 0)} tone={item === 'approved' ? 'violet' : item === 'rejected' ? 'amber' : item === 'draft' ? 'slate' : 'blue'} />)}</div>}
+      {!canApprove && !canReject && (
+        <p className="mb-4 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-700">
+          {canSubmit
+            ? 'You can view your questions and submit drafts or rejected items for review. Approving and rejecting questions is reserved for Content Reviewers and Academic Administrators.'
+            : 'Your current role may inspect the bank but cannot approve or reject questions.'}
+        </p>
+      )}
       {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
       {bulkSummary && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{bulkSummary}</p>}
       <Panel>
@@ -240,7 +263,20 @@ export default function QuestionReview({ onNavigate }) {
                 <p className="mt-1 text-xs text-slate-500">{question.topic?.name} · {question.difficulty} · {question.marks} marks · by {question.creator?.name}</p>
               </div>
             </div>
-            <button onClick={() => setSelected(question)} className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700 hover:border-mint-400"><Eye size={14} /> Review details</button>
+            <div className="flex items-center gap-2">
+              {canSubmit && ['draft', 'rejected'].includes(question.status) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => submitForReview(question)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-ink-900 px-3 py-2 text-xs font-bold text-white hover:bg-ink-800 disabled:opacity-50"
+                  title="Submit for review"
+                >
+                  <Send size={13} /> Submit for review
+                </button>
+              )}
+              <button onClick={() => setSelected(question)} className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700 hover:border-mint-400"><Eye size={14} /> Review details</button>
+            </div>
           </div>
         ))}</div>}
 
@@ -259,7 +295,24 @@ export default function QuestionReview({ onNavigate }) {
           </div>
         )}
       </Panel>
-      {selected && <ReviewDetails question={selected} canApprove={canApprove} canReject={canReject} canEdit={canEdit} canArchive={canArchive} canReopen={canReopen} busy={busy} onClose={() => setSelected(null)} onDecision={decide} onEdit={startEdit} onArchive={archive} onReopen={reopen} />}
+      {selected && (
+        <ReviewDetails
+          question={selected}
+          canApprove={canApprove}
+          canReject={canReject}
+          canEdit={canEdit}
+          canArchive={canArchive}
+          canReopen={canReopen}
+          canSubmit={canSubmit}
+          busy={busy}
+          onClose={() => setSelected(null)}
+          onDecision={decide}
+          onEdit={startEdit}
+          onArchive={archive}
+          onReopen={reopen}
+          onSubmitForReview={submitForReview}
+        />
+      )}
       {editing && (
         <QuestionEditor
           question={editing}

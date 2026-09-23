@@ -1,4 +1,4 @@
-import { Archive, Edit3, Eye, FileQuestion, Send } from 'lucide-react'
+import { Archive, Edit3, Eye, FileQuestion } from 'lucide-react'
 import { CAPABILITY } from '../../context/permissions'
 import { useUser } from '../../context/UserContext'
 import { EmptyState, Pill } from '../ui'
@@ -18,13 +18,12 @@ import { STATUS_TONES, TYPE_LABELS } from './questionForm'
 // the largest share; #/Lang/Type/Difficulty/Source/Status/Actions are
 // center-aligned (header and body); Question stays left-aligned.
 export function QuestionTable({
-  questions, topicNames, busy, onEdit, onSubmitForReview, onView,
+  questions, topicNames, busy, onEdit, onView,
   selectable = false, selectedIds, onToggleRow, onToggleAll, allSelected,
   onRetire, retiringId,
 }) {
   const { can } = useUser()
   const canEdit = can(CAPABILITY.QUESTION_UPDATE)
-  const canSubmit = can(CAPABILITY.QUESTION_SUBMIT)
   const canRetire = selectable && can(CAPABILITY.QUESTION_RETIRE) && Boolean(onRetire)
 
   if (!questions.length) {
@@ -79,10 +78,9 @@ export function QuestionTable({
               <td className="py-3 text-center align-top">
                 <div className="flex justify-center gap-2">
                   {onView && <button title="View details" onClick={() => onView(question)} className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:text-ink-900"><Eye size={14} /></button>}
-                  {['draft', 'rejected'].includes(question.status) && <>
-                    {canEdit && <button title="Edit" onClick={() => onEdit(question)} className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:text-ink-900"><Edit3 size={14} /></button>}
-                    {canSubmit && <button title="Submit for review" disabled={busy} onClick={() => onSubmitForReview(question)} className="grid h-8 w-8 place-items-center rounded-lg bg-ink-900 text-white disabled:opacity-50"><Send size={14} /></button>}
-                  </>}
+                  {['draft', 'rejected'].includes(question.status) && canEdit && (
+                    <button title="Edit" onClick={() => onEdit(question)} className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:text-ink-900"><Edit3 size={14} /></button>
+                  )}
                   {canRetire && question.status !== 'retired' && (
                     <button
                       title="Retire question" disabled={retiringId === question.id} onClick={() => onRetire(question)}

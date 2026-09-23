@@ -33,9 +33,9 @@ class QuestionReviewBulkPaginationAuditTest extends TestCase
         return Topic::create(['name' => 'Bulk Review Topic '.uniqid()]);
     }
 
-    private function question(Topic $topic, QuestionStatus $status = QuestionStatus::IN_REVIEW, string $source = 'ai'): Question
+    private function question(Topic $topic, QuestionStatus $status = QuestionStatus::IN_REVIEW, string $source = 'ai', ?User $creator = null): Question
     {
-        $creator = User::factory()->create();
+        $creator = $creator ?? User::factory()->create();
 
         return Question::create([
             'created_by' => $creator->id,
@@ -334,5 +334,55 @@ class QuestionReviewBulkPaginationAuditTest extends TestCase
         // Exactly one row — retire logging isn't duplicated by anything the
         // review-logging changes added.
         $this->assertSame(1, QuestionReview::query()->where('question_id', $question->id)->count());
+    }
+
+    public function test_instructor_review_queue_is_scoped_to_their_own_questions(): void
+    {
+        $topic = $this->topic();
+        $instructor1 = User::factory()->create();
+        $instructor1->assignRole(RoleEnum::INSTRUCTOR->value);
+        $instructor2 = User::factory()->create();
+        $instructor2->assignRole(RoleEnum::INSTRUCTOR->value);
+
+        $q1 = $this->question($topic, QuestionStatus::DRAFT, 'human', $instructor1);
+        $q2 = $this->question($topic, QuestionStatus::DRAFT, 'human', $instructor2);
+
+        Sanctum::actingAs($instructor1, ['*']);
+        $response = $this->getJson('/api/question-reviews?status=draft')->assertOk();
+        $response->assertJsonPath('data.meta.total', 1)
+            ->assertJsonPath('data.counts.draft', 1)
+            ->assertJsonPath('data.items.0.id', $q1->id);
+
+        $reviewer = $this->reviewer();
+        Sanctum::actingAs($reviewer, ['*']);
+        $reviewerResponse = $this->getJson('/api/question-reviews?status=draft')->assertOk();
+        $reviewerResponse->assertJsonPath('data.meta.total', 2)
+            ->assertJsonPath('data.counts.draft', 2);
+    }
+
+    public function test_instructor_can_submit_own_draft_question_for_review(): void
+    {
+        $topic = $this->topic();
+        $instructor = User::factory()->create();
+        $instructor->assignRole(RoleEnum::INSTRUCTOR->value);
+        $question = $this->question($topic, QuestionStatus::DRAFT, 'human', $instructor);
+
+        Sanctum::actingAs($instructor, ['*']);
+        $this->postJson("/api/questions/{$question->id}/submit-review")->assertOk();
+        $this->assertSame(QuestionStatus::IN_REVIEW, $question->fresh()->status);
+    }
+
+    public function test_instructor_cannot_submit_other_instructors_draft_question(): void
+    {
+        $topic = $this->topic();
+        $instructor1 = User::factory()->create();
+        $instructor1->assignRole(RoleEnum::INSTRUCTOR->value);
+        $instructor2 = User::factory()->create();
+        $instructor2->assignRole(RoleEnum::INSTRUCTOR->value);
+        $question = $this->question($topic, QuestionStatus::DRAFT, 'human', $instructor1);
+
+        Sanctum::actingAs($instructor2, ['*']);
+        $this->postJson("/api/questions/{$question->id}/submit-review")->assertForbidden();
+        $this->assertSame(QuestionStatus::DRAFT, $question->fresh()->status);
     }
 }

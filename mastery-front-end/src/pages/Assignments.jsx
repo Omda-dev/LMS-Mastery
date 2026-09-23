@@ -8,28 +8,38 @@ export default function Assignments({ pageParams }) {
   const { items: assignments, loading, error, reload } = useCollection(portalPaths.assignments)
   const [selectedId, setSelectedId] = useState(pageParams?.assignment_id || '')
   const current = assignments.find((item) => String(item.id) === String(selectedId)) || assignments[0]
-  const [deliverables, setDeliverables] = useState({ report: null, url: '', code: null })
+  // Backend contract (StoreSubmissionRequest): a submission is
+  // { content, attachment_url, report (file), sql_content }. `submissions` is
+  // the current student's own submission, already scoped and returned by
+  // AssignmentController::index()/show() — this is the source of truth for
+  // "already submitted", not the Assignment's own status field (which only
+  // ever holds draft/published/closed).
+  const mySubmission = current?.submissions?.[0] || null
+  const [deliverables, setDeliverables] = useState({ report: null, url: '', sql: '' })
   const [submitted, setSubmitted] = useState(false)
   const [revision, setRevision] = useState(1)
   const [progress, setProgress] = useState(0)
   const [busy, setBusy] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const reportRef = useRef(null)
-  const codeRef = useRef(null)
-  const alreadySubmitted = submitted || ['submitted', 'graded', 'in_review'].includes(String(current?.status || '').toLowerCase())
-  const ready = deliverables.report && deliverables.url.trim() && deliverables.code && current?.id
+  const alreadySubmitted = submitted || Boolean(mySubmission)
+  const ready = deliverables.report && deliverables.url.trim() && deliverables.sql.trim() && current?.id
 
   const submit = async () => {
     if (!ready || busy) return
     setBusy(true)
     setSubmitError('')
     setProgress(8)
+    // The report is a real uploaded file and the SQL is real submitted text —
+    // both are stored as-is by the backend (report on disk, sql_content as a
+    // text column) rather than folded into `content` as filenames. `content`
+    // stays a short required summary for backward compatibility with older
+    // submissions/clients that only ever set it.
     const formData = new FormData()
+    formData.append('content', `Report: ${deliverables.report?.name || ''}`.trim())
+    formData.append('attachment_url', deliverables.url.trim())
+    formData.append('sql_content', deliverables.sql.trim())
     formData.append('report', deliverables.report)
-    formData.append('file', deliverables.report)
-    formData.append('url', deliverables.url.trim())
-    formData.append('code', deliverables.code)
-    formData.append('revision', String(revision))
     try {
       await submitAssignment(current.id, formData, setProgress)
       setProgress(100)
@@ -45,7 +55,7 @@ export default function Assignments({ pageParams }) {
   const startRevision = () => {
     setSubmitted(false)
     setRevision((value) => value + 1)
-    setDeliverables({ report: null, url: '', code: null })
+    setDeliverables({ report: null, url: '', sql: '' })
     setProgress(0)
   }
 
@@ -80,7 +90,17 @@ export default function Assignments({ pageParams }) {
           <div className="grid h-11 w-11 place-items-center rounded-xl bg-emerald-100 text-emerald-600"><CheckCircle2 size={21} /></div>
           <div className="flex-1">
             <h2 className="text-sm font-bold text-emerald-900">Assignment submitted successfully</h2>
-            <p className="mt-1 text-xs text-emerald-700">Revision {revision} is immutable and awaiting instructor review.</p>
+            <p className="mt-1 text-xs text-emerald-700">
+              {mySubmission?.status === 'graded'
+                ? 'Your submission has been graded.'
+                : `Revision ${revision} is immutable and awaiting instructor review.`}
+            </p>
+            {mySubmission?.status === 'graded' && (
+              <div className="mt-3 rounded-xl border border-emerald-200 bg-white p-3">
+                {mySubmission.grade != null && <p className="text-xs font-bold text-ink-950">Grade: {mySubmission.grade}</p>}
+                {mySubmission.feedback && <p className="mt-1 text-xs text-slate-600">{mySubmission.feedback}</p>}
+              </div>
+            )}
           </div>
           <button onClick={startRevision} className="rounded-xl border border-emerald-300 bg-white px-4 py-2.5 text-xs font-bold text-emerald-700">Create revision</button>
         </div>
@@ -105,9 +125,10 @@ export default function Assignments({ pageParams }) {
                 <input disabled={alreadySubmitted && !busy} value={deliverables.url} onChange={(event) => setDeliverables((currentValue) => ({ ...currentValue, url: event.target.value }))} placeholder="https://..." className="h-9 w-full rounded-xl border border-slate-200 pl-8 pr-3 text-[10px] outline-none focus:border-mint-400" />
               </div>
             </Deliverable>
-            <Deliverable number="3" icon={Code2} title="SQL queries · Code" meta={deliverables.code?.name || 'Required'} complete={!!deliverables.code}>
-              <input ref={codeRef} type="file" accept=".sql,.txt,.zip" onChange={(event) => setDeliverables((currentValue) => ({ ...currentValue, code: event.target.files[0] || null }))} className="hidden" />
-              <button disabled={alreadySubmitted && !busy} onClick={() => codeRef.current?.click()} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-[10px] font-bold text-slate-600 disabled:opacity-50"><Code2 size={13} />{deliverables.code ? 'Replace code' : 'Add deliverable'}</button>
+          </div>
+          <div className="px-5 pb-5 sm:px-6">
+            <Deliverable number="3" icon={Code2} title="SQL queries" meta={deliverables.sql.trim() ? `${deliverables.sql.trim().length} characters` : 'Required'} complete={!!deliverables.sql.trim()} stacked>
+              <textarea disabled={alreadySubmitted && !busy} value={deliverables.sql} onChange={(event) => setDeliverables((currentValue) => ({ ...currentValue, sql: event.target.value }))} placeholder="Paste your SQL queries here…" rows={6} spellCheck={false} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 font-mono text-xs outline-none focus:border-mint-400 disabled:opacity-50" />
             </Deliverable>
           </div>
           <div className="border-t border-slate-100 p-5 sm:px-6">
@@ -127,11 +148,14 @@ export default function Assignments({ pageParams }) {
   )
 }
 
-function Deliverable({ number, icon: Icon, title, meta, complete, children }) {
+function Deliverable({ number, icon: Icon, title, meta, complete, stacked, children }) {
   return (
-    <div className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center">
-      <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xs font-black ${complete ? 'bg-emerald-100 text-emerald-700' : 'bg-teal-50 text-teal-700'}`}>{complete ? <CheckCircle2 size={18} /> : number}</div>
-      <div className="flex min-w-0 flex-1 items-center gap-3"><Icon size={17} className="shrink-0 text-slate-400" /><div className="min-w-0"><p className="truncate text-xs font-bold text-ink-950">{title}</p><p className={`mt-1 truncate text-[10px] ${complete ? 'text-emerald-600' : 'text-slate-400'}`}>{meta}</p></div></div>
+    <div className={`flex flex-col gap-4 py-5 ${stacked ? '' : 'sm:flex-row sm:items-center'}`}>
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xs font-black ${complete ? 'bg-emerald-100 text-emerald-700' : 'bg-teal-50 text-teal-700'}`}>{complete ? <CheckCircle2 size={18} /> : number}</div>
+        <Icon size={17} className="shrink-0 text-slate-400" />
+        <div className="min-w-0"><p className="truncate text-xs font-bold text-ink-950">{title}</p><p className={`mt-1 truncate text-[10px] ${complete ? 'text-emerald-600' : 'text-slate-400'}`}>{meta}</p></div>
+      </div>
       {children}
     </div>
   )

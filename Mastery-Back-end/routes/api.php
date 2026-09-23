@@ -1,6 +1,8 @@
 <?php
 
 use App\Http\Controllers\Auth\AuthController;
+use App\Http\Controllers\Api\AssignmentAttachmentController;
+use App\Http\Controllers\Api\SubmissionReportController;
 use App\Http\Controllers\Api\Student\AssignmentController;
 use App\Http\Controllers\Api\Student\AssessmentController;
 use App\Http\Controllers\Api\Student\AttemptController;
@@ -82,6 +84,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('notification-preferences', [NotificationController::class, 'preferences']);
     Route::put('notification-preferences', [NotificationController::class, 'updatePreferences']);
     Route::get('materials/{material}/download', [LearningMaterialController::class, 'download']);
+    Route::get('assignment-attachments/{attachment}/download', [AssignmentAttachmentController::class, 'download'])->name('assignment-attachments.download');
+    Route::get('submissions/{submission}/report/download', [SubmissionReportController::class, 'download'])->name('submissions.report.download');
 });
 
 Route::get('/sanctum/csrf-cookie', [\Laravel\Sanctum\Http\Controllers\CsrfCookieController::class, 'show'])->name('sanctum.csrf-cookie.api');

@@ -151,7 +151,7 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->fakeQb([$this->qbQuestion(['id' => 'd-1'])]);
 
         $this->generate()->assertStatus(201)->assertJsonPath('data.total_imported', 1);
-        $this->assertSame(1, Question::query()->where('ai_question_id', 'd-1')->count());
+        $this->assertSame(1, Question::query()->where('id', 'd-1')->count());
     }
 
     public function test_an_unscoped_instructor_is_denied(): void
@@ -512,7 +512,7 @@ class DirectQuestionGenerationApiTest extends TestCase
 
         $this->generate()->assertStatus(201);
 
-        $q = Question::query()->where('ai_question_id', 'd-1')->firstOrFail();
+        $q = Question::query()->where('id', 'd-1')->firstOrFail();
         $this->assertSame('ai', $q->source->value);
         $this->assertSame('draft', $q->status->value);
         $this->assertSame('medium', $q->difficulty->value);
@@ -541,8 +541,8 @@ class DirectQuestionGenerationApiTest extends TestCase
             ->assertStatus(201)
             ->assertJsonPath('data.total_imported', 2);
 
-        $fromA = Question::query()->where('ai_question_id', 'topic-a-q')->firstOrFail();
-        $fromB = Question::query()->where('ai_question_id', 'topic-b-q')->firstOrFail();
+        $fromA = Question::query()->where('id', 'topic-a-q')->firstOrFail();
+        $fromB = Question::query()->where('id', 'topic-b-q')->firstOrFail();
         $this->assertSame($this->topic->id, $fromA->topic_id);
         $this->assertSame($this->secondTopic->id, $fromB->topic_id);
         $this->assertSame('draft', $fromA->status->value);
@@ -561,14 +561,14 @@ class DirectQuestionGenerationApiTest extends TestCase
             ->push(['status' => 'success', 'questions' => [$this->qbQuestion(['id' => 'd-keep', 'question_text' => 'CHANGED', 'difficulty' => 'hard'])]], 201);
 
         $this->generate()->assertStatus(201);
-        $first = Question::query()->where('ai_question_id', 'd-keep')->firstOrFail();
+        $first = Question::query()->where('id', 'd-keep')->firstOrFail();
 
         $this->generate()->assertStatus(200)->assertJsonPath('data.skipped.0.reason', 'already_imported');
 
         $reloaded = $first->fresh();
         $this->assertSame('Original', $reloaded->content);
         $this->assertSame('easy', $reloaded->difficulty->value);
-        $this->assertSame(1, Question::query()->where('ai_question_id', 'd-keep')->count());
+        $this->assertSame(1, Question::query()->where('id', 'd-keep')->count());
     }
 
     public function test_an_approved_existing_ai_question_is_not_reset(): void
@@ -578,7 +578,7 @@ class DirectQuestionGenerationApiTest extends TestCase
         $this->fakeQb([$this->qbQuestion(['id' => 'd-appr'])]);
         $this->generate()->assertStatus(201);
 
-        $q = Question::query()->where('ai_question_id', 'd-appr')->firstOrFail();
+        $q = Question::query()->where('id', 'd-appr')->firstOrFail();
         $q->update(['status' => QuestionStatus::APPROVED, 'reviewed_by' => $instructor->id, 'reviewed_at' => now()]);
 
         Sanctum::actingAs($instructor, ['*']);

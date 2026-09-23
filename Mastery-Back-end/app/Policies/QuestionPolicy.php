@@ -38,7 +38,8 @@ class QuestionPolicy
             return false;
         }
 
-        return $user->id === $question->created_by
+        return $question->created_by !== null
+            && (int) $user->id === (int) $question->created_by
             && $user->hasRole(RoleEnum::INSTRUCTOR->value)
             && $user->can('content.update');
     }

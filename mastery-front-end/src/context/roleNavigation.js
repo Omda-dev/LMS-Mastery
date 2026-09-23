@@ -34,6 +34,7 @@ export const ROLE_MENUS = {
     { id: 'instructor-groups', label: 'Smart Group' },
     { id: 'instructor-session-release', label: 'Session release' },
     { id: 'question-bank', label: 'Question Bank' },
+    { id: 'question-review', label: 'Question review' },
     { id: 'assessment-builder', label: 'Assessment Builder' },
     { id: 'work-placement', label: 'Quiz & Assignments' },
   ],

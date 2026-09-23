@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Enums\QuestionReviewAction;
 use App\Enums\QuestionStatus;
+use App\Enums\RoleEnum;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Question\BulkReviewQuestionsRequest;
 use App\Http\Requests\Api\Question\ReviewQuestionRequest;
@@ -35,8 +36,16 @@ class QuestionReviewController extends Controller
 
         $perPage = max(1, min((int) $request->integer('per_page', 20), 100));
 
+        $user = $request->user();
+        $isInstructorOnly = $user->hasRole(RoleEnum::INSTRUCTOR->value)
+            && ! $user->hasAnyRole([
+                RoleEnum::CONTENT_REVIEWER->value,
+                RoleEnum::ACADEMIC_ADMINISTRATOR->value,
+            ]);
+
         $questions = Question::query()
             ->where('status', $status)
+            ->when($isInstructorOnly, fn ($query) => $query->where('created_by', (string) $user->id))
             // latestAiEdit.reviewer: editor-metadata (product intent §5) —
             // one extra "latest of many" query for the whole page, not N+1
             // per row.
@@ -45,6 +54,7 @@ class QuestionReviewController extends Controller
             ->paginate($perPage);
 
         $counts = Question::query()
+            ->when($isInstructorOnly, fn ($query) => $query->where('created_by', (string) $user->id))
             ->selectRaw('status, count(*) as aggregate')
             ->groupBy('status')
             ->pluck('aggregate', 'status');
@@ -58,6 +68,7 @@ class QuestionReviewController extends Controller
                 'total' => $questions->total(),
             ],
             'counts' => [
+                'draft' => (int) ($counts[QuestionStatus::DRAFT->value] ?? 0),
                 'inReview' => (int) ($counts[QuestionStatus::IN_REVIEW->value] ?? 0),
                 'approved' => (int) ($counts[QuestionStatus::APPROVED->value] ?? 0),
                 'rejected' => (int) ($counts[QuestionStatus::REJECTED->value] ?? 0),

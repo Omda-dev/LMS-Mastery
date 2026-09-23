@@ -1,7 +1,7 @@
 import { AlertTriangle, BookOpen, Boxes, Calendar, CircleAlert, ClipboardCheck, Database, Edit3, Info, Plus, Save, Send, Sparkles, Trash2, Users, X } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  allocateMarks, cancelAssessmentAiGeneration, createManagedAssessment, fetchAssessmentAiGeneration, getBankReadiness, getBlueprint,
+  allocateMarks, attachWorkItem, cancelAssessmentAiGeneration, createManagedAssessment, fetchAssessmentAiGeneration, getBankReadiness, getBlueprint,
   listManagedAssessments, listTopics, listAcademicModules,
   publishManagedAssessment, saveBlueprint, updateManagedAssessment, submitAssessmentForReview, decideAssessmentReview,
 } from '../api/assessmentCore'
@@ -36,6 +36,7 @@ import { blueprintItemsLabel, computePoolCoverage, coverageBreakdownLabel, descr
 import { errorRingClass, fieldErrorsFromFailure, focusFirstError, isValidationFailure, rowFieldError, typeCountFieldError } from '../domain/formErrors'
 import { isTopicSelectDisabled, topicSelectionState, TOPIC_SELECT_STATE } from '../components/question-bank/topicSelection'
 import { OpenTopicTaxonomyButton } from '../components/topics'
+import { sessionOptions } from '../utils/academicOptions'
 
 const inputClass = 'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-mint-400 focus:ring-4 focus:ring-teal-500/5'
 const labelClass = 'text-xs font-bold text-slate-700'
@@ -48,6 +49,9 @@ const QUESTION_LABELS = {
   single_choice: 'Single Choice', multiple_response: 'Multiple Response', true_false: 'True / False',
   short_answer: 'Short Answer', open_response: 'Open Response', numeric: 'Numeric', code: 'Code',
 }
+// Incremental-load fix: how many assessments the Assessments panel fetches
+// per page — matches AssessmentManagementController::index()'s own default.
+const ASSESSMENTS_PAGE_SIZE = 20
 
 // Blueprint session ids must be the AI-ready sessions_chatbot ids ("1_0", "1_1")
 // carried on module.sessions from /api/academic/modules — never academic_nodes
@@ -412,6 +416,15 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   const canReachFormAssembly = isPageAllowed(activeRole, 'form-assembly')
   const canReachTaxonomy = isPageAllowed(activeRole, 'topic-taxonomy')
   const [assessments, setAssessments] = useState([])
+  // Incremental-load fix: the Assessments panel used to fetch the requester's
+  // entire assessment set in one shot, which made the section (and the whole
+  // page) grow indefinitely as more assessments were created. Now loaded one
+  // page at a time — `assessmentsMeta` tracks the backend's own pagination
+  // envelope (current_page/last_page/per_page/total) so loadMoreAssessments()
+  // knows when to stop; `loadingMoreAssessments` only drives the small
+  // "Loading more…" footer, never the page's own `loading` skeleton.
+  const [assessmentsMeta, setAssessmentsMeta] = useState(null)
+  const [loadingMoreAssessments, setLoadingMoreAssessments] = useState(false)
   const [topics, setTopics] = useState([])
   const [modules, setModules] = useState([])
   const [structures, setStructures] = useState([])
@@ -457,6 +470,10 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
 
   const readinessInFlight = useRef(false)
   const lastReadinessAt = useRef(0)
+  // Guards loadMoreAssessments() against a second scroll-triggered call
+  // firing while the first page-N+1 request is still in flight — same
+  // in-flight-ref pattern readinessInFlight above already uses.
+  const assessmentsPageInFlight = useRef(false)
 
   const refreshReadiness = useCallback(async (force = false) => {
     if (readinessInFlight.current) return
@@ -475,7 +492,7 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     setLoading(true); setError('')
     try {
       const [assessmentData, topicData, structureData, moduleData, readinessData] = await Promise.all([
-        listManagedAssessments(),
+        listManagedAssessments({ page: 1, perPage: ASSESSMENTS_PAGE_SIZE }),
         listTopics(),
         fetchCollection(portalPaths.academicStructure).catch(() => []),
         listAcademicModules().catch(() => []),
@@ -483,16 +500,63 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
       ])
       const items = assessmentData.items || []
       setAssessments(items)
+      setAssessmentsMeta(assessmentData.meta || null)
       setTopics(Array.isArray(topicData) ? topicData : topicData.items || [])
       setStructures(Array.isArray(structureData) ? structureData : structureData?.items || [])
       setModules(Array.isArray(moduleData) ? moduleData : moduleData?.items || [])
       setReadiness(Array.isArray(readinessData?.items) ? readinessData.items : [])
       setPendingAi(Array.isArray(readinessData?.pending_ai) ? readinessData.pending_ai : [])
       lastReadinessAt.current = Date.now()
-      setSelectedId((current) => items.some((item) => String(item.id) === String(current)) ? current : items[0]?.id || '')
+      // Incremental-load fix: page 1 never contains every assessment, so "not
+      // found in the currently loaded page" no longer means "no longer
+      // exists" (this app has no delete/archive action for assessments, so a
+      // selection can only ever be stale by being on an as-yet-unloaded
+      // page, never by pointing at a genuinely removed record). Only fall
+      // back to the first item when there was truly no selection yet — an
+      // existing selection (including a mutation like publish/submit-review
+      // that just ran on it) is always preserved, even while its own page
+      // hasn't been (re-)fetched.
+      setSelectedId((current) => current || items[0]?.id || '')
     } catch (failure) { setError(failure.message) } finally { setLoading(false) }
   }, [])
   useEffect(() => { load() }, [load])
+
+  // Incremental-load fix: fetches the next assessments page and appends it —
+  // never replaces what's already loaded. Guarded against concurrent calls
+  // (assessmentsPageInFlight, same pattern as readinessInFlight above) and
+  // against re-fetching past the last page. Dedupes by id defensively (a
+  // page boundary shifting by one row, if an assessment is created between
+  // two scroll-triggered fetches, could otherwise repeat a row).
+  const loadMoreAssessments = useCallback(async () => {
+    if (assessmentsPageInFlight.current) return
+    if (!assessmentsMeta || assessmentsMeta.current_page >= assessmentsMeta.last_page) return
+    assessmentsPageInFlight.current = true
+    setLoadingMoreAssessments(true)
+    try {
+      const nextPage = assessmentsMeta.current_page + 1
+      const data = await listManagedAssessments({ page: nextPage, perPage: ASSESSMENTS_PAGE_SIZE })
+      const newItems = data.items || []
+      setAssessments((current) => {
+        const seen = new Set(current.map((item) => String(item.id)))
+        return [...current, ...newItems.filter((item) => !seen.has(String(item.id)))]
+      })
+      if (data.meta) setAssessmentsMeta(data.meta)
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      assessmentsPageInFlight.current = false
+      setLoadingMoreAssessments(false)
+    }
+  }, [assessmentsMeta])
+
+  // Near-bottom detection on the Assessments list's OWN scroll container only
+  // (never window/page scroll) — same `scrollHeight - scrollTop - clientHeight`
+  // pattern Assistant.jsx's chat pane already uses, with a threshold that
+  // starts the next fetch slightly before the user hits the true bottom.
+  const handleAssessmentsScroll = useCallback((event) => {
+    const el = event.currentTarget
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) loadMoreAssessments()
+  }, [loadMoreAssessments])
 
   // Approvals happen on another page — re-check coverage when the tab regains
   // focus so it can update without a full reload. Throttled inside refreshReadiness.
@@ -542,12 +606,28 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   const [groupsSaveError, setGroupsSaveError] = useState('')
   const groupSaveSeq = useRef(0)
 
+  // MST-72 step 1: "Attach to Session" — local-only UI state for attaching
+  // the CURRENTLY selected (existing) session_quiz assessment to an academic
+  // session via the existing WorkPlacement attach endpoint (attachWorkItem()
+  // extended to optionally carry an existing assessment id — see
+  // assessmentCore.js). `attachedSessionTitle` is a same-session, post-attach
+  // confirmation only (no new fetch is added to look this up on page load —
+  // see the audit this builds on); it resets whenever the selected
+  // assessment changes.
+  const [attachSessionNodeId, setAttachSessionNodeId] = useState('')
+  const [attachingToSession, setAttachingToSession] = useState(false)
+  const [attachSessionError, setAttachSessionError] = useState('')
+  const [attachedSessionTitle, setAttachedSessionTitle] = useState('')
+
   useEffect(() => {
     const current = assessments.find((item) => String(item.id) === String(selectedId))
     const groups = Array.isArray(current?.groups) ? current.groups.map((g) => ({ id: g.id, name: g.name })) : []
     setAssignedGroups(groups)
     setGroupsSaveStatus('')
     setGroupsSaveError('')
+    setAttachSessionNodeId('')
+    setAttachSessionError('')
+    setAttachedSessionTitle('')
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally NOT
     // depending on `assessments` itself: a later save-driven assessments
     // update (see persistGroups) must never re-seed and clobber a newer,
@@ -662,6 +742,17 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
   const effectiveDiploma = useMemo(
     () => structures.find((d) => String(d.id) === String(effectiveDiplomaId)) || null,
     [structures, effectiveDiplomaId],
+  )
+  // Bug fix: a diploma object's own `sessions` field (from
+  // /api/academic/structure, AcademicStructureController::diplomaData()) is
+  // a plain COUNT, not the list — the actual session nodes live under
+  // `session_nodes` (both diploma-direct and course-nested sessions,
+  // already flattened server-side). sessionOptions() is the same helper
+  // AcademicWorkspace/UploadMaterialForm/etc. already use for this exact
+  // field, reused here rather than re-deriving it locally.
+  const availableSessions = useMemo(
+    () => sessionOptions(effectiveDiploma ? [effectiveDiploma] : []),
+    [effectiveDiploma],
   )
   // Diplomas selectable in the explicit fallback dropdown — every real
   // diploma is offered; nothing here needs its own filtering.
@@ -975,6 +1066,24 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
     }
   }
   const publish = async () => { if (!selected || !blueprintValid) return; setBusy(true); setError(''); setMessage(''); try { await publishManagedAssessment(selected.id); setMessage('Assessment published.'); await load() } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
+  // MST-72 step 1: attaches the EXISTING selected session_quiz assessment
+  // (by id) to the chosen academic session, via the existing WorkPlacement
+  // attach endpoint — never creates a second Assessment (see
+  // WorkPlacementController::attach()'s existing-assessment branch).
+  const attachToSession = async () => {
+    if (!selected || !attachSessionNodeId) return
+    setAttachingToSession(true)
+    setAttachSessionError('')
+    try {
+      await attachWorkItem(attachSessionNodeId, 'quiz', undefined, selected.id)
+      const sessionTitle = availableSessions.find((s) => String(s.id) === String(attachSessionNodeId))?.title
+      setAttachedSessionTitle(sessionTitle || 'the selected session')
+    } catch (failure) {
+      setAttachSessionError(failure.message || 'Unable to attach this assessment to the selected session.')
+    } finally {
+      setAttachingToSession(false)
+    }
+  }
   const submitReview = async () => {
     if (!selected || !blueprintValid) return
     setBusy(true); setError(''); setMessage(''); setBlueprintErrors({})
@@ -999,10 +1108,32 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
 
   return <div className="animate-in">
     <PageIntro title="Assessment Builder" description="Configure assessment defaults and one complete blueprint for comparable graded work." action={canCreate ? <button onClick={() => setEditor(null)} className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white"><Plus size={15} /> New assessment</button> : null} />
-    {loading ? <StatGridSkeleton count={2} className="mb-6 xl:grid-cols-2" /> : <div className="mb-6 grid gap-4 sm:grid-cols-2"><StatCard icon={ClipboardCheck} label="Assessments" value={String(assessments.length)} /><StatCard icon={ClipboardCheck} label="Blueprint items" value={String(rowItems)} tone="blue" /></div>}
+    {loading ? <StatGridSkeleton count={2} className="mb-6 xl:grid-cols-2" /> : <div className="mb-6 grid gap-4 sm:grid-cols-2"><StatCard icon={ClipboardCheck} label="Assessments" value={String(assessmentsMeta?.total ?? assessments.length)} /><StatCard icon={ClipboardCheck} label="Blueprint items" value={String(rowItems)} tone="blue" /></div>}
     {error && <p className="mb-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}{message && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{message}</p>}
     {loading ? <DetailSkeleton /> : !assessments.length ? <Panel><EmptyState icon={ClipboardCheck} title="No assessments yet" description="Create an assessment to configure its type defaults and blueprint." /></Panel> : <div className="grid gap-6 xl:grid-cols-[300px_1fr]">
-      <Panel className="p-4"><p className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400">Assessments</p><div className="space-y-2">{assessments.map((assessment) => <button key={assessment.id} onClick={() => { setSelectedId(assessment.id); setMessage(''); setError('') }} className={`w-full rounded-2xl border p-4 text-left transition ${String(assessment.id) === String(selectedId) ? 'border-mint-400 bg-teal-50 shadow-sm' : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'}`}><div className="flex justify-between gap-2"><span className="text-sm font-bold text-ink-950">{assessment.title}</span><Pill tone={assessment.status === 'published' ? 'mint' : 'slate'}>{assessment.status}</Pill></div><p className="mt-2 text-[11px] text-slate-500">{TYPE_LABELS[assessment.type] || assessment.type} · {assessment.form_count} form(s)</p>{activeRole === 'academic_administrator' && assessment.creator?.name && <p className="mt-1 text-[10px] font-semibold text-slate-400">Created by: {assessment.creator.name}</p>}</button>)}</div></Panel>
+      <Panel className="flex flex-col p-4 xl:h-0 xl:min-h-full xl:overflow-hidden">
+        <p className="mb-3 shrink-0 text-xs font-bold uppercase tracking-wider text-slate-400">Assessments</p>
+        {/* Incremental-load fix: plain xl:overflow-hidden alone never
+            bounded this panel — overflow-hidden only clips AFTER a box
+            already has a final size; it doesn't stop the panel's own
+            (unboundedly growing) content from being what the grid's `auto`
+            row track sizes itself to in the first place, so the row (and
+            the whole page) kept growing with the assessment count. `xl:h-0`
+            makes this panel contribute NOTHING to that row's auto-sizing —
+            the Blueprint panel on the right (whose height is never
+            artificially constrained) is left to size the row on its own —
+            then `xl:min-h-full` stretches this panel back up, in the later
+            layout pass, to exactly that now-resolved row height. Only then
+            does xl:overflow-hidden + the list's xl:flex-1/min-h-0/overflow-
+            y-auto below have an actual bounded box to scroll within. Pure
+            CSS, no JS measurement. Unprefixed classes are unchanged so
+            sub-xl (stacked) layout keeps today's existing grow-with-page
+            behavior. */}
+        <div onScroll={handleAssessmentsScroll} className="space-y-2 xl:min-h-0 xl:flex-1 xl:overflow-y-auto xl:pr-1">
+          {assessments.map((assessment) => <button key={assessment.id} onClick={() => { setSelectedId(assessment.id); setMessage(''); setError('') }} className={`w-full rounded-2xl border p-4 text-left transition ${String(assessment.id) === String(selectedId) ? 'border-mint-400 bg-teal-50 shadow-sm' : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'}`}><div className="flex justify-between gap-2"><span className="text-sm font-bold text-ink-950">{assessment.title}</span><Pill tone={assessment.status === 'published' ? 'mint' : 'slate'}>{assessment.status}</Pill></div><p className="mt-2 text-[11px] text-slate-500">{TYPE_LABELS[assessment.type] || assessment.type} · {assessment.form_count} form(s)</p>{activeRole === 'academic_administrator' && assessment.creator?.name && <p className="mt-1 text-[10px] font-semibold text-slate-400">Created by: {assessment.creator.name}</p>}</button>)}
+          {loadingMoreAssessments && <p className="py-2 text-center text-[10px] font-semibold text-slate-400">Loading more…</p>}
+        </div>
+      </Panel>
       <Panel><SectionHeader title={selected?.title || 'Blueprint'} subtitle={`Rows: ${rowItems} items · Type allocation: ${typeItems} items`} action={canUpdate ? <button title={editableStatuses.includes(selected?.status) ? 'Edit assessment settings' : 'Assessment is locked after approval or publication'} onClick={() => setEditor(selected)} disabled={!selected || !editableStatuses.includes(selected?.status)} className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 transition hover:border-mint-400 disabled:cursor-not-allowed disabled:opacity-40"><Edit3 size={15} /></button> : null} /><div className="space-y-5 p-5 sm:p-6">
         {selected?.status === 'in_review' && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">{activeRole === 'academic_administrator' ? 'Under your review — adjust the blueprint or settings if needed, then Approve or Reject.' : 'This assessment is awaiting Academic approval.'}</p>}
         {selected?.status === 'rejected' && <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">Rejected: {selected.rejection_reason || 'No reason provided.'} Update it, then submit it again.</p>}
@@ -1126,6 +1257,47 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
             </div>
           )}
         </div>
+
+        {/* MST-72 step 1: attach this EXISTING session_quiz assessment to an
+            academic session — reuses the same WorkPlacement relationship the
+            Quiz & Assignments page manages (WorkPlacementController::attach()),
+            just pointed at this assessment's own id instead of minting a new
+            one. Only relevant for session_quiz; other assessment types never
+            attach to a session. */}
+        {selected?.type === ASSESSMENT_TYPE.SESSION_QUIZ && (
+          <div className="space-y-2">
+            <label className={labelClass}>Attach to Session</label>
+            <p className="text-[10px] text-slate-400">Link this existing quiz to one academic session (a session can have at most one quiz). Uses the same placement relationship as the Quiz &amp; Assignments page.</p>
+            {attachedSessionTitle ? (
+              <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-700">Attached to {attachedSessionTitle}.</p>
+            ) : availableSessions.length === 0 ? (
+              <p className="text-[11px] font-semibold text-slate-400">{effectiveDiplomaId ? 'No sessions available for this diploma.' : 'Select diploma first'}</p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  disabled={attachingToSession}
+                  value={attachSessionNodeId}
+                  onChange={(e) => { setAttachSessionNodeId(e.target.value); setAttachSessionError('') }}
+                  className={`${inputClass} disabled:bg-slate-100`}
+                >
+                  <option value="">Select session</option>
+                  {availableSessions.map((session) => (
+                    <option key={session.id} value={session.id}>{session.title}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={attachingToSession || !attachSessionNodeId}
+                  onClick={attachToSession}
+                  className="inline-flex items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {attachingToSession ? 'Attaching…' : 'Attach'}
+                </button>
+              </div>
+            )}
+            {attachSessionError && <p className="text-[10px] font-semibold text-rose-600">{attachSessionError}</p>}
+          </div>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2 items-start">
           {/* Left: Add modules */}

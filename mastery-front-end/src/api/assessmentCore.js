@@ -123,8 +123,14 @@ export const bulkRetireQuestions = async (questionIds) =>
     body: { question_ids: questionIds },
   }))
 
-export const listManagedAssessments = async () =>
-  asCollection('/api/assessments')
+// Incremental-load fix (Assessment Builder): same `page`/`per_page`
+// convention listReviewQuestions() above already uses. Optional — calling
+// this with no arguments keeps sending a bare `/api/assessments` request
+// (queryString() drops undefined entries), so every existing caller stays
+// backward compatible; the backend itself defaults page=1/per_page=20 when
+// neither is sent.
+export const listManagedAssessments = async ({ page, perPage } = {}) =>
+  asCollection(`/api/assessments${queryString({ page, per_page: perPage })}`)
 
 export const createManagedAssessment = async (assessment) =>
   asRecord('/api/assessments', { method: 'POST', body: assessment })
@@ -370,12 +376,42 @@ export const getPlacements = async () =>
     '/api/work-placements/nodes',
   ]))
 
-export const attachWorkItem = async (placementId, kind, name) =>
-  unwrapData(await requestWithFallback([
+// MST-72 step 1: `assessmentId` is optional and additive — when present
+// (quiz kind only; the backend ignores it for assignments), the backend
+// attaches that EXISTING Assessment Builder assessment instead of minting a
+// new one from `name`. Every existing call site (WorkPlacement.jsx) only
+// ever passes 3 arguments, so this stays fully backward compatible.
+//
+// MST-72 (Assignment definition): `extra` is optional and additive too —
+// only ever populated for `kind === 'assignment'`. When it carries a
+// description, a due date, or files, the request switches to multipart
+// FormData so the backend's file validation on `attachments[]` can run;
+// plain quiz/name-only attaches keep sending a JSON body exactly as before.
+export const attachWorkItem = async (placementId, kind, name, assessmentId, extra = {}) => {
+  const { description, dueAt, attachments } = extra
+  const hasAssignmentExtras = kind === 'assignment'
+    && (description?.trim() || dueAt || (attachments && attachments.length))
+
+  const paths = [
     `/api/work-placements/nodes/${placementId}/${kind}`,
     `/api/work-placements/${placementId}/${kind}`,
     `/api/work-placements/${placementId}/items`,
-  ], { method: 'POST', body: { name, kind } }))
+  ]
+
+  if (hasAssignmentExtras) {
+    const formData = new FormData()
+    formData.append('name', name)
+    if (description?.trim()) formData.append('description', description.trim())
+    if (dueAt) formData.append('due_at', dueAt)
+    for (const file of attachments || []) formData.append('attachments[]', file)
+    return unwrapData(await requestWithFallback(paths, { method: 'POST', body: formData }))
+  }
+
+  return unwrapData(await requestWithFallback(paths, {
+    method: 'POST',
+    body: assessmentId ? { name, kind, assessment_id: assessmentId } : { name, kind },
+  }))
+}
 
 export const createAcademicNode = async (node) =>
   unwrapData(await requestWithFallback([
@@ -400,6 +436,19 @@ export const updateWorkPlacement = async (placementId, name) =>
 
 export const deleteWorkPlacement = async (placementId) =>
   unwrapData(await apiRequest(`/api/work-placements/${placementId}`, { method: 'DELETE' }))
+
+// Assignment submissions — the Instructor/Admin view of what a student has
+// turned in for one Assignment, and grading it. Both endpoints already exist
+// and are authorized/tested on the backend; these are their first frontend
+// callers.
+export const getAssignmentSubmissions = async (assignmentId) =>
+  unwrapItems(await apiRequest(`/api/instructor/assignments/${assignmentId}/submissions`))
+
+export const gradeAssignmentSubmission = async (submissionId, { grade, feedback }) =>
+  unwrapRecord(await apiRequest(`/api/instructor/submissions/${submissionId}/grade`, {
+    method: 'POST',
+    body: { grade, feedback },
+  }))
 
 export const getSecurityOverview = async () =>
   unwrapData(await apiRequest('/api/security/overview'))

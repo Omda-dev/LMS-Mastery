@@ -43,6 +43,7 @@ class AssignmentController extends Controller
                     $query->where('student_id', $student->id);
                 },
                 'placements.academicNode.parent',
+                'attachments',
             ])
             ->latest()
             ->paginate(20);
@@ -68,6 +69,7 @@ class AssignmentController extends Controller
                 'submissions' => function ($query) use ($student) {
                     $query->where('student_id', $student->id);
                 },
+                'attachments',
             ])),
             'Assignment retrieved successfully'
         );

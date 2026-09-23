@@ -45,10 +45,12 @@ class QuestionRetireApiTest extends TestCase
             ->assertJsonPath('data.status', 'retired');
 
         // Status-only mutation: the row remains, every other field is untouched.
-        $this->assertDatabaseHas('questions', [
+        // Raw DB assertion uses question_bank's real column name
+        // (question_text), not the Model's content accessor.
+        $this->assertDatabaseHas('question_bank', [
             'id' => $question->id,
             'status' => 'retired',
-            'content' => $question->content,
+            'question_text' => $question->content,
             'topic_id' => $question->topic_id,
             'type' => $question->type->value,
         ]);
@@ -90,7 +92,7 @@ class QuestionRetireApiTest extends TestCase
         Sanctum::actingAs($instructor, ['*']);
 
         $this->postJson("/api/questions/{$question->id}/retire")->assertForbidden();
-        $this->assertDatabaseHas('questions', ['id' => $question->id, 'status' => 'approved']);
+        $this->assertDatabaseHas('question_bank', ['id' => $question->id, 'status' => 'approved']);
     }
 
     public function test_content_reviewer_cannot_retire(): void
@@ -102,7 +104,7 @@ class QuestionRetireApiTest extends TestCase
         Sanctum::actingAs($reviewer, ['*']);
 
         $this->postJson("/api/questions/{$question->id}/retire")->assertForbidden();
-        $this->assertDatabaseHas('questions', ['id' => $question->id, 'status' => 'approved']);
+        $this->assertDatabaseHas('question_bank', ['id' => $question->id, 'status' => 'approved']);
     }
 
     public function test_system_administrator_cannot_retire(): void
@@ -114,7 +116,7 @@ class QuestionRetireApiTest extends TestCase
         Sanctum::actingAs($systemAdmin, ['*']);
 
         $this->postJson("/api/questions/{$question->id}/retire")->assertForbidden();
-        $this->assertDatabaseHas('questions', ['id' => $question->id, 'status' => 'approved']);
+        $this->assertDatabaseHas('question_bank', ['id' => $question->id, 'status' => 'approved']);
     }
 
     // --- Bulk retire ---------------------------------------------------
@@ -131,8 +133,8 @@ class QuestionRetireApiTest extends TestCase
 
         $this->assertEqualsCanonicalizing([$a->id, $b->id], $response->json('data.retired'));
         $this->assertSame(2, $response->json('data.count'));
-        $this->assertDatabaseHas('questions', ['id' => $a->id, 'status' => 'retired']);
-        $this->assertDatabaseHas('questions', ['id' => $b->id, 'status' => 'retired']);
+        $this->assertDatabaseHas('question_bank', ['id' => $a->id, 'status' => 'retired']);
+        $this->assertDatabaseHas('question_bank', ['id' => $b->id, 'status' => 'retired']);
     }
 
     public function test_bulk_retire_writes_one_audit_event_per_question(): void
@@ -163,7 +165,7 @@ class QuestionRetireApiTest extends TestCase
             ->assertStatus(409);
 
         // Zero mutations: the eligible one must NOT have been retired either.
-        $this->assertDatabaseHas('questions', ['id' => $a->id, 'status' => 'approved']);
+        $this->assertDatabaseHas('question_bank', ['id' => $a->id, 'status' => 'approved']);
         $this->assertDatabaseMissing('question_reviews', ['question_id' => $a->id]);
     }
 
@@ -176,7 +178,7 @@ class QuestionRetireApiTest extends TestCase
         $this->postJson('/api/questions/bulk-retire', ['question_ids' => [$a->id, (string) \Illuminate\Support\Str::uuid()]])
             ->assertStatus(422);
 
-        $this->assertDatabaseHas('questions', ['id' => $a->id, 'status' => 'approved']);
+        $this->assertDatabaseHas('question_bank', ['id' => $a->id, 'status' => 'approved']);
     }
 
     public function test_bulk_retire_rejects_duplicate_ids(): void
@@ -189,7 +191,7 @@ class QuestionRetireApiTest extends TestCase
             ->assertStatus(422)
             ->assertJsonValidationErrors('question_ids.0');
 
-        $this->assertDatabaseHas('questions', ['id' => $a->id, 'status' => 'approved']);
+        $this->assertDatabaseHas('question_bank', ['id' => $a->id, 'status' => 'approved']);
     }
 
     public function test_bulk_retire_rejects_empty_array(): void
@@ -212,7 +214,7 @@ class QuestionRetireApiTest extends TestCase
 
         $this->postJson('/api/questions/bulk-retire', ['question_ids' => [$a->id]])->assertForbidden();
 
-        $this->assertDatabaseHas('questions', ['id' => $a->id, 'status' => 'approved']);
+        $this->assertDatabaseHas('question_bank', ['id' => $a->id, 'status' => 'approved']);
         $this->assertDatabaseMissing('question_reviews', ['question_id' => $a->id]);
     }
 
@@ -238,7 +240,7 @@ class QuestionRetireApiTest extends TestCase
             ->assertJsonPath('data.status', 'in_review');
 
         // Never retired -> approved directly.
-        $this->assertDatabaseHas('questions', ['id' => $question->id, 'status' => 'in_review']);
+        $this->assertDatabaseHas('question_bank', ['id' => $question->id, 'status' => 'in_review']);
     }
 
     public function test_content_reviewer_cannot_reopen_a_retired_question(): void
@@ -250,7 +252,7 @@ class QuestionRetireApiTest extends TestCase
         Sanctum::actingAs($reviewer, ['*']);
 
         $this->postJson("/api/questions/{$question->id}/reopen")->assertForbidden();
-        $this->assertDatabaseHas('questions', ['id' => $question->id, 'status' => 'retired']);
+        $this->assertDatabaseHas('question_bank', ['id' => $question->id, 'status' => 'retired']);
     }
 
     public function test_content_reviewer_can_still_reopen_a_rejected_question(): void

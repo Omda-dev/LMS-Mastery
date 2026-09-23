@@ -328,7 +328,7 @@ class Sprint2FullJourneyTest extends TestCase
             'answer' => ['correct' => true],
         ])->assertUnprocessable()->assertJsonValidationErrors('source');
 
-        $this->assertDatabaseHas('questions', [
+        $this->assertDatabaseHas('question_bank', [
             'id' => $created['id'],
             'source' => 'human',
         ]);

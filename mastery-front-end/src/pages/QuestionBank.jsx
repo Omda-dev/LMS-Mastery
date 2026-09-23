@@ -1,6 +1,6 @@
 import { Plus, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { bulkRetireQuestions, listQuestions, listTopics, retireQuestion, submitQuestionForReview } from '../api/assessmentCore'
+import { bulkRetireQuestions, listQuestions, listTopics, retireQuestion } from '../api/assessmentCore'
 import { fetchAiGenerationQuota } from '../api/questionBank'
 import { portalPaths } from '../api/portal'
 import { GenerateWithAiModal, QuestionAnswerKey, QuestionEditor, QuestionStats, QuestionTable } from '../components/question-bank'
@@ -195,18 +195,6 @@ export default function QuestionBank({ onNavigate }) {
     loadQuestionBank()
   }
 
-  const submitForReview = async (question) => {
-    setBusy(true)
-    try {
-      await submitQuestionForReview(question.id)
-      await loadQuestionBank()
-    } catch (failure) {
-      setError(failure.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   // --- Selection -------------------------------------------------------
 
   const currentPageIds = useMemo(() => new Set(items.map((question) => question.id)), [items])
@@ -336,7 +324,7 @@ export default function QuestionBank({ onNavigate }) {
 
         {loadingQuestions ? <TableSkeleton columns={canRetire ? 8 : 7} /> : <>
           <QuestionTable
-            questions={items} topicNames={topicNames} busy={busy} onEdit={setEditor} onSubmitForReview={submitForReview} onView={setViewing}
+            questions={items} topicNames={topicNames} busy={busy} onEdit={setEditor} onView={setViewing}
             selectable={canRetire} selectedIds={selectedIds} onToggleRow={toggleRow} onToggleAll={toggleAll} allSelected={allSelected}
             onRetire={(question) => { setRetireError(''); setConfirmRetireQuestion(question) }} retiringId={retiringId}
           />

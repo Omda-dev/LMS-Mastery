@@ -131,7 +131,7 @@ class QuestionBankQuestionMapperTest extends TestCase
 
         $this->assertSame('ai', $attrs['source']);
         $this->assertSame('in_review', $attrs['status']);
-        $this->assertSame('qb-42', $attrs['ai_question_id']);
+        $this->assertSame('qb-42', $attrs['id']);
         $this->assertSame($this->topic->id, $attrs['topic_id']);
         $this->assertSame(7, $attrs['created_by']);
     }
@@ -380,17 +380,17 @@ class QuestionBankQuestionMapperTest extends TestCase
         }
     }
 
-    public function test_import_is_idempotent_through_ai_question_id(): void
+    public function test_import_is_idempotent_through_canonical_id(): void
     {
         $payload = $this->qb(['id' => 'qb-stable-1']);
 
         foreach ([1, 2] as $_) {
             $attrs = $this->mapper->toAttributes($payload, $this->topic);
-            Question::updateOrCreate(['ai_question_id' => $attrs['ai_question_id']], $attrs);
+            Question::updateOrCreate(['id' => $attrs['id']], $attrs);
         }
 
-        $this->assertSame(1, Question::query()->where('ai_question_id', 'qb-stable-1')->count());
-        $stored = Question::query()->where('ai_question_id', 'qb-stable-1')->first();
+        $this->assertSame(1, Question::query()->where('id', 'qb-stable-1')->count());
+        $stored = Question::query()->where('id', 'qb-stable-1')->first();
         $this->assertSame('ai', $stored->source->value);
         $this->assertSame('in_review', $stored->status->value);
         $this->assertSame('medium', $stored->difficulty->value);

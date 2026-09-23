@@ -56,13 +56,18 @@ class AttemptAnswerResource extends JsonResource
                 ?? $this->formItem?->questionVersion?->title;
 
             $qType = $this->deliveredQuestionType();
-            $aiQuestionId = $this->assessmentFormQuestion?->question?->ai_question_id;
+            // Canonical-identity migration: the AI grading service resolves
+            // a question by its own question_bank.id (see
+            // HttpAiGradingClient) — there is no separate ai_question_id any
+            // more. This still correctly evaluates to false when there is no
+            // linked Question at all.
+            $questionId = $this->assessmentFormQuestion?->question?->getKey();
 
             $payload['prompt'] = $prompt;
             $payload['question_title'] = $title;
             $payload['question_type'] = $qType?->value;
             $payload['max_mark'] = $this->authoritativeMaxMark();
-            $payload['is_ai_eligible'] = ! empty($aiQuestionId) && in_array($qType?->value, ['short_answer', 'open_response'], true);
+            $payload['is_ai_eligible'] = ! empty($questionId) && in_array($qType?->value, ['short_answer', 'open_response'], true);
 
             $pendingProposal = $this->relationLoaded('gradeProposals')
                 ? $this->gradeProposals->first(fn ($p) => ($p->status?->value ?? $p->status) === 'pending')

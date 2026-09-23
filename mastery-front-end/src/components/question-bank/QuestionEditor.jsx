@@ -193,7 +193,7 @@ export function QuestionEditor({ question, topics, diplomas = [], busy, onClose,
       type: form.type,
       topic_id: form.topic_id,
       difficulty: form.difficulty,
-      language: form.language,
+      language: form.language || 'en',
       explanation: form.explanation.trim() || null,
       answer: createAnswerPayload(form),
       // Internal compatibility placeholder — see MARKS_PLACEHOLDER above.
@@ -287,13 +287,6 @@ export function QuestionEditor({ question, topics, diplomas = [], busy, onClose,
                 {Object.values(QUESTION_DIFFICULTY).map((value) => <option key={value} value={value} className="capitalize">{value}</option>)}
               </select>
               <FieldError id="field-difficulty-error" message={fieldErrors.difficulty} />
-            </label>
-            <label className={labelClass} htmlFor="field-language">Language
-              <select id="field-language" value={form.language} onChange={set('language')} className={cls('language')}>
-                <option value="en">English</option>
-                <option value="ar">Arabic</option>
-              </select>
-              <FieldError id="field-language-error" message={fieldErrors.language} />
             </label>
           </div>
         </section>

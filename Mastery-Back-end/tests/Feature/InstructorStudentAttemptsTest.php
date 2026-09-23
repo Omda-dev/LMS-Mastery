@@ -63,7 +63,6 @@ class InstructorStudentAttemptsTest extends TestCase
             'language' => 'en',
             'type' => QuestionType::OPEN_RESPONSE->value,
             'content' => 'Explain Dijkstra algorithm.',
-            'ai_question_id' => 'ai-q-123',
         ]);
 
         $version = QuestionVersion::query()->create([

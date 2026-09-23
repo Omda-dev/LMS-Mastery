@@ -22,7 +22,6 @@ use App\Models\User;
 use App\Services\AI\HttpAiGradingClient;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -49,14 +48,9 @@ class AiGradingClientAndProposalTest extends TestCase
     }
 
     /**
-     * @param  bool  $withAiQuestionId  Whether the created Question has a
-     *   Question Bank origin (ai_question_id set) — true by default since
-     *   most tests in this file exercise the AI-eligible path. Pass false to
-     *   simulate a human-authored question with no AI Question Bank origin
-     *   at all (ai_question_id stays null), the fail-closed scenario.
      * @return array{0: Assessment, 1: Question, 2: AssessmentForm, 3: AssessmentFormQuestion}
      */
-    private function assessmentWithQuestion(string $type, float $points, array $correctAnswer = [], array $snapshotOverrides = [], float $questionBankMark = 999, bool $withAiQuestionId = true): array
+    private function assessmentWithQuestion(string $type, float $points, array $correctAnswer = [], array $snapshotOverrides = [], float $questionBankMark = 999): array
     {
         $creator = User::factory()->create();
         $assessment = Assessment::query()->create([
@@ -84,11 +78,6 @@ class AiGradingClientAndProposalTest extends TestCase
             'content' => 'AI grading question',
             'options' => null,
             'correct_answer' => $correctAnswer,
-            // The AI-side id (question_bank.id) — deliberately a DIFFERENT
-            // uuid from $question->id (Laravel's own local id), so any test
-            // that accidentally sent/expected the local id instead would
-            // fail loudly rather than silently passing by coincidence.
-            'ai_question_id' => $withAiQuestionId ? (string) Str::uuid() : null,
         ]);
         $form = AssessmentForm::query()->create([
             'assessment_id' => $assessment->id,
@@ -159,19 +148,22 @@ class AiGradingClientAndProposalTest extends TestCase
 
     // --- Request mapping -----------------------------------------------
 
-    public function test_request_uses_the_ai_question_id_not_the_local_laravel_question_id(): void
+    /**
+     * Canonical-identity migration: there is no longer a separate AI-side id
+     * — question_bank.id IS the AI-resolvable identity (see
+     * HttpAiGradingClient's class docblock). This now proves the request
+     * carries the canonical question_bank.id and the FORM-specific mark,
+     * never the Question Bank-level `mark`.
+     */
+    public function test_request_uses_the_canonical_question_bank_id_and_form_specific_mark(): void
     {
         $this->useHttpClient();
         [$assessment, $question, $form, $formQuestion] = $this->assessmentWithQuestion('open_response', 7.0, [], [], questionBankMark: 999);
         $answer = $this->reviewRequiredAnswer($assessment, $form, $formQuestion, ['My explanation text']);
 
-        // Sanity: the fixture actually gives the question two DIFFERENT ids
-        // — otherwise this test could pass for the wrong reason.
-        $this->assertNotSame($question->id, $question->ai_question_id);
-
         Http::fake([
             'ai-grading.test/*' => Http::response([
-                'question_id' => $question->ai_question_id,
+                'question_id' => $question->id,
                 'grade' => 5,
                 'max_mark' => 7,
                 'why' => 'Reasonable explanation.',
@@ -182,8 +174,7 @@ class AiGradingClientAndProposalTest extends TestCase
 
         Http::assertSent(function ($request) use ($question) {
             return $request->url() === 'http://ai-grading.test/grade'
-                && $request['question_id'] === $question->ai_question_id
-                && $request['question_id'] !== $question->id
+                && $request['question_id'] === $question->id
                 && $request['student_answer'] === 'My explanation text'
                 // mark is the form-specific assessment_form_questions.points
                 // (7.0) — never Question Bank-level `mark` (999).
@@ -201,7 +192,7 @@ class AiGradingClientAndProposalTest extends TestCase
 
         Http::fake([
             'ai-grading.test/*' => Http::response([
-                'question_id' => $question->ai_question_id,
+                'question_id' => $question->id,
                 'grade' => 8,
                 'max_mark' => 10,
                 'why' => 'Covers the key points.',
@@ -234,33 +225,12 @@ class AiGradingClientAndProposalTest extends TestCase
         $this->assertNull(app(HttpAiGradingClient::class)->proposeGrade($answer->fresh()));
     }
 
-    /**
-     * The AI service only ever knows/echoes its own question_bank.id
-     * (Question.ai_question_id). A response carrying Laravel's LOCAL
-     * questions.id instead must be rejected as a mismatch exactly like any
-     * other wrong id — proves validation compares against the outbound
-     * ai_question_id, never the local Laravel id.
-     */
-    public function test_response_containing_the_local_laravel_question_id_instead_of_the_ai_question_id_is_rejected(): void
-    {
-        $this->useHttpClient();
-        [$assessment, $question, $form, $formQuestion] = $this->assessmentWithQuestion('open_response', 10.0);
-        $answer = $this->reviewRequiredAnswer($assessment, $form, $formQuestion, ['Answer text']);
-
-        Http::fake([
-            'ai-grading.test/*' => Http::response([
-                // Wrong on purpose: this is Laravel's LOCAL id, not the
-                // ai_question_id the request actually carried.
-                'question_id' => $question->id,
-                'grade' => 8,
-                'max_mark' => 10,
-                'why' => 'Covers the key points.',
-            ]),
-        ]);
-
-        $this->assertNull(app(HttpAiGradingClient::class)->proposeGrade($answer->fresh()));
-        $this->assertDatabaseCount('grade_proposals', 0);
-    }
+    // Canonical-identity migration: the former "response echoes Laravel's
+    // LOCAL id instead of the AI-side id" mismatch scenario no longer
+    // exists as a distinct case — question_bank.id now IS both the local
+    // and AI-resolvable identity (see HttpAiGradingClient's class
+    // docblock). test_question_id_mismatch_is_rejected above already
+    // covers "any wrong id is rejected" generically.
 
     public function test_grade_below_zero_is_rejected(): void
     {
@@ -270,7 +240,7 @@ class AiGradingClientAndProposalTest extends TestCase
 
         Http::fake([
             'ai-grading.test/*' => Http::response([
-                'question_id' => $question->ai_question_id,
+                'question_id' => $question->id,
                 'grade' => -1,
                 'max_mark' => 10,
                 'why' => 'Bad grade.',
@@ -288,7 +258,7 @@ class AiGradingClientAndProposalTest extends TestCase
 
         Http::fake([
             'ai-grading.test/*' => Http::response([
-                'question_id' => $question->ai_question_id,
+                'question_id' => $question->id,
                 'grade' => 11,
                 'max_mark' => 10,
                 'why' => 'Too generous.',
@@ -306,7 +276,7 @@ class AiGradingClientAndProposalTest extends TestCase
 
         Http::fake([
             'ai-grading.test/*' => Http::response([
-                'question_id' => $question->ai_question_id,
+                'question_id' => $question->id,
                 'grade' => 8,
                 // Deliberately wrong — assessment_form_questions.points is 10.
                 'max_mark' => 20,
@@ -325,7 +295,7 @@ class AiGradingClientAndProposalTest extends TestCase
 
         Http::fake([
             'ai-grading.test/*' => Http::response([
-                'question_id' => $question->ai_question_id,
+                'question_id' => $question->id,
                 'grade' => 8,
                 'max_mark' => 10,
             ]),
@@ -342,7 +312,7 @@ class AiGradingClientAndProposalTest extends TestCase
 
         Http::fake([
             'ai-grading.test/*' => Http::response([
-                'question_id' => $question->ai_question_id,
+                'question_id' => $question->id,
                 'grade' => 8,
                 'max_mark' => 10,
                 'why' => '   ',
@@ -394,20 +364,63 @@ class AiGradingClientAndProposalTest extends TestCase
     }
 
     /**
-     * A question never imported from the AI Question Bank has no
-     * ai_question_id at all (nullable column — see migration
-     * 2026_09_10_000002_add_ai_question_id_to_questions_table). Sending the
-     * request anyway would 404 against the AI service (the root cause this
-     * fix addresses) — the client must fail closed BEFORE making any HTTP
-     * call: no request sent, no proposal created, no exception thrown, and
-     * the answer stays exactly as it was (available for manual grading).
+     * Canonical-identity migration: the former "question never imported
+     * from the AI Question Bank has no ai_question_id" fail-closed scenario
+     * no longer exists — question_bank.id (Question::getKey()) is the
+     * identity now, and every persisted Question has one by construction,
+     * so this specific gate can never trigger any more (see
+     * HttpAiGradingClient's class docblock: the AI grading endpoint
+     * resolves ANY canonical question_bank row, not just AI-imported ones).
+     * The remaining fail-closed prerequisite — no linked
+     * AssessmentFormQuestion/Question at all — is still covered by
+     * proposeGrade()'s earlier guard and is not affected by this migration.
      */
-    public function test_missing_ai_question_id_fails_closed_with_no_request_and_no_proposal(): void
+    public function test_missing_linked_question_fails_closed_with_no_request_and_no_proposal(): void
     {
         $this->useHttpClient();
-        [$assessment, $question, $form, $formQuestion] = $this->assessmentWithQuestion('open_response', 10.0, withAiQuestionId: false);
-        $answer = $this->reviewRequiredAnswer($assessment, $form, $formQuestion, ['Answer text']);
-        $this->assertNull($question->fresh()->ai_question_id);
+        $instructor = User::factory()->create();
+        $topic = Topic::query()->create(['name' => 'Orphan Answer Topic '.uniqid(), 'is_active' => true]);
+        $assessment = Assessment::query()->create([
+            'created_by' => $instructor->id,
+            'title' => 'Orphan Answer Exam',
+            'type' => 'course_exam',
+            'status' => 'published',
+            'is_graded' => true,
+            'attempt_limit' => 1,
+            'duration_minutes' => 30,
+        ]);
+        $form = AssessmentForm::query()->create([
+            'assessment_id' => $assessment->id,
+            'form_index' => 1,
+            'version' => '1',
+            'deterministic_seed' => 'ai-grading-orphan-'.uniqid(),
+        ]);
+        $user = User::factory()->create();
+        $user->assignRole(RoleEnum::STUDENT->value);
+        $student = Student::query()->create([
+            'user_id' => $user->id,
+            'external_id' => 'AI-GRADING-ORPHAN-'.$user->id,
+            'full_name' => 'AI Grading Student',
+            'status' => 'active',
+        ]);
+        $attempt = Attempt::query()->create([
+            'assessment_id' => $assessment->id,
+            'form_id' => $form->id,
+            'assessment_form_id' => $form->id,
+            'student_id' => $student->id,
+            'attempt_number' => 1,
+            'state' => 'submitted',
+            'started_at' => now()->subMinutes(10),
+            'submitted_at' => now(),
+        ]);
+        // No AssessmentFormQuestion linked at all — the still-real fail-closed
+        // case (proposeGrade()'s earlier guard), unrelated to this migration.
+        $answer = AttemptAnswer::query()->create([
+            'attempt_id' => $attempt->id,
+            'assessment_form_question_id' => null,
+            'answer' => ['Answer text'],
+            'grading_status' => GradingStatus::REVIEW_REQUIRED,
+        ]);
 
         Http::fake(); // any request at all is a failure of this test
 
@@ -415,18 +428,6 @@ class AiGradingClientAndProposalTest extends TestCase
 
         $this->assertNull($result);
         Http::assertNothingSent();
-        $this->assertDatabaseCount('grade_proposals', 0);
-        $this->assertSame(GradingStatus::REVIEW_REQUIRED, $answer->fresh()->grading_status);
-    }
-
-    /** Same fail-closed guarantee reached through the full CreateGradeProposal action, not just the client directly. */
-    public function test_create_grade_proposal_creates_nothing_when_question_has_no_ai_question_id(): void
-    {
-        $this->useHttpClient();
-        [$assessment, $question, $form, $formQuestion] = $this->assessmentWithQuestion('open_response', 10.0, withAiQuestionId: false);
-        $answer = $this->reviewRequiredAnswer($assessment, $form, $formQuestion, ['Answer text']);
-
-        $this->assertNull(app(CreateGradeProposal::class)->handle($answer->fresh()));
         $this->assertDatabaseCount('grade_proposals', 0);
         $this->assertSame(GradingStatus::REVIEW_REQUIRED, $answer->fresh()->grading_status);
     }

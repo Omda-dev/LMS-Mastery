@@ -21,6 +21,16 @@ class AssessmentManagementController extends Controller
     {
         Gate::authorize('viewAny', Assessment::class);
 
+        // Incremental-load fix (Assessment Builder): this used to ->get()
+        // the requester's ENTIRE assessment set in one response — fine while
+        // the list was small, but the Assessments panel had no way to show
+        // more than a page's worth without either loading everything up
+        // front or growing the page indefinitely. Paginated the same way
+        // QuestionReviewController::index() already does (same per_page
+        // default/cap, same meta shape), so the frontend can fetch one page
+        // at a time and append as the user scrolls.
+        $perPage = max(1, min((int) $request->integer('per_page', 20), 100));
+
         $assessments = Assessment::query()
             ->with(['creator', 'groups'])
             ->when(
@@ -28,10 +38,16 @@ class AssessmentManagementController extends Controller
                 fn ($query) => $query->where('created_by', $request->user()->id),
             )
             ->latest()
-            ->get();
+            ->paginate($perPage);
 
         return $this->success([
-            'items' => AssessmentManagementResource::collection($assessments),
+            'items' => AssessmentManagementResource::collection($assessments)->resolve(),
+            'meta' => [
+                'current_page' => $assessments->currentPage(),
+                'last_page' => $assessments->lastPage(),
+                'per_page' => $assessments->perPage(),
+                'total' => $assessments->total(),
+            ],
             'types' => collect(AssessmentType::cases())->map(fn ($type) => [
                 'value' => $type->value,
                 'graded' => $type->isGraded(),

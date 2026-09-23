@@ -20,25 +20,26 @@ use Illuminate\Support\Facades\Log;
  * linked form-question — never GradingService::marks()'s legacy
  * live-Question-first fallback (see AttemptAnswer::authoritativeMaxMark()).
  *
- * IMPORTANT — question_id is the AI-side id, not Laravel's local one.
- * `AssessmentFormQuestion.question_id` is a foreign key into Laravel's own
- * `questions` table (the LOCAL question id) — the AI Question Bank service
- * has never heard of it and 404s. The value that service actually
- * recognizes is `questions.ai_question_id` (nullable — only set for
- * questions imported FROM the AI Question Bank; see migration
- * 2026_09_10_000002_add_ai_question_id_to_questions_table). This class
- * therefore resolves the canonical Question through
- * AttemptAnswer->assessmentFormQuestion->question and sends ITS
- * ai_question_id — never the local Laravel id, and never as the
- * attempt_answer_id/assessment_form_question_id correlation key (those stay
- * internal — see CreateGradeProposal/RequestAiGradeProposal, which key
- * everything by attempt_answer_id and never by ai_question_id).
+ * Canonical-identity migration: `question_id` is the row's own
+ * `question_bank.id` (Question::getKey()) — there is no separate
+ * ai_question_id column any more (see the schema/model/mapper/importer
+ * migration steps that preceded this one). Confirmed directly against the
+ * AI grading endpoint's own source (locally AI/QB/app/api/ai_answering.py,
+ * `_fetch_question_data()`): it resolves the question via a plain primary-key
+ * lookup against the SAME shared `question_bank` table (`db.get(Question,
+ * question_id)` / `.eq("id", question_id)`), with no AI-origin filtering at
+ * all — every canonical question_bank row is resolvable this way, whether it
+ * was AI-generated, imported, or authored directly in Laravel. This class
+ * resolves the canonical Question through
+ * AttemptAnswer->assessmentFormQuestion->question and sends ITS id — never
+ * the attempt_answer_id/assessment_form_question_id correlation key (those
+ * stay internal — see CreateGradeProposal/RequestAiGradeProposal, which key
+ * everything by attempt_answer_id, never by question identity).
  *
  * Response contract (approved, exact):
  *   {question_id, grade, max_mark, why}
  * The returned `question_id` is validated against the SAME outbound
- * ai_question_id — never against Laravel's local question id, which the AI
- * service never sees and would never echo back.
+ * question_bank.id.
  * `max_mark` is NEVER trusted as authoritative — it is compared against the
  * same assessment_form_questions.points the request was built from, purely
  * to validate the response; assessment_form_questions.points remains the
@@ -76,11 +77,10 @@ class HttpAiGradingClient implements AiGradingClientInterface
             return null;
         }
 
-        $aiQuestionId = $localQuestion->ai_question_id;
-        if (! is_string($aiQuestionId) || trim($aiQuestionId) === '') {
-            Log::warning('[AiGrading] question has no ai_question_id (not imported from the AI Question Bank) — skipping AI request', [
+        $questionId = (string) $localQuestion->getKey();
+        if (trim($questionId) === '') {
+            Log::warning('[AiGrading] question has no resolvable canonical id — skipping AI request', [
                 'attempt_answer_id' => $answer->id,
-                'question_id' => $localQuestion->id,
             ]);
 
             return null;
@@ -96,7 +96,7 @@ class HttpAiGradingClient implements AiGradingClientInterface
         }
 
         $payload = [
-            'question_id' => $aiQuestionId,
+            'question_id' => $questionId,
             'student_answer' => $this->serializeAnswer($answer->answer),
             'mark' => $maxMark,
         ];
@@ -136,7 +136,7 @@ class HttpAiGradingClient implements AiGradingClientInterface
             return null;
         }
 
-        return $this->validateAndMap($answer, $body, $aiQuestionId, $maxMark);
+        return $this->validateAndMap($answer, $body, $questionId, $maxMark);
     }
 
     private function headers(): array
@@ -160,10 +160,10 @@ class HttpAiGradingClient implements AiGradingClientInterface
     }
 
     /**
-     * @param  string  $expectedAiQuestionId  the SAME Question.ai_question_id the outbound request carried — never Laravel's local questions.id, which the AI service never received and cannot echo back.
+     * @param  string  $expectedQuestionId  the SAME question_bank.id (Question::getKey()) the outbound request carried.
      * @return array{proposed_marks: float, confidence: null, justification: string, model_version: string|null}|null
      */
-    private function validateAndMap(AttemptAnswer $answer, array $body, string $expectedAiQuestionId, float $expectedMaxMark): ?array
+    private function validateAndMap(AttemptAnswer $answer, array $body, string $expectedQuestionId, float $expectedMaxMark): ?array
     {
         if (! array_key_exists('question_id', $body)
             || ! array_key_exists('grade', $body)
@@ -177,10 +177,10 @@ class HttpAiGradingClient implements AiGradingClientInterface
             return null;
         }
 
-        if ((string) $body['question_id'] !== $expectedAiQuestionId) {
+        if ((string) $body['question_id'] !== $expectedQuestionId) {
             Log::warning('[AiGrading] question_id mismatch — response discarded', [
                 'attempt_answer_id' => $answer->id,
-                'expected_ai_question_id' => $expectedAiQuestionId,
+                'expected_question_id' => $expectedQuestionId,
                 'received' => $body['question_id'],
             ]);
 

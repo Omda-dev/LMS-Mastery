@@ -75,7 +75,7 @@ class QuestionGovernanceApiTest extends TestCase
             ->assertCreated();
 
         $this->assertSame('human', $response->json('data.source'));
-        $this->assertDatabaseHas('questions', ['id' => $response->json('data.id'), 'source' => 'human']);
+        $this->assertDatabaseHas('question_bank', ['id' => $response->json('data.id'), 'source' => 'human']);
     }
 
     public function test_manual_create_rejects_a_client_supplied_source_even_when_it_claims_to_be_ai(): void
@@ -91,7 +91,7 @@ class QuestionGovernanceApiTest extends TestCase
             ->assertUnprocessable()
             ->assertJsonValidationErrors('source');
 
-        $this->assertDatabaseMissing('questions', ['content' => $payload['text'], 'source' => 'ai']);
+        $this->assertDatabaseMissing('question_bank', ['question_text' => $payload['text'], 'source' => 'ai']);
     }
 
     public function test_source_remains_immutable_on_update_even_for_an_existing_ai_question(): void
@@ -107,7 +107,7 @@ class QuestionGovernanceApiTest extends TestCase
             ->assertUnprocessable()
             ->assertJsonValidationErrors('source');
 
-        $this->assertDatabaseHas('questions', ['id' => $aiQuestion->id, 'source' => 'ai']);
+        $this->assertDatabaseHas('question_bank', ['id' => $aiQuestion->id, 'source' => 'ai']);
     }
 
     public function test_instructor_cannot_approve_even_their_own_question(): void
@@ -132,7 +132,7 @@ class QuestionGovernanceApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.status', 'approved');
 
-        $this->assertDatabaseHas('questions', [
+        $this->assertDatabaseHas('question_bank', [
             'id' => $question->id,
             'status' => 'approved',
             'reviewed_by' => $reviewer->id,
@@ -163,7 +163,7 @@ class QuestionGovernanceApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.status', 'approved');
 
-        $this->assertDatabaseHas('questions', [
+        $this->assertDatabaseHas('question_bank', [
             'id' => $question->id,
             'status' => 'approved',
             'reviewed_by' => $admin->id,

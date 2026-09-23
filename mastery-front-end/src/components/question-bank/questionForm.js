@@ -186,7 +186,6 @@ export function validateQuestionClientSide(form) {
   if (!form.topic_id) errors.topic_id = 'Topic is required.'
   if (!form.type) errors.type = 'Type is required.'
   if (!form.difficulty) errors.difficulty = 'Difficulty is required.'
-  if (!form.language) errors.language = 'Language is required.'
 
   if (form.type === QUESTION_TYPE.SINGLE_CHOICE) {
     const cleaned = cleanOptionsList(form.options)

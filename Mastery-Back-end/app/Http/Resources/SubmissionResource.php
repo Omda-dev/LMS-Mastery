@@ -15,6 +15,12 @@ class SubmissionResource extends JsonResource
             'status' => $this->status,
             'content' => $this->content,
             'attachment_url' => $this->attachment_url,
+            'report' => $this->report_path ? [
+                'name' => $this->report_original_name,
+                'mime_type' => $this->report_mime_type,
+                'size_bytes' => $this->report_size_bytes,
+            ] : null,
+            'sql_content' => $this->sql_content,
             'grade' => $this->grade,
             'feedback' => $this->feedback,
             'submitted_at' => $this->submitted_at?->toISOString(),

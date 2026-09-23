@@ -28,6 +28,7 @@ class AssignmentResource extends JsonResource
             'targets' => $this->whenLoaded('targets'),
             'placements' => $this->whenLoaded('placements'),
             'submissions' => $this->whenLoaded('submissions'),
+            'attachments' => AssignmentAttachmentResource::collection($this->whenLoaded('attachments')),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];

@@ -19,6 +19,13 @@ export const materialFileUrl = (materialId, { inline = false } = {}) =>
 // window.opener.
 export const MATERIAL_LINK_REL = 'noopener'
 
+// Same plain-link, session-cookie-auth approach as materialFileUrl() above —
+// a student's submitted report file, downloaded by the student themselves or
+// by the grading instructor/Academic Administrator (SubmissionReportController
+// enforces which of those two applies).
+export const submissionReportUrl = (submissionId) =>
+  `${API_BASE_URL}/submissions/${submissionId}/report/download`
+
 export const formatMaterialSize = (bytes) => {
   const size = Number(bytes)
   if (!Number.isFinite(size) || size <= 0) return ''

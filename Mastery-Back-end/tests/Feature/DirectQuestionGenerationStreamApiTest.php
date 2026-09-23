@@ -190,8 +190,8 @@ class DirectQuestionGenerationStreamApiTest extends TestCase
         $this->assertArrayHasKey('questions', $completed);
         $this->assertSame('single_choice', $completed['questions'][0]['type']);
 
-        $this->assertSame(1, Question::query()->where('ai_question_id', 'stream-q-1')->count());
-        $imported = Question::query()->where('ai_question_id', 'stream-q-1')->firstOrFail();
+        $this->assertSame(1, Question::query()->where('id', 'stream-q-1')->count());
+        $imported = Question::query()->where('id', 'stream-q-1')->firstOrFail();
         $this->assertSame('ai', $imported->source->value);
         // Generation-acceptance workflow: streaming direct generation uses
         // the same draft-first semantics as non-streaming direct generation
@@ -252,7 +252,7 @@ class DirectQuestionGenerationStreamApiTest extends TestCase
         $this->assertSame(1, $completed['total_imported']);
         $this->assertSame('multiple_response', $completed['questions'][0]['type']);
 
-        $imported = Question::query()->where('ai_question_id', 'mr-real-shape-1')->firstOrFail();
+        $imported = Question::query()->where('id', 'mr-real-shape-1')->firstOrFail();
         $this->assertSame('multiple_response', $imported->type->value);
         $this->assertSame(['correct' => ['Alpha', 'Beta']], $imported->correct_answer);
         $this->assertSame('ai', $imported->source->value);
@@ -296,11 +296,11 @@ class DirectQuestionGenerationStreamApiTest extends TestCase
         $this->assertSame('completed', $completed['status']);
         $this->assertSame(2, $completed['total_imported']);
 
-        $singleChoice = Question::query()->where('ai_question_id', 'sc-1')->firstOrFail();
+        $singleChoice = Question::query()->where('id', 'sc-1')->firstOrFail();
         $this->assertSame('single_choice', $singleChoice->type->value);
         $this->assertSame(['correct' => 'Alpha'], $singleChoice->correct_answer);
 
-        $multipleResponse = Question::query()->where('ai_question_id', 'mr-1')->firstOrFail();
+        $multipleResponse = Question::query()->where('id', 'mr-1')->firstOrFail();
         $this->assertSame('multiple_response', $multipleResponse->type->value);
         $this->assertSame(['correct' => ['Alpha', 'Beta']], $multipleResponse->correct_answer);
     }
