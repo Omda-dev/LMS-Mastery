@@ -789,6 +789,11 @@ class Sprint3FullJourneyTest extends TestCase
             'state' => AttemptState::SUBMITTED->value,
             'submitted_at' => now(),
             'score' => 20.00,
+            // Release now requires grading to be complete (see
+            // AssessmentReleaseController::release()) — this attempt's only
+            // answer is already AUTO_GRADED below, so graded_at reflects
+            // that the attempt itself is fully graded and release-eligible.
+            'graded_at' => now(),
         ]);
 
         $answer = AttemptAnswer::query()->create([

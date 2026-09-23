@@ -1766,7 +1766,13 @@ export default function AssessmentBuilder({ onNavigate, pageParams }) {
         assessmentId={selected.id}
         unsupportedTypeLabels={aiUnsupportedTypeLabels}
         onStarted={(task) => { previousAiTaskRef.current = task; setAiTask(task) }}
-        onClose={() => setGenerating(false)}
+        // Closing the modal must not leave this page's own "Approved pool
+        // coverage" panel stale — the task-polling refresh it otherwise
+        // depends on (loadAiTask -> refreshReadiness(true) on a detected
+        // status change) is a best-effort, single-shot signal that can be
+        // missed (see the audit). A plain forced refresh here is
+        // unconditional and independent of that polling outcome.
+        onClose={() => { setGenerating(false); refreshReadiness(true) }}
         onNavigate={onNavigate}
         aiTask={aiTask}
       />

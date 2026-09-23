@@ -149,7 +149,17 @@ class AttemptLifecycleApiTest extends TestCase
             ->assertJsonPath('data.items.0.score', '2.00')
             ->assertJsonPath('data.items.0.percentage', 100)
             ->assertJsonPath('data.items.0.source', 'Auto-graded')
-            ->assertJsonPath('data.items.0.questions.0.prompt', 'Original snapshot question');
+            ->assertJsonPath('data.items.0.questions.0.prompt', 'Original snapshot question')
+            ->assertJsonPath('data.items.0.questions.0.student_answer', ['B'])
+            ->assertJsonMissingPath('data.items.0.questions.0.answer_key')
+            ->assertJsonMissingPath('data.items.0.questions.0.correct_answer')
+            ->assertJsonMissingPath('data.items.0.questions.0.model_answer');
+
+        [$otherUser] = $this->student();
+        Sanctum::actingAs($otherUser, ['*']);
+        $this->getJson('/api/student/results')
+            ->assertOk()
+            ->assertJsonCount(0, 'data.items');
         $this->assertDatabaseHas('assessment_result_releases', [
             'attempt_id' => $attemptId,
             'status' => 'released',

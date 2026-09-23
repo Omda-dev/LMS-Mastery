@@ -88,6 +88,13 @@ export default function QuestionBank({ onNavigate }) {
 
   const [data, setData] = useState({ items: [], meta: { current_page: 1, last_page: 1, per_page: PER_PAGE, total: 0 }, counts: {} })
   const [topics, setTopics] = useState([])
+  // "All Topics" filter (product decision): a separate, narrower list of
+  // just the topics that actually have a question in question_bank —
+  // rendered ONLY by the topic filter dropdown below. `topics` above stays
+  // the full operational taxonomy and keeps feeding QuestionEditor/
+  // GenerateWithAiModal/topicNames exactly as before, so authoring the
+  // first question for an empty topic is never blocked.
+  const [topicsWithQuestions, setTopicsWithQuestions] = useState([])
   // Real diplomas for the Diploma → Topic cascading scope in both the
   // Generate-with-AI and Create/Edit-question modals — same reusable
   // collection/state pattern (SWR-backed, deduped by path) Learning
@@ -181,6 +188,13 @@ export default function QuestionBank({ onNavigate }) {
       .then((topicItems) => setTopics(Array.isArray(topicItems) ? topicItems : topicItems.items || []))
       .catch((failure) => setError(failure.message))
       .finally(() => setLoadingTopics(false))
+  }, [])
+
+  // "All Topics" filter dropdown only — never affects `topics` above.
+  useEffect(() => {
+    listTopics({ in_question_bank: true })
+      .then((topicItems) => setTopicsWithQuestions(Array.isArray(topicItems) ? topicItems : topicItems.items || []))
+      .catch((failure) => setError(failure.message))
   }, [])
 
   const topicNames = useMemo(() => Object.fromEntries(topics.map((topic) => [topic.id, topic.name])), [topics])
@@ -285,7 +299,7 @@ export default function QuestionBank({ onNavigate }) {
           </select>
           <select value={filters.topic_id} onChange={updateFilter('topic_id')} className={filterSelectClass} aria-label="Filter by topic">
             <option value="">All topics</option>
-            {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
+            {topicsWithQuestions.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
           </select>
           <select value={filters.difficulty} onChange={updateFilter('difficulty')} className={filterSelectClass} aria-label="Filter by difficulty">
             <option value="">All difficulties</option>

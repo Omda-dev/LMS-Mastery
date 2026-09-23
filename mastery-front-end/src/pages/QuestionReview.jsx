@@ -11,7 +11,10 @@ import { useUser } from '../context/UserContext'
 
 const REOPENABLE = ['approved', 'rejected', 'retired', 'archived']
 
-const TABS = ['draft', 'in_review', 'approved', 'rejected', 'retired', 'archived']
+// Archived questions are excluded from Question Review entirely (product
+// requirement) — Archived still exists everywhere else (Question Bank, the
+// domain, the database); it's just never one of this page's own tabs.
+const TABS = ['draft', 'in_review', 'approved', 'rejected', 'retired']
 const TONES = { draft: 'slate', in_review: 'amber', approved: 'mint', rejected: 'rose', retired: 'slate', archived: 'slate' }
 const PER_PAGE = 20
 

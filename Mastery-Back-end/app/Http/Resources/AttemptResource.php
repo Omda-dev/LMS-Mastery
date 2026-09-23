@@ -309,6 +309,7 @@ class AttemptResource extends JsonResource
                 'max_marks' => $item['points'] ?? $item['marks'] ?? null,
                 'feedback' => $answer->feedback,
                 'grading_source' => $answer->grading_source?->value ?? $answer->grading_source,
+                'student_answer' => $answer->answer,
             ];
         })->values()->all();
     }

@@ -99,6 +99,65 @@ class TopicTaxonomyApiTest extends TestCase
             ->assertJsonPath('data.0.diploma_node_id', $diplomaA->id);
     }
 
+    // Question Bank "All Topics" filter (see the audit): in_question_bank=1
+    // is an opt-in narrowing of the SAME /api/topics endpoint — absent, the
+    // response must stay byte-for-byte what it already was.
+    public function test_in_question_bank_filter_returns_only_topics_with_a_question(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        Sanctum::actingAs($instructor, ['*']);
+        [$diploma, $group] = $this->diplomaAndGroup();
+        $withQuestion = $this->topic($diploma, $group, 'Has A Question');
+        $empty = $this->topic($diploma, $group, 'No Questions Yet');
+        $this->question($instructor, $withQuestion);
+
+        $this->getJson('/api/topics?in_question_bank=1')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $withQuestion->id);
+
+        // Absent the parameter, behavior is exactly what it always was —
+        // both operational topics, including the one with no questions.
+        $unfiltered = $this->getJson('/api/topics')->assertOk();
+        $unfiltered->assertJsonCount(2, 'data');
+        $ids = collect($unfiltered->json('data'))->pluck('id');
+        $this->assertTrue($ids->contains($withQuestion->id));
+        $this->assertTrue($ids->contains($empty->id));
+    }
+
+    public function test_in_question_bank_filter_still_counts_archived_and_retired_questions(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        Sanctum::actingAs($instructor, ['*']);
+        [$diploma, $group] = $this->diplomaAndGroup();
+        $archivedTopic = $this->topic($diploma, $group, 'Only Archived Question');
+        $retiredTopic = $this->topic($diploma, $group, 'Only Retired Question');
+        $this->question($instructor, $archivedTopic, QuestionStatus::ARCHIVED);
+        $this->question($instructor, $retiredTopic, QuestionStatus::RETIRED);
+
+        $response = $this->getJson('/api/topics?in_question_bank=1')->assertOk();
+        $ids = collect($response->json('data'))->pluck('id');
+        $this->assertTrue($ids->contains($archivedTopic->id));
+        $this->assertTrue($ids->contains($retiredTopic->id));
+    }
+
+    public function test_in_question_bank_filter_still_respects_diploma_scoping(): void
+    {
+        $instructor = $this->userWithRole(RoleEnum::INSTRUCTOR);
+        Sanctum::actingAs($instructor, ['*']);
+        [$diplomaA, $groupA] = $this->diplomaAndGroup('Diploma A '.uniqid());
+        [$diplomaB, $groupB] = $this->diplomaAndGroup('Diploma B '.uniqid());
+        $topicA = $this->topic($diplomaA, $groupA, 'Topic A With Question');
+        $topicB = $this->topic($diplomaB, $groupB, 'Topic B With Question');
+        $this->question($instructor, $topicA);
+        $this->question($instructor, $topicB);
+
+        $this->getJson("/api/topics?in_question_bank=1&diploma_node_id={$diplomaA->id}")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $topicA->id);
+    }
+
     public function test_referenced_topic_cannot_be_deleted_and_can_be_retired(): void
     {
         $administrator = $this->userWithRole(RoleEnum::ACADEMIC_ADMINISTRATOR);
@@ -155,18 +214,18 @@ class TopicTaxonomyApiTest extends TestCase
         $this->assertDatabaseHas('topics', ['id' => $second->id, 'display_order' => 1]);
     }
 
-    private function diploma(): AcademicNode
+    private function diploma(?string $title = null): AcademicNode
     {
         return AcademicNode::create([
             'level' => 'diploma',
-            'title' => 'Data Analysis Diploma',
+            'title' => $title ?? 'Data Analysis Diploma',
             'status' => 'active',
         ]);
     }
 
-    private function diplomaAndGroup(): array
+    private function diplomaAndGroup(?string $diplomaTitle = null): array
     {
-        $diploma = $this->diploma();
+        $diploma = $this->diploma($diplomaTitle);
         $group = Topic::create([
             'diploma_node_id' => $diploma->id,
             'name' => 'SQL Fundamentals',
@@ -189,7 +248,7 @@ class TopicTaxonomyApiTest extends TestCase
         ]);
     }
 
-    private function question(User $creator, Topic $topic): Question
+    private function question(User $creator, Topic $topic, QuestionStatus $status = QuestionStatus::DRAFT): Question
     {
         return Question::create([
             'created_by' => $creator->id,
@@ -201,7 +260,7 @@ class TopicTaxonomyApiTest extends TestCase
             'content' => 'What is two plus two?',
             'correct_answer' => ['correct' => 4],
             'default_points' => 1,
-            'status' => QuestionStatus::DRAFT,
+            'status' => $status,
         ]);
     }
 

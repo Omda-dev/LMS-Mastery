@@ -27,6 +27,7 @@ import {
   getStudentAttempts,
   gradeAttempt,
   rejectGradeProposal,
+  releaseAssessmentResults,
   requestAiGradeProposal,
 } from '../api/instructor'
 import { EmptyState, ListSkeleton, Modal, PageIntro, Panel, Pill } from '../components/ui'
@@ -74,6 +75,10 @@ export function Grading() {
   // Notifications
   const [error, setError] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
+
+  // Release Results — id of the assessment currently being released, '' when idle.
+  // Same single-in-flight-id pattern busyId/aiGeneratingId already use below.
+  const [releasingId, setReleasingId] = useState('')
 
   // Modals state
   const [manualGradeModal, setManualGradeModal] = useState(null)
@@ -179,6 +184,69 @@ export function Grading() {
       }
     } catch (err) {
       setError(err.message || 'Failed to refresh student attempts.')
+    }
+  }
+
+  // Release Results — grouped from the SAME `attempts` already fetched for
+  // the selected student (no new/duplicate API call). Attempts are grouped
+  // by assessment so a student with more than one attempt of the same exam
+  // (re-attempts) is judged as a whole — "released"/"ready" only when every
+  // one of THIS student's attempts for that assessment agrees, never from a
+  // single card in isolation. The backend remains authoritative for
+  // cross-student completeness/scope; this is the best-effort signal the
+  // page can derive from data it already has, per the product decision.
+  const attemptsByAssessmentId = useMemo(() => {
+    const map = {}
+    for (const item of attempts) {
+      const assessmentId = item.assessment?.id || item.assessment_id
+      if (!assessmentId) continue
+      if (!map[assessmentId]) map[assessmentId] = []
+      map[assessmentId].push(item)
+    }
+    return map
+  }, [attempts])
+
+  const releaseInfoForAssessment = (assessmentId) => {
+    const group = attemptsByAssessmentId[assessmentId] || []
+    const gradedCount = group.filter((item) => item.graded_at != null).length
+    return {
+      total: group.length,
+      gradedCount,
+      isFullyGraded: group.length > 0 && gradedCount === group.length,
+      isReleased: group.length > 0 && group.every((item) => item.released_at != null),
+    }
+  }
+
+  const handleReleaseResults = async (assessmentId, e) => {
+    if (e) e.stopPropagation()
+    if (releasingId) return
+    setReleasingId(assessmentId)
+    setError('')
+    setSuccessMessage('')
+    try {
+      await releaseAssessmentResults(assessmentId)
+      setSuccessMessage('Results released successfully!')
+      // Update already-loaded attempts locally — no full reload needed.
+      setAttempts((current) => current.map((item) => {
+        const itemAssessmentId = item.assessment?.id || item.assessment_id
+        return itemAssessmentId === assessmentId
+          ? { ...item, released_at: item.released_at || new Date().toISOString() }
+          : item
+      }))
+    } catch (err) {
+      if (err.status === 403) {
+        setError('You are not authorized to release results for this assessment.')
+      } else if (err.status === 422) {
+        setError(err.message || 'Grading must be completed before results can be released.')
+        // The backend checks every relevant attempt across the whole
+        // assessment (this page only ever sees one student at a time) —
+        // reconcile with the real state rather than trust a stale local guess.
+        await reloadCurrentStudentAttempts()
+      } else {
+        setError(err.message || 'Failed to release results. Please try again.')
+      }
+    } finally {
+      setReleasingId('')
     }
   }
 
@@ -946,6 +1014,9 @@ export function Grading() {
                   const pendingCount = answers.filter(
                     (a) => a.grading_status === 'pending' || a.grading_status === 'review_required'
                   ).length
+                  const assessmentId = attempt.assessment?.id || attempt.assessment_id
+                  const releaseInfo = assessmentId ? releaseInfoForAssessment(assessmentId) : null
+                  const isReleasing = releasingId === assessmentId
 
                   return (
                     <div
@@ -1012,6 +1083,40 @@ export function Grading() {
                           </button>
                         </div>
                       </div>
+
+                      {releaseInfo && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-4 flex flex-col gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Pill tone={releaseInfo.isReleased ? 'mint' : releaseInfo.isFullyGraded ? 'amber' : 'slate'}>
+                              {releaseInfo.isReleased ? 'Released' : releaseInfo.isFullyGraded ? 'Ready to release' : 'Grading incomplete'}
+                            </Pill>
+                            {!releaseInfo.isReleased && (
+                              <span className="text-[11px] font-semibold text-slate-400">
+                                {releaseInfo.isFullyGraded
+                                  ? `${releaseInfo.gradedCount}/${releaseInfo.total} attempt${releaseInfo.total === 1 ? '' : 's'} graded`
+                                  : 'Complete grading all attempts before releasing results.'}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={releaseInfo.isReleased || !releaseInfo.isFullyGraded || isReleasing}
+                            onClick={(e) => handleReleaseResults(assessmentId, e)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-white px-3.5 py-2 text-xs font-bold text-teal-800 transition hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {isReleasing ? (
+                              <><Loader2 size={13} className="animate-spin" /> Releasing...</>
+                            ) : releaseInfo.isReleased ? (
+                              <><CheckCircle2 size={13} /> Released</>
+                            ) : (
+                              'Release Results'
+                            )}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )
                 })}

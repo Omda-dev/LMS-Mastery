@@ -199,6 +199,52 @@ class QuestionReviewBulkPaginationAuditTest extends TestCase
         $this->assertSame('approved', $response->json('data.items.0.status'));
     }
 
+    // Product requirement: Question Review keeps Draft but must never
+    // surface Archived questions.
+    public function test_draft_questions_appear_in_the_review_queue(): void
+    {
+        $topic = $this->topic();
+        $draft = $this->question($topic, QuestionStatus::DRAFT);
+        Sanctum::actingAs($this->reviewer(), ['*']);
+
+        $response = $this->getJson('/api/question-reviews?status=draft')->assertOk();
+        $this->assertCount(1, $response->json('data.items'));
+        $this->assertSame($draft->id, $response->json('data.items.0.id'));
+        $this->assertSame('draft', $response->json('data.items.0.status'));
+    }
+
+    public function test_archived_status_is_rejected_by_the_review_queue(): void
+    {
+        $topic = $this->topic();
+        $archived = $this->question($topic, QuestionStatus::ARCHIVED);
+        Sanctum::actingAs($this->reviewer(), ['*']);
+
+        $this->getJson('/api/question-reviews?status=archived')->assertStatus(422);
+
+        // Archived is rejected only as a Question Review filter — the
+        // status itself, and the question, are untouched in the domain.
+        $this->assertDatabaseHas('question_bank', [
+            'id' => $archived->id,
+            'status' => QuestionStatus::ARCHIVED->value,
+        ]);
+    }
+
+    public function test_other_review_states_remain_unaffected_by_the_archived_exclusion(): void
+    {
+        $topic = $this->topic();
+        $this->question($topic, QuestionStatus::IN_REVIEW);
+        $this->question($topic, QuestionStatus::APPROVED);
+        $this->question($topic, QuestionStatus::REJECTED);
+        $this->question($topic, QuestionStatus::RETIRED);
+        Sanctum::actingAs($this->reviewer(), ['*']);
+
+        foreach (['in_review', 'approved', 'rejected', 'retired'] as $status) {
+            $response = $this->getJson("/api/question-reviews?status={$status}")->assertOk();
+            $this->assertCount(1, $response->json('data.items'));
+            $this->assertSame($status, $response->json('data.items.0.status'));
+        }
+    }
+
     public function test_counts_remain_correct_regardless_of_page_size(): void
     {
         $topic = $this->topic();

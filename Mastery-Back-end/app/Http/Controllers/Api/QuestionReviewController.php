@@ -32,7 +32,15 @@ class QuestionReviewController extends Controller
         Gate::authorize('viewAny', Question::class);
 
         $status = $request->string('status', QuestionStatus::IN_REVIEW->value)->value();
-        abort_unless(in_array($status, QuestionStatus::values(), true), 422, 'Invalid review status.');
+        // Product requirement: Archived questions are excluded from the
+        // Question Review workflow entirely — QuestionStatus::ARCHIVED stays
+        // a real, valid status everywhere else (Question Bank, the model,
+        // the database); this queue simply never accepts it as a filter.
+        abort_unless(
+            $status !== QuestionStatus::ARCHIVED->value && in_array($status, QuestionStatus::values(), true),
+            422,
+            'Invalid review status.'
+        );
 
         $perPage = max(1, min((int) $request->integer('per_page', 20), 100));
 

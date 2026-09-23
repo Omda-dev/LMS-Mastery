@@ -32,6 +32,10 @@ class TopicController extends Controller
         $topics = Topic::query()
             ->operational()
             ->when($request->filled('diploma_node_id'), fn ($query) => $query->where('diploma_node_id', $request->string('diploma_node_id')->value()))
+            // Question Bank "All Topics" filter: an opt-in narrowing to only
+            // topics with at least one question in question_bank (any
+            // status — see the audit). Absent/false, behavior is unchanged.
+            ->when($request->boolean('in_question_bank'), fn ($query) => $query->whereHas('questions'))
             ->ordered()
             ->get();
 

@@ -6,8 +6,13 @@ use App\Enums\RoleEnum;
 use App\Models\Assessment;
 use App\Models\AssessmentForm;
 use App\Models\Attempt;
+use App\Models\Course;
+use App\Models\CrmGroup;
+use App\Models\Diploma;
 use App\Models\Enrollment;
+use App\Models\Enrolment;
 use App\Models\Group;
+use App\Models\InstructorScope;
 use App\Models\PlatformSetting;
 use App\Models\Student;
 use App\Models\User;
@@ -139,6 +144,104 @@ class AssessmentNotificationTest extends TestCase
         $this->assertSame(1, UserNotification::query()->where('user_id', $studentUser->id)->where('type', 'grade')->count());
     }
 
+    public function test_student_result_is_hidden_before_release_and_visible_after(): void
+    {
+        [$assessment, $studentUser] = $this->releasableAssessment();
+
+        Sanctum::actingAs($studentUser, ['*']);
+        $before = $this->getJson('/api/student/results')->assertOk();
+        $this->assertCount(0, $before->json('data.items'));
+
+        $this->releaseAsAcademic($assessment)->assertOk();
+
+        Sanctum::actingAs($studentUser, ['*']);
+        $after = $this->getJson('/api/student/results')->assertOk();
+        $this->assertCount(1, $after->json('data.items'));
+        $this->assertSame($assessment->id, $after->json('data.items.0.assessment_id'));
+    }
+
+    // ==================== Result release — Instructor authorization/scope ====================
+
+    public function test_instructor_can_release_a_fully_graded_assessment_within_their_scope(): void
+    {
+        $instructor = $this->createInstructor();
+        [, $student] = $this->student('in-scope');
+        $this->grantInstructorScope($instructor, $student);
+        [$assessment, $attempt] = $this->releasableAssessmentAttempt($student, graded: true);
+
+        Sanctum::actingAs($instructor, ['*']);
+        $this->postJson("/api/instructor/assessments/{$assessment->id}/release-results")->assertOk();
+
+        $this->assertNotNull($attempt->fresh()->released_at);
+    }
+
+    public function test_instructor_receives_403_for_an_assessment_outside_their_scope(): void
+    {
+        $instructor = $this->createInstructor();
+        [, $student] = $this->student('out-of-scope');
+        // Deliberately no grantInstructorScope() call.
+        [$assessment, $attempt] = $this->releasableAssessmentAttempt($student, graded: true);
+
+        Sanctum::actingAs($instructor, ['*']);
+        $this->postJson("/api/instructor/assessments/{$assessment->id}/release-results")->assertStatus(403);
+
+        $this->assertNull($attempt->fresh()->released_at);
+    }
+
+    public function test_instructor_cannot_release_an_assessment_with_an_ungraded_relevant_attempt(): void
+    {
+        $instructor = $this->createInstructor();
+        [, $gradedStudent] = $this->student('graded-half');
+        [, $ungradedStudent] = $this->student('ungraded-half');
+        $this->grantInstructorScope($instructor, $gradedStudent);
+        $this->grantInstructorScope($instructor, $ungradedStudent);
+
+        $assessment = Assessment::query()->create([
+            'created_by' => User::factory()->create()->id,
+            'title' => 'Partially Graded Exam '.uniqid(),
+            'type' => 'course_exam',
+            'status' => 'published',
+            'is_graded' => true,
+            'attempt_limit' => 1,
+            'duration_minutes' => 30,
+        ]);
+        $form = AssessmentForm::query()->create([
+            'assessment_id' => $assessment->id,
+            'form_index' => 1,
+            'version' => '1',
+            'deterministic_seed' => 'release-partial-'.uniqid(),
+        ]);
+        $gradedAttempt = Attempt::query()->create([
+            'assessment_id' => $assessment->id,
+            'form_id' => $form->id,
+            'student_id' => $gradedStudent->id,
+            'started_at' => now(),
+            'submitted_at' => now(),
+            'state' => 'submitted',
+            'attempt_number' => 1,
+            'graded_at' => now(),
+        ]);
+        $ungradedAttempt = Attempt::query()->create([
+            'assessment_id' => $assessment->id,
+            'form_id' => $form->id,
+            'student_id' => $ungradedStudent->id,
+            'started_at' => now(),
+            'submitted_at' => now(),
+            'state' => 'submitted',
+            'attempt_number' => 1,
+            'graded_at' => null,
+        ]);
+
+        Sanctum::actingAs($instructor, ['*']);
+        $this->postJson("/api/instructor/assessments/{$assessment->id}/release-results")->assertStatus(422);
+
+        // Neither attempt was released — grading incomplete blocks the
+        // whole assessment, never a partial release.
+        $this->assertNull($gradedAttempt->fresh()->released_at);
+        $this->assertNull($ungradedAttempt->fresh()->released_at);
+        $this->assertDatabaseCount('assessment_result_releases', 0);
+    }
+
     // ==================== Global kill switch ====================
 
     public function test_notifications_disabled_setting_suppresses_both_publish_and_release_notifications(): void
@@ -250,6 +353,12 @@ class AssessmentNotificationTest extends TestCase
             'submitted_at' => now(),
             'state' => 'submitted',
             'attempt_number' => 1,
+            // Release now requires grading to be complete (see
+            // AssessmentReleaseController::release()) — this attempt
+            // represents an already-fully-graded submission ready for
+            // release, so graded_at must be set for these tests to still
+            // exercise the release path they're named for.
+            'graded_at' => now(),
         ]);
 
         return [$assessment, $studentUser];
@@ -260,5 +369,69 @@ class AssessmentNotificationTest extends TestCase
         Sanctum::actingAs($this->academic(), ['*']);
 
         return $this->postJson("/api/instructor/assessments/{$assessment->id}/release-results");
+    }
+
+    private function createInstructor(): User
+    {
+        $user = User::factory()->create();
+        $user->assignRole(RoleEnum::INSTRUCTOR->value);
+
+        return $user;
+    }
+
+    /** Same InstructorScope (CRM course/group) setup InstructorStudentAttemptsTest already uses. */
+    private function grantInstructorScope(User $instructor, Student $student): void
+    {
+        $diploma = Diploma::query()->firstOrCreate(
+            ['crm_external_id' => 'DIP-REL-'.$instructor->id],
+            ['name' => 'Release Test Diploma', 'is_active' => true]
+        );
+        $course = Course::query()->firstOrCreate(
+            ['crm_external_id' => 'CRS-REL-'.$instructor->id],
+            ['diploma_id' => $diploma->id, 'name' => 'Release Test Course', 'is_active' => true]
+        );
+        $crmGroup = CrmGroup::query()->firstOrCreate(
+            ['crm_external_id' => 'GRP-REL-'.$instructor->id],
+            ['course_id' => $course->id, 'name' => 'Release Test Group', 'is_active' => true]
+        );
+        Enrolment::query()->firstOrCreate(
+            ['student_id' => $student->id, 'crm_group_id' => $crmGroup->id],
+            ['crm_external_id' => 'ENR-REL-'.$student->id, 'status' => 'enrolled']
+        );
+        InstructorScope::query()->firstOrCreate(
+            ['instructor_id' => $instructor->id, 'course_id' => $course->id, 'crm_group_id' => $crmGroup->id]
+        );
+    }
+
+    /** @return array{0: Assessment, 1: Attempt} */
+    private function releasableAssessmentAttempt(Student $student, bool $graded): array
+    {
+        $assessment = Assessment::query()->create([
+            'created_by' => User::factory()->create()->id,
+            'title' => 'Release Scope Exam '.uniqid(),
+            'type' => 'course_exam',
+            'status' => 'published',
+            'is_graded' => true,
+            'attempt_limit' => 1,
+            'duration_minutes' => 30,
+        ]);
+        $form = AssessmentForm::query()->create([
+            'assessment_id' => $assessment->id,
+            'form_index' => 1,
+            'version' => '1',
+            'deterministic_seed' => 'release-scope-'.uniqid(),
+        ]);
+        $attempt = Attempt::query()->create([
+            'assessment_id' => $assessment->id,
+            'form_id' => $form->id,
+            'student_id' => $student->id,
+            'started_at' => now(),
+            'submitted_at' => now(),
+            'state' => 'submitted',
+            'attempt_number' => 1,
+            'graded_at' => $graded ? now() : null,
+        ]);
+
+        return [$assessment, $attempt];
     }
 }

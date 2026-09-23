@@ -328,7 +328,7 @@ class AssessmentAssemblyController extends Controller
     private function approvedReadiness(): Collection
     {
         return DB::table('question_bank')
-            ->leftJoin('topics', DB::raw('topics.id::text'), '=', 'question_bank.topic_id')
+            ->leftJoin('topics', 'topics.id', '=', 'question_bank.topic_id')
             ->where('question_bank.status', QuestionStatus::APPROVED->value)
             ->selectRaw(
                 'question_bank.topic_id as topic_id, topics.name as topic_name, '
@@ -375,7 +375,7 @@ class AssessmentAssemblyController extends Controller
     private function pendingAiReadiness(): Collection
     {
         return DB::table('question_bank')
-            ->leftJoin('topics', DB::raw('topics.id::text'), '=', 'question_bank.topic_id')
+            ->leftJoin('topics', 'topics.id', '=', 'question_bank.topic_id')
             ->whereIn('question_bank.source', [QuestionSource::AI->value, QuestionSource::AI_GENERATED->value])
             ->whereIn('question_bank.status', [QuestionStatus::DRAFT->value, QuestionStatus::IN_REVIEW->value])
             ->selectRaw(

@@ -36,7 +36,7 @@ export const ROLE_MENUS = {
     { id: 'question-bank', label: 'Question Bank' },
     { id: 'question-review', label: 'Question review' },
     { id: 'assessment-builder', label: 'Assessment Builder' },
-    { id: 'work-placement', label: 'Quiz & Assignments' },
+    { id: 'work-placement', label: 'Assignments' },
   ],
   content_reviewer: [
     { id: 'reviewer-queue', label: 'Review queue' },
@@ -57,7 +57,7 @@ export const ROLE_MENUS = {
     { id: 'question-review', label: 'Question review' },
     { id: 'assessment-builder', label: 'Assessment Builder' },
     { id: 'form-assembly', label: 'Form Assembly' },
-    { id: 'work-placement', label: 'Quiz & Assignments' },
+    { id: 'work-placement', label: 'Assignments' },
   ],
   system_administrator: [
     { id: 'system-overview', label: 'Overview' },

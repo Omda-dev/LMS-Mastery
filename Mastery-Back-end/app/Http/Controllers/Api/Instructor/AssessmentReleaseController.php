@@ -5,11 +5,13 @@ namespace App\Http\Controllers\Api\Instructor;
 use App\Actions\Grading\ReleaseAssessmentResult;
 use App\Enums\ResultReleaseModeEnum;
 use App\Enums\ResultReleaseStatusEnum;
+use App\Enums\RoleEnum;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Instructor\ScheduleResultReleaseRequest;
 use App\Models\Assessment;
 use App\Models\AssessmentResultRelease;
 use App\Services\Notifications\InAppNotificationService;
+use App\Support\InstructorScopeGuard;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Gate;
 
@@ -18,16 +20,49 @@ class AssessmentReleaseController extends Controller
     public function release(
         Assessment $assessment,
         ReleaseAssessmentResult $action,
+        InstructorScopeGuard $scopeGuard,
     ): JsonResponse {
-        Gate::authorize('releaseAssessmentResult');
+        $user = auth()->user();
+        $isAdmin = $scopeGuard->isPrivilegedAdmin($user);
+
+        // Academic Administrator: unrestricted, exactly as before (the
+        // former Gate::authorize('releaseAssessmentResult') was equivalent
+        // to this same role check). Instructor: allowed to attempt release,
+        // but scoped below to only their own students — same scoping
+        // primitive GradingController already uses for grading itself, not
+        // a new scope system. Any other role reaching this far (the route's
+        // own role:academicStaffRoles middleware already filters most non-
+        // staff callers) is refused, matching the previous Academic-
+        // Administrator-only behavior for everyone else.
+        abort_unless($isAdmin || $user->hasRole(RoleEnum::INSTRUCTOR->value), 403);
 
         $attempts = $assessment->attempts()
             ->whereIn('state', ['submitted', 'auto_submitted', 'graded'])
+            ->with('student')
             ->get();
+
+        if (! $isAdmin) {
+            $outOfScope = $attempts->contains(
+                fn ($attempt) => ! $scopeGuard->canAccessStudent($user, $attempt->student)
+            );
+            abort_if($outOfScope, 403, 'Forbidden.');
+        }
 
         if ($attempts->isEmpty()) {
             return response()->json([
                 'message' => 'No fully graded attempts are available for release.',
+            ], 422);
+        }
+
+        // Grading-completion enforcement: `graded_at` is the existing,
+        // authoritative "grading finished" marker FinalizeAttemptGrading
+        // sets once every answer on the attempt is graded — not a new
+        // state. Any relevant attempt still missing it blocks release for
+        // the WHOLE assessment (never a partial release).
+        $notFullyGraded = $attempts->contains(fn ($attempt) => $attempt->graded_at === null);
+        if ($notFullyGraded) {
+            return response()->json([
+                'message' => 'Grading must be completed for every attempt before results can be released.',
             ], 422);
         }
 
