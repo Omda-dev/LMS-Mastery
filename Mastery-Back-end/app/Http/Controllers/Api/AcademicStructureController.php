@@ -356,7 +356,7 @@ class AcademicStructureController extends Controller
                 'created_at' => $group->created_at?->toISOString(),
             ]);
         $courses = $diploma->children->where('level', 'course')
-            ->sortBy('created_at')
+            ->sortBy(fn (AcademicNode $course) => [$course->created_at?->timestamp ?? 0, (string) $course->id])
             ->values()
             ->map(fn (AcademicNode $course) => [
                 'id' => $course->id,
@@ -366,6 +366,7 @@ class AcademicStructureController extends Controller
                 'deletion_status' => $course->deletion_requested_at ? 'requested' : 'none',
                 'permissions' => ['update' => $canManage, 'delete' => $canDelete || $canRequestDelete, 'review_deletion' => $canDelete],
                 'session_nodes' => $course->children->where('level', 'session')
+                    ->sortBy(fn (AcademicNode $session) => [$session->created_at?->timestamp ?? 0, (string) $session->id])
                     ->values()
                     ->map(fn (AcademicNode $session) => [
                         'id' => $session->id,

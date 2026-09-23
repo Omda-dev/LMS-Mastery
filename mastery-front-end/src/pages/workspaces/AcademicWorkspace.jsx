@@ -18,7 +18,27 @@ import { normalizeRoleId, roleLabel } from '../../context/roles'
 
 const userRoleId = (item) => normalizeRoleId(item.role || item.roles?.[0])
 const isAssignableRole = (item) => ['student', 'instructor'].includes(userRoleId(item))
-const hasScope = (item) => Boolean((item.academic_scopes || []).length || (item.academic_scope?.diploma_node_id && item.academic_scope?.group_id))
+const placementScopes = (item) => {
+  const scopes = Array.isArray(item.academic_scopes) && item.academic_scopes.length
+    ? item.academic_scopes
+    : (item.academic_scope ? [item.academic_scope] : [])
+  return scopes.filter((scope) => scope?.diploma_node_id && scope?.group_id)
+}
+
+const isEndedGroupStatus = (status) => ['end', 'completed', 'cancelled'].includes(String(status || '').toLowerCase())
+
+const hasScope = (item, options = {}) => {
+  const scopes = placementScopes(item)
+  if (!scopes.length) return false
+  const diplomas = options.diplomas || []
+  const groups = options.groups || []
+  if (!diplomas.length && !groups.length) return true
+  return scopes.some((scope) => {
+    const diplomaExists = diplomas.some((diploma) => String(diploma.id) === String(scope.diploma_node_id))
+    const group = groups.find((entry) => String(entry.id) === String(scope.group_id))
+    return diplomaExists && group && !isEndedGroupStatus(group.status)
+  })
+}
 const matchesSearch = (item, query) => {
   const term = query.trim().toLowerCase()
   if (!term) return true
@@ -186,6 +206,7 @@ export const AcademicUsers = () => {
 
   useEffect(() => {
     let cancelled = false
+    let skipUserReload = true
     const loadOptions = () => Promise.all([
       listAcademicScopeOptions(),
       fetchCollection(portalPaths.academicStructure).catch(() => []),
@@ -194,6 +215,8 @@ export const AcademicUsers = () => {
         if (cancelled) return
         setScopeOptions(mergeScopeOptions(apiOptions, Array.isArray(structure) ? structure : []))
         setScopeError('')
+        if (!skipUserReload) remote.reload()
+        skipUserReload = false
       })
       .catch((failure) => {
         if (!cancelled) setScopeError(failure.message || 'Unable to load diploma and group options.')
@@ -229,11 +252,11 @@ export const AcademicUsers = () => {
   const assignable = useMemo(() => remote.items.filter(isAssignableRole), [remote.items])
   const students = useMemo(() => assignable.filter((item) => userRoleId(item) === 'student'), [assignable])
   const instructors = useMemo(() => assignable.filter((item) => userRoleId(item) === 'instructor'), [assignable])
-  const unassigned = useMemo(() => assignable.filter((item) => !hasScope(item)), [assignable])
+  const unassigned = useMemo(() => assignable.filter((item) => !hasScope(item, scopeOptions)), [assignable, scopeOptions])
   const unassignedDiplomas = useMemo(() => {
-    const used = new Set(assignable.filter(hasScope).map((item) => String(item.academic_scope.diploma_node_id)))
+    const used = new Set(assignable.filter((item) => hasScope(item, scopeOptions)).map((item) => String(item.academic_scope?.diploma_node_id || item.academic_scopes?.[0]?.diploma_node_id)))
     return (scopeOptions.diplomas || []).filter((diploma) => !used.has(String(diploma.id)))
-  }, [assignable, scopeOptions.diplomas])
+  }, [assignable, scopeOptions])
   const visible = useMemo(() => {
     const pool = roleFilter === 'student'
       ? students
@@ -357,7 +380,7 @@ export const AcademicUsers = () => {
                       <AcademicScopeEditor user={item} options={scopeOptions} busy={String(scopeBusy) === String(item.id)} onSave={(scope) => saveScope(item, scope)} />
                     </td>
                     <td className="py-3.5">
-                      <Pill tone={hasScope(item) ? 'mint' : 'amber'}>{hasScope(item) ? (item.status || 'Assigned') : 'Needs placement'}</Pill>
+                      <Pill tone={hasScope(item, scopeOptions) ? 'mint' : 'amber'}>{hasScope(item, scopeOptions) ? 'Active' : 'Needs placement'}</Pill>
                     </td>
                   </tr>
                 ))}

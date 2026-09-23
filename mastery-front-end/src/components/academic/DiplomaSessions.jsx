@@ -27,6 +27,24 @@ const groupLifecycleLabel = {
   end: 'End',
 }
 
+const mergeNodesById = (current = [], incoming = []) => {
+  const incomingById = new Map(incoming.map((node) => [String(node.id), node]))
+  const kept = current
+    .filter((node) => incomingById.has(String(node.id)))
+    .map((node) => {
+      const next = incomingById.get(String(node.id))
+      return {
+        ...node,
+        ...next,
+        session_nodes: Array.isArray(next.session_nodes)
+          ? mergeNodesById(node.session_nodes || [], next.session_nodes)
+          : (node.session_nodes || []),
+      }
+    })
+  const existingIds = new Set(current.map((node) => String(node.id)))
+  return [...kept, ...incoming.filter((node) => !existingIds.has(String(node.id)))]
+}
+
 const formatGroupCreatedAt = (value) => {
   if (!value) return ''
   const date = new Date(value)
@@ -64,21 +82,60 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
         name: item.name,
         title: item.title,
         groups,
+        course_nodes: Array.isArray(result.course_nodes)
+          ? mergeNodesById(courseNodes, result.course_nodes)
+          : item.course_nodes,
         session_nodes: result.session_nodes || item.session_nodes,
         session_list: result.session_list || item.session_list,
       })
       return
     }
-    if (editing?.intent === 'add-courses') {
+    if (editing?.intent === 'add-courses' || editing?.intent === 'add-course-and-session') {
       onChanged?.({
         ...item,
         ...result,
         name: item.name,
         title: item.title,
         groups,
-        course_nodes: result.course_nodes || item.course_nodes,
+        course_nodes: mergeNodesById(courseNodes, result.course_nodes || []),
         session_nodes: result.session_nodes || item.session_nodes,
         session_list: result.session_list || item.session_list,
+      })
+      return
+    }
+    if (editing?.intent === 'rename-course') {
+      const updatedCourse = (result.course_nodes || []).find((course) => String(course.id) === String(editing.node.id))
+      const nextTitle = updatedCourse?.title || updatedCourse?.name || result.title || result.name || editing.node.title
+      onChanged?.({
+        ...item,
+        course_nodes: courseNodes.map((course) => (
+          String(course.id) === String(editing.node.id)
+            ? { ...course, ...updatedCourse, title: nextTitle, name: nextTitle }
+            : course
+        )),
+      })
+      return
+    }
+    if (editing?.intent === 'rename-session') {
+      const nextTitle = result.title || result.name || editing.node.title
+      onChanged?.({
+        ...item,
+        course_nodes: courseNodes.map((course) => ({
+          ...course,
+          session_nodes: (course.session_nodes || []).map((session) => (
+            String(session.id) === String(editing.node.id)
+              ? { ...session, title: nextTitle, name: nextTitle }
+              : session
+          )),
+        })),
+        session_nodes: (item.session_nodes || []).map((session) => (
+          String(session.id) === String(editing.node.id)
+            ? { ...session, title: nextTitle, name: nextTitle }
+            : session
+        )),
+        session_list: (item.session_list || []).map((title, index) => (
+          String((item.session_nodes || [])[index]?.id) === String(editing.node.id) ? nextTitle : title
+        )),
       })
       return
     }
@@ -99,6 +156,9 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
       name: result.name || result.title || item.name,
       title: result.title || result.name || item.title,
       groups: result.groups || item.groups,
+      course_nodes: Array.isArray(result.course_nodes)
+        ? mergeNodesById(courseNodes, result.course_nodes)
+        : item.course_nodes,
       session_nodes: result.session_nodes || item.session_nodes,
       session_list: result.session_list || item.session_list,
     })
@@ -158,7 +218,15 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
       const payload = await deleteAcademicNode(node.id)
       const result = payload?.data?.data ?? payload?.data
       if (level === 'diploma' && result?.deleted) onDeleted?.(node.id)
-      else onChanged?.(result)
+      else if (result) {
+        onChanged?.({
+          ...item,
+          ...result,
+          course_nodes: Array.isArray(result.course_nodes)
+            ? mergeNodesById(courseNodes, result.course_nodes)
+            : item.course_nodes,
+        })
+      }
     } catch (requestError) {
       setError(requestError.message || `Unable to delete this ${level}.`)
     } finally {
@@ -173,7 +241,15 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
       const payload = await reviewAcademicNodeDeletion(node.id, decision)
       const result = payload?.data?.data ?? payload?.data
       if (level === 'diploma' && result?.deleted) onDeleted?.(node.id)
-      else onChanged?.(result)
+      else if (result) {
+        onChanged?.({
+          ...item,
+          ...result,
+          course_nodes: Array.isArray(result.course_nodes)
+            ? mergeNodesById(courseNodes, result.course_nodes)
+            : item.course_nodes,
+        })
+      }
     } catch (requestError) {
       setError(requestError.message || 'Unable to review this deletion request.')
     } finally {
@@ -276,7 +352,19 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
           })}
         </div>
       )}
-      {open && courseNodes.length === 0 && (
+      {open && courseNodes.length === 0 && sessionNodes.length === 0 && (
+        <div className="mt-3 space-y-3 border-t border-slate-200 pt-3">
+          <p className="text-xs text-slate-500">No courses or sessions in this diploma yet.</p>
+          {canEdit && (
+            <div className="flex justify-end">
+              <button type="button" onClick={() => { setOpen(true); setEditing({ node: item, level: 'diploma', intent: 'add-course-and-session' }) }} className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700">
+                <Plus size={12} /> Add course and session
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {open && courseNodes.length === 0 && sessionNodes.length > 0 && (
         <ul className="mt-3 space-y-2 border-t border-slate-200 pt-3">
           {canEdit && (
             <li className="flex justify-end">
@@ -285,9 +373,7 @@ export function DiplomaSessions({ item, canManage = false, siblingDiplomaNames =
               </button>
             </li>
           )}
-          {sessionNodes.length
-            ? sessionNodes.map((session, index) => renderSessionRow(session, index))
-            : <li className="text-xs text-slate-500">No sessions added yet.</li>}
+          {sessionNodes.map((session, index) => renderSessionRow(session, index))}
         </ul>
       )}
       {groupsOpen && (

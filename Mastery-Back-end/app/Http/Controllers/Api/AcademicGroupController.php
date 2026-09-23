@@ -8,6 +8,7 @@ use App\Http\Requests\Api\Academic\UpdateAcademicGroupRequest;
 use App\Http\Resources\GroupResource;
 use App\Models\AcademicNode;
 use App\Models\AcademicScopeAssignment;
+use App\Models\Enrollment;
 use App\Models\Group;
 use App\Models\LearningMaterial;
 use App\Models\StudentProgress;
@@ -101,6 +102,14 @@ class AcademicGroupController extends Controller
         }
         if ($payload) {
             $group->update($payload);
+        }
+
+        if (($payload['status'] ?? null) === Group::STATUS_END) {
+            AcademicScopeAssignment::query()->where('group_id', $group->id)->delete();
+            Enrollment::query()
+                ->where('group_id', $group->id)
+                ->where('status', 'active')
+                ->update(['status' => 'transferred', 'completed_at' => now()]);
         }
 
         return $this->success(
