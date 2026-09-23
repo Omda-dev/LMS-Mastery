@@ -1,8 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { createAcademicGroup, notifyAcademicStructureChanged } from '../../api/portal'
-import { unwrapRecord } from '../../api/unwrap'
-import { firstInvalidTitle, TITLE_RULE_MESSAGE } from '../../utils/academicOptions'
 import { Modal } from '../ui'
 
 const diplomaLabel = (item) => item?.name || item?.title || 'Diploma'
@@ -26,16 +23,13 @@ const topicRowsFrom = (editor) => {
   return [emptyTopicRow()]
 }
 
-export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplomaId = '', onClose, onSave, onAcademicGroupCreated }) {
+export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplomaId = '', onClose, onSave }) {
   const [topicRows, setTopicRows] = useState([emptyTopicRow()])
   const [groupTopicName, setGroupTopicName] = useState('')
   const [formDiplomaId, setFormDiplomaId] = useState('')
   const [academicGroupId, setAcademicGroupId] = useState('')
   const [courseId, setCourseId] = useState('')
   const [sessionId, setSessionId] = useState('')
-  const [addingGroup, setAddingGroup] = useState(false)
-  const [newGroupName, setNewGroupName] = useState('')
-  const [creatingGroup, setCreatingGroup] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -59,8 +53,6 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
     setAcademicGroupId(String(editor?.academicGroupId || editor?.item?.academic_group_id || ''))
     setCourseId(String(editor?.courseNodeId || editor?.item?.course_node_id || ''))
     setSessionId(String(editor?.sessionNodeId || editor?.item?.session_node_id || ''))
-    setAddingGroup(false)
-    setNewGroupName('')
     setError('')
     setSubmitting(false)
   }, [currentTaxonomyGroup, diplomaId, editor])
@@ -87,36 +79,6 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
   }, [academicGroupId, isEditingTopic, linkedAcademicGroup, selectableGroups])
 
   if (!editor) return null
-
-  const createStructureGroup = async () => {
-    const cleanGroupName = newGroupName.trim()
-    if (!formDiplomaId) return setError('Select a diploma first.')
-    if (!cleanGroupName) return setError('Enter a group name.')
-    if (cleanGroupName.length > 25) return setError('Group names cannot exceed 25 characters.')
-    if (firstInvalidTitle([cleanGroupName])) return setError(TITLE_RULE_MESSAGE)
-    const taken = selectableGroups.some((group) => String(groupName(group)).trim().toLowerCase() === cleanGroupName.toLowerCase())
-    if (taken) return setError(`A group named “${cleanGroupName}” already exists for this diploma.`)
-    setCreatingGroup(true)
-    setError('')
-    try {
-      const group = unwrapRecord(await createAcademicGroup({
-        name: cleanGroupName,
-        names: [cleanGroupName],
-        diploma_id: formDiplomaId,
-        diploma_node_id: formDiplomaId,
-      }))
-      if (!group?.id) throw new Error('Unable to create this group.')
-      notifyAcademicStructureChanged()
-      onAcademicGroupCreated?.(group, formDiplomaId)
-      setAcademicGroupId(String(group.id))
-      setAddingGroup(false)
-      setNewGroupName('')
-    } catch (requestError) {
-      setError(requestError.message || 'Unable to create this group.')
-    } finally {
-      setCreatingGroup(false)
-    }
-  }
 
   const submit = async (event) => {
     event.preventDefault()
@@ -204,23 +166,13 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
 
         {showComposer && (
           <>
-            <div>
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-slate-700">Group <span className="font-medium text-slate-400">(optional)</span></p>
-                <button
-                  type="button"
-                  disabled={!formDiplomaId || submitting || creatingGroup || retiredGroup}
-                  onClick={() => { setAddingGroup((open) => !open); setError('') }}
-                  className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 disabled:opacity-50"
-                >
-                  Add topic group <Plus size={13} />
-                </button>
-              </div>
+            <label className="block text-xs font-bold text-slate-700">
+              Group <span className="font-medium text-slate-400">(optional)</span>
               <select
                 value={academicGroupId}
                 disabled={submitting || !formDiplomaId || retiredGroup}
                 onChange={(event) => setAcademicGroupId(event.target.value)}
-                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 disabled:bg-slate-50"
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 disabled:bg-slate-50"
               >
                 <option value="">{selectableGroups.length ? 'Select group (optional)' : 'No groups for this diploma'}</option>
                 {linkedAcademicGroup && !selectableGroups.some((group) => String(group.id) === String(linkedAcademicGroup.id)) && (
@@ -228,26 +180,12 @@ export function TopicEditor({ editor, diplomas = [], taxonomyGroups = [], diplom
                 )}
                 {selectableGroups.map((group) => <option key={group.id} value={group.id}>{groupName(group)}</option>)}
               </select>
-              <p className="mt-1 text-[10px] font-medium text-slate-400">
+              <span className="mt-1 block text-[10px] font-medium text-slate-400">
                 {linkedAcademicGroup
                   ? `Linked academic group: ${groupName(linkedAcademicGroup)}.`
                   : 'Optional. Pick an Academic Structure group for this diploma, or leave empty.'}
-              </p>
-              {addingGroup && (
-                <div className="mt-2 flex gap-2">
-                  <input
-                    maxLength={25}
-                    value={newGroupName}
-                    onChange={(event) => setNewGroupName(event.target.value)}
-                    placeholder="New group name"
-                    className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-slate-400"
-                  />
-                  <button type="button" disabled={creatingGroup} onClick={createStructureGroup} className="h-10 shrink-0 rounded-xl bg-ink-900 px-3 text-[11px] font-bold text-white disabled:opacity-50">
-                    {creatingGroup ? 'Adding…' : 'Save group'}
-                  </button>
-                </div>
-              )}
-            </div>
+              </span>
+            </label>
 
             <div className="rounded-xl border border-slate-200 p-3">
               <label className="block text-xs font-bold text-slate-700">

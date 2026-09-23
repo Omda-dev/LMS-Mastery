@@ -465,7 +465,19 @@ class CurriculumResolver:
             if rows:
                 return True
 
-            # 2. Fallback: course_sessions
+            # 2. Bridge check: course_sessions.chatbot_session_id mapping to sessions_chatbot
+            cs_cb_rows = execute_query("""
+                SELECT 1
+                FROM course_sessions cs
+                JOIN sessions_chatbot s ON s.session_id = cs.chatbot_session_id
+                WHERE (cs.id::text = %s OR cs.crm_external_id = %s)
+                  AND (s.module_id::text = %s OR s.module_id::text = %s)
+                LIMIT 1;
+            """, (str(session_id), str(session_id), str(module_id), str(clean_id)))
+            if cs_cb_rows:
+                return True
+
+            # 3. Fallback: course_sessions
             c_rows = execute_query("""
                 SELECT 1
                 FROM course_sessions cs

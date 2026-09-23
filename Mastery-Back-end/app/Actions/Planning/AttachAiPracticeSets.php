@@ -209,8 +209,10 @@ class AttachAiPracticeSets
             $attributes['topic_id'] = $topicId;
         }
 
+        $aiQuestionId = $raw['ai_question_id'] ?? $raw['id'] ?? (string) Str::uuid();
+
         return Question::updateOrCreate(
-            ['ai_question_id' => $raw['ai_question_id'] ?? $raw['id'] ?? (string) Str::uuid()],
+            ['id' => $aiQuestionId],
             $attributes,
         );
     }

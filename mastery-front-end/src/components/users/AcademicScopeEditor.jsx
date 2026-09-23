@@ -33,7 +33,7 @@ const ScopeSelect = ({ value, onChange, disabled, placeholder, emptyLabel, optio
   <label className={`relative ${width} shrink-0`}>
     <select value={value} disabled={disabled} aria-label={placeholder} onChange={onChange} className="h-9 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 pr-8 text-[12px] font-semibold text-ink-950 outline-none transition hover:border-slate-300 focus:border-mint-400 focus:bg-white focus:ring-4 focus:ring-teal-500/5 disabled:bg-slate-50 disabled:text-slate-400">
       <option value="">{options.length ? placeholder : emptyLabel}</option>
-      {options.map((item) => <option key={item.id} value={String(item.id)}>{item.name || item.title}{String(item.status || '').toLowerCase() === 'upcoming' ? ' (Upcoming)' : ''}</option>)}
+      {options.map((item) => <option key={item.id} value={String(item.id)}>{item.name || item.title}{groupLifecycle(item) === 'upcoming' && item.can_activate !== true ? ' (Upcoming)' : ''}</option>)}
     </select>
     <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
   </label>

@@ -141,4 +141,117 @@ class DailyPlanPriorityEngine
 
         return null;
     }
+
+    /**
+     * Assigns contiguous, shifted priorities (0, 1, 2...) across 5 urgency tiers.
+     *
+     * Tier 1: Pinned / Shifted / Unfinished Items ($P=0)
+     * Tier 2: Scheduled Upcoming Exams ($P=1, or shifts to $P=0 if Tier 1 is empty)
+     * Tier 3: Spaced Revision (Preceding Completed Session)
+     * Tier 4: Weak Topic Remediation (Mastery Score < 70%)
+     * Tier 5: New / Upcoming Session Continuity
+     *
+     * @param array<string, mixed> $context
+     * @return array<string, mixed> Context with compressed priorities and deduplicated sessions
+     */
+    public function compressPlanPriorities(array $context): array
+    {
+        $currentPriority = 0;
+
+        // Deduplication tracker: collect session IDs already used in higher priority tiers
+        $usedSessionIds = [];
+
+        // TIER 1: Pinned, Shifted, or Unfinished items
+        $hasTier1 = false;
+        if (! empty($context['pinned_items'])) {
+            $hasTier1 = true;
+            foreach ($context['pinned_items'] as &$item) {
+                $item['priority'] = $currentPriority;
+                if (! empty($item['session_id'])) {
+                    $usedSessionIds[] = (string) $item['session_id'];
+                }
+            }
+            unset($item);
+        }
+
+        if (! empty($context['unfinished_items'])) {
+            $hasTier1 = true;
+            foreach ($context['unfinished_items'] as &$item) {
+                $item['priority'] = $currentPriority;
+                if (! empty($item['session_id'])) {
+                    $usedSessionIds[] = (string) $item['session_id'];
+                }
+            }
+            unset($item);
+        }
+
+        if (! empty($context['shifted_items'])) {
+            $hasTier1 = true;
+            foreach ($context['shifted_items'] as &$item) {
+                $item['priority'] = $currentPriority;
+                if (! empty($item['session_id'])) {
+                    $usedSessionIds[] = (string) $item['session_id'];
+                }
+            }
+            unset($item);
+        }
+
+        if ($hasTier1) {
+            $currentPriority++;
+        }
+
+        // TIER 2: Upcoming Exams (within 21 days)
+        if (! empty($context['exams'])) {
+            $hasActiveExams = false;
+            foreach ($context['exams'] as &$exam) {
+                $exam['priority'] = $currentPriority;
+                $hasActiveExams = true;
+            }
+            unset($exam);
+            if ($hasActiveExams) {
+                $currentPriority++;
+            }
+        }
+
+        // TIER 3: Spaced Revision (if present)
+        if (! empty($context['spaced_revision_items'])) {
+            foreach ($context['spaced_revision_items'] as &$rev) {
+                $rev['priority'] = $currentPriority;
+                if (! empty($rev['session_id'])) {
+                    $usedSessionIds[] = (string) $rev['session_id'];
+                }
+            }
+            unset($rev);
+            $currentPriority++;
+        }
+
+        // TIER 4: Weak Topics (< 70% score, sorted ascending by score)
+        if (! empty($context['weak_mastery'])) {
+            usort($context['weak_mastery'], fn ($a, $b) => ($a['score'] ?? 0) <=> ($b['score'] ?? 0));
+            foreach ($context['weak_mastery'] as &$weak) {
+                $weak['priority'] = $currentPriority;
+            }
+            unset($weak);
+            $currentPriority++;
+        }
+
+        // TIER 5: Upcoming / Candidate Sessions (Deduplicated against higher tiers)
+        if (! empty($context['sessions'])) {
+            $filteredSessions = [];
+            foreach ($context['sessions'] as $session) {
+                $sid = (string) ($session['session_id'] ?? '');
+                if ($sid !== '' && in_array($sid, $usedSessionIds, true)) {
+                    continue; // Deduplicate: already included in pinned/unfinished/revision!
+                }
+                $session['priority'] = $currentPriority;
+                $filteredSessions[] = $session;
+            }
+            $context['sessions'] = $filteredSessions;
+            if (! empty($filteredSessions)) {
+                $currentPriority++;
+            }
+        }
+
+        return $context;
+    }
 }

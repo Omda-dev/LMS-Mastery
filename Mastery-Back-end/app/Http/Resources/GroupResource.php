@@ -19,6 +19,9 @@ class GroupResource extends JsonResource
             'start_date' => $this->start_date?->toDateString(),
             'end_date' => $this->end_date?->toDateString(),
             'status' => Group::normalizeLifecycleStatus($this->status),
+            'student_count' => $this->assignedStudentCount(),
+            'instructor_count' => $this->instructorAssignmentCount(),
+            'can_activate' => $this->meetsActivationStaffing(),
             'diploma' => $this->when(
                 $this->relationLoaded('academicNode') && $this->academicNode,
                 fn () => [

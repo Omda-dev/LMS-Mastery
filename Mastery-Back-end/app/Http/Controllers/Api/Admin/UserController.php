@@ -231,6 +231,7 @@ class UserController extends Controller
                     'id' => $group->id,
                     'name' => $group->name,
                     'status' => Group::normalizeLifecycleStatus($group->status),
+                    'can_activate' => $group->isActive() || $group->meetsActivationStaffing(),
                     'diploma_node_id' => $group->academic_node_id,
                     'diploma' => $group->academicNode?->title,
                 ])

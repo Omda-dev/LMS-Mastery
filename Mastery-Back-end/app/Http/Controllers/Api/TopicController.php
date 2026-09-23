@@ -186,6 +186,7 @@ class TopicController extends Controller
                 'sequence' => $session?->sequence,
                 'name' => $title,
                 'crm_external_id' => $session?->crm_external_id,
+                'chatbot_session_id' => $session?->chatbot_session_id ?? ($session?->sequence ? "1_{$session->sequence}" : null),
             ];
         })->filter(fn ($s) => ! empty($s['id']))->sortBy('sequence')->values();
 
@@ -232,11 +233,13 @@ class TopicController extends Controller
                     $node = $cs->academic_node_id ? $sessionNodes->get($cs->academic_node_id) : null;
                     $title = $node?->title ?: "Session {$cs->sequence}";
 
+                    $modNum = isset($num) && is_numeric($num) ? (int) $num : 1;
                     return [
                         'id' => $cs->id,
                         'sequence' => $cs->sequence,
                         'name' => $title,
                         'crm_external_id' => $cs->crm_external_id,
+                        'chatbot_session_id' => $cs->chatbot_session_id ?? "{$modNum}_{$cs->sequence}",
                     ];
                 })->values();
             }

@@ -86,14 +86,14 @@ class PracticeQuestionController extends Controller
         $topicId = $request->query('topic_id');
 
         return $plan->practiceQuestions()
-            ->where('type', QuestionType::SINGLE_CHOICE->value)
-            ->whereNotNull('content')
-            ->where('content', '!=', '')
-            ->whereNotNull('options')
+            ->where('question_bank.type', QuestionType::SINGLE_CHOICE->value)
+            ->whereNotNull('question_bank.question_text')
+            ->where('question_bank.question_text', '!=', '')
+            ->whereNotNull('question_bank.options')
             // A plan item sends its own topic; when it does, the set is narrowed
             // to it rather than showing the whole day's practice at once.
             ->when($topicId, fn (Builder $query) => $query->where(
-                fn (Builder $q) => $q->where('questions.topic_id', $topicId)->orWhereNull('questions.topic_id'),
+                fn (Builder $q) => $q->where('question_bank.topic_id', $topicId)->orWhereNull('question_bank.topic_id'),
             ))
             ->with('topic:id,name')
             ->limit(30)
@@ -161,12 +161,12 @@ class PracticeQuestionController extends Controller
 
         $exams = SmartGroupPracticeExam::query()
             ->whereIn('group_id', $activeGroupIds)
-            ->with(['questions' => fn ($q) => $q->where('type', QuestionType::SINGLE_CHOICE->value)
-                ->whereNotNull('content')
-                ->where('content', '!=', '')
-                ->whereNotNull('options')
+            ->with(['questions' => fn ($q) => $q->where('question_bank.type', QuestionType::SINGLE_CHOICE->value)
+                ->whereNotNull('question_bank.question_text')
+                ->where('question_bank.question_text', '!=', '')
+                ->whereNotNull('question_bank.options')
                 ->when($topicId, fn ($tq) => $tq->where(
-                    fn ($sub) => $sub->where('questions.topic_id', $topicId)->orWhereNull('questions.topic_id')
+                    fn ($sub) => $sub->where('question_bank.topic_id', $topicId)->orWhereNull('question_bank.topic_id')
                 ))
                 ->with('topic:id,name')
             ])
@@ -180,8 +180,8 @@ class PracticeQuestionController extends Controller
         return Question::query()
             ->eligibleForPractice()
             ->where('type', QuestionType::SINGLE_CHOICE->value)
-            ->whereNotNull('content')
-            ->where('content', '!=', '')
+            ->whereNotNull('question_text')
+            ->where('question_text', '!=', '')
             ->whereNotNull('options')
             ->with('topic:id,name');
     }
@@ -193,9 +193,9 @@ class PracticeQuestionController extends Controller
             'id' => $question->id,
             'question' => $question->content,
             'options' => $question->options ?? [],
-            'level' => ucfirst($question->difficulty->value),
+            'level' => ucfirst($question->difficulty?->value ?? (string) $question->difficulty),
             'topic' => $question->topic?->name,
-            'source' => $question->source->value,
+            'source' => $question->source?->value ?? (string) $question->source,
             'practice_only' => $question->source === QuestionSource::AI
                 && $question->status !== QuestionStatus::APPROVED,
             'label' => $question->source === QuestionSource::AI

@@ -8,6 +8,7 @@ import {
 } from '../api/instructor'
 import { MATERIAL_LINK_REL, materialFileUrl } from '../api/materialLinks'
 import SessionTopics from '../components/sessions/SessionTopics'
+import { SessionTopicTree } from '../components/sessions/SessionTopicTree'
 import { EmptyState, PageIntro, Panel, Pill, SectionHeader, TableSkeleton } from '../components/ui'
 import { useRemoteList } from './InstructorShared'
 
@@ -72,6 +73,7 @@ function SessionContent({ session, onTopicsSaved }) {
 
   return (
     <div className="space-y-3">
+      <SessionTopicTree topicGroups={session.topic_groups} topics={session.topics} />
       <SessionTopics session={session} onSaved={onTopicsSaved} />
 
       {!video && !materials.length && (
@@ -146,11 +148,11 @@ function SessionRow({ session, busy, expanded, onToggle, onRelease, onTopicsSave
             <ChevronDown size={14} className={`shrink-0 text-slate-400 transition ${expanded ? 'rotate-180' : ''}`} />
             {sessionLabel(session)}
           </button>
-          {Array.isArray(session.topics) && session.topics.length > 0 && (
-            <p className="mt-1 pl-5 text-[11px] font-medium text-slate-500">
-              Topics: {session.topics.map((topic) => topic.name).join(', ')}
-            </p>
-          )}
+          {(session.topic_groups?.length || session.topics?.length) ? (
+            <div className="mt-2 pl-5">
+              <SessionTopicTree topicGroups={session.topic_groups} topics={session.topics} />
+            </div>
+          ) : null}
           {materialCount > 0 && (
             <ul className="mt-1 space-y-0.5 pl-5">
               {session.materials.map((material) => (
