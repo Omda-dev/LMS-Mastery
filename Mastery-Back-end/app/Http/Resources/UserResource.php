@@ -10,6 +10,11 @@ class UserResource extends JsonResource
     {
         $this->resource->loadMissing(['academicScopeAssignments.diplomaNode', 'academicScopeAssignments.group']);
         $scopes = $this->academicScopeAssignments
+            ->filter(fn ($scope) => $scope->diploma_node_id
+                && $scope->group_id
+                && $scope->diplomaNode
+                && $scope->group
+                && $scope->group->isAssignable())
             ->sortBy(fn ($scope) => [$scope->diploma_node_id, $scope->group_id])
             ->values()
             ->map(fn ($scope) => [

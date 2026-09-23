@@ -248,11 +248,34 @@ class UserController extends Controller
         abort_unless($user->hasAnyRole([RoleEnum::STUDENT->value, RoleEnum::INSTRUCTOR->value]), 422, 'Academic scope can only be assigned to Students and Instructors.');
 
         $validated = $request->validate([
-            'diploma_node_id' => ['required', 'uuid', 'exists:academic_nodes,id'],
+            'diploma_node_id' => ['nullable', 'uuid', 'exists:academic_nodes,id'],
             'group_id' => ['nullable', 'uuid', 'exists:groups,id'],
-            'group_ids' => ['nullable', 'array', 'min:1'],
+            'group_ids' => ['nullable', 'array'],
             'group_ids.*' => ['uuid', 'distinct', 'exists:groups,id'],
         ]);
+
+        $requestedGroupIds = $validated['group_ids'] ?? (isset($validated['group_id']) ? [$validated['group_id']] : []);
+        if (empty($validated['diploma_node_id']) && $requestedGroupIds === []) {
+            DB::transaction(function () use ($user): void {
+                AcademicScopeAssignment::query()->where('user_id', $user->id)->delete();
+                if ($user->hasRole(RoleEnum::STUDENT->value) && $user->student) {
+                    Enrollment::query()
+                        ->where('student_id', $user->student->id)
+                        ->where('status', 'active')
+                        ->update(['status' => 'transferred', 'completed_at' => now()]);
+                }
+            });
+
+            $audit->record($request, 'administrative_action', 'user_academic_scope_cleared', 'success', $request->user(), [
+                'target_user_id' => $user->id,
+                'target_email' => $user->email,
+            ]);
+
+            return $this->success(
+                UserResource::make($user->fresh()->load(['roles', 'academicScopeAssignments.diplomaNode', 'academicScopeAssignments.group'])),
+                'Academic scope cleared successfully',
+            );
+        }
 
         $diploma = AcademicNode::query()
             ->whereKey($validated['diploma_node_id'])
@@ -260,7 +283,6 @@ class UserController extends Controller
             ->firstOrFail();
 
         $isInstructor = $user->hasRole(RoleEnum::INSTRUCTOR->value);
-        $requestedGroupIds = $validated['group_ids'] ?? (isset($validated['group_id']) ? [$validated['group_id']] : []);
         abort_unless($isInstructor || count($requestedGroupIds) <= 1, 422, 'A student can be assigned to only one group.');
 
         $groupIds = $isInstructor

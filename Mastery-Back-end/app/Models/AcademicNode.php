@@ -23,7 +23,7 @@ class AcademicNode extends Model
 
     public function children(): HasMany
     {
-        return $this->hasMany(self::class, 'parent_id');
+        return $this->hasMany(self::class, 'parent_id')->orderBy('created_at')->orderBy('id');
     }
 
     public function deletionRequester(): BelongsTo
