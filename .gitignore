@@ -1,1 +1,58 @@
 .claude/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!.env.testing.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.testing.example
+
+# Dependencies
+node_modules/
+vendor/
+.venv/
+venv/
+__pycache__/
+
+# Build & Cache
+dist/
+build/
+.pytest_cache/
+.phpunit.cache/
+.phpunit.result.cache
+bootstrap/cache/*.php
+storage/framework/cache/
+storage/framework/sessions/
+storage/framework/views/
+storage/logs/
+
+# Runtime & Temporary Files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# IDE & Local Tools
+.claude/
+.vscode/
+.idea/
+
+# Local Database & Backups
+*.sqlite
+*.sqlite3
+*.db
+*.bak
+
+
+# Local project archives and reports
+*.zip
+*.rar
+*.winmd
+*.pdf
+*.pptx
+mastery-audit-*.csv
+mastery-users-import-template.csv
+
