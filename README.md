@@ -27,21 +27,19 @@ Explore the project presentation, including a video demonstration and explanatio
 ## Screenshots
 
 ### Login Interface
-![Login Interface](Assets/login.JPEG)
+![Login Interface](./Assets/login.jpeg)
 
 ### Student Dashboard
-![Student Dashboard](Assets/StudentHome.JPEG)
+![Student Dashboard](./Assets/StudentHome.jpeg)
 
 ### Assessment Builder
-![Assessment Builder](Assets/assessmentBuilder.JPEG)
+![Assessment Builder](./Assets/assessmentBuilder.jpeg)
 
 ### AI Question Bank
-![Question Bank](Assets/QB.JPEG)
+![Question Bank](./Assets/QB.jpeg)
 
 ### AI Educational ChatBot
-![AI ChatBot](Assets/ChatBot.jpeg.JPEG)
-
----
+![AI Educational ChatBot](./Assets/ChatBot.jpeg)---
 
 ## Core Features
 
